@@ -208,10 +208,12 @@ internal static class ModeSelectorTests
             "mode: sync reads settings, checks one segment, never saves");
         string selected = Between(chatCode, "private void OnModeSelected",
             "private void OnModelMenu");
+        // net2237: routine Save, not SaveExplicit (a mode click must
+        // not overwrite a corrupt settings.dat); failed save reverts.
         check(selected.Contains("settings.AgentMode = mode") &&
-              selected.Contains("settings.AgentMode = mode") &&
-              selected.Contains(".Save()") &&
+              selected.Contains("Instance.Save()") &&
               !selected.Contains("SaveExplicit()") &&
+              selected.Contains("LastSaveSucceeded") &&
               selected.Contains("SyncModeSelector()"),
             "mode: click parses tag, persists, busy-guarded, re-synced");
         check(chatCode.Contains("SyncModeSelector();\n            RefreshSkillPicker();") ||
@@ -233,7 +235,7 @@ internal static class ModeSelectorTests
         check(strip.Contains("S.Chat.ContextSee") &&
               strip.Contains("x:Name=\"ContextText\"") &&
               strip.Contains("OMNIX.ContextText") &&
-              strip.Contains("FontSize=\"11\"") &&
+              strip.Contains("FontSize=\"12\"") &&
               strip.Contains("TextTrimming=\"CharacterEllipsis\""),
             "context: compact fa/en strip, ellipsized, automation id kept");
         check(!composer.Contains("ContextText") &&

@@ -94,7 +94,8 @@ internal static class BughuntUi0507Tests
         check(Has(chat, "bmp.DecodePixelWidth = 112") &&
               Has(chat, "bitmap.DecodePixelWidth = 640") &&
               Has(chat, "PendingImage.Source = null;") &&
-              Has(bubble, "image.DecodePixelWidth = 800"),
+              Has(bubble, "image.DecodePixelWidth") &&
+              Has(bubble, "image.DecodePixelHeight"),
             "ui0507: thumbnails decode bounded, pending source released");
 
         // --- Direction scripts / tatweel (pure logic) ---

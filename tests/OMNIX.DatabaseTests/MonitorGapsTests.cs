@@ -194,9 +194,11 @@ internal static class MonitorGapsTests
             RuntimeDiagnosticJournal.Export("recipes", "cancelled", 5);
             // Verified success, then an unverified "success": the second
             // must land as ambiguous, never in successCount.
-            RuntimeDiagnosticJournal.CompleteRequest("success", 1, 0, true);
+            RuntimeDiagnosticJournal.CompleteRequest(
+                RuntimeDiagnosticJournal.CurrentTraceId, "success", 1, 0, true);
             RuntimeDiagnosticJournal.BeginRequest("Excel", true, 10, 0, false);
-            RuntimeDiagnosticJournal.CompleteRequest("success", 1, 0, false);
+            RuntimeDiagnosticJournal.CompleteRequest(
+                RuntimeDiagnosticJournal.CurrentTraceId, "success", 1, 0, false);
             // Identical warning twice: deduped with repeatCount.
             BugMonitor.RecordStructured("warning", "tool", "tool_execute_end",
                 "failed", "tool/tool_execute_end failed tool=build_database",
@@ -361,7 +363,8 @@ internal static class MonitorGapsTests
         Func<string,string> read = rel => File.ReadAllText(Path.Combine(root, rel));
         string bubble = read("src/OMNIX.Core/Ui/ChatBubble.cs");
         int selectionCount = bubble.Split(new[]{"SelectionBrush"}, StringSplitOptions.None).Length - 1;
-        check(selectionCount == 1,
+        check(selectionCount == 2 &&
+              !bubble.Contains("Button.SelectionBrush"),
             "v02: SelectionBrush only on RichTextBox, never Button");
         string settings = read("src/OMNIX.Core/Ui/Views/SettingsView.xaml.cs");
         check(settings.Contains("ApplyExternalSettings") &&
@@ -449,13 +452,13 @@ internal static class MonitorGapsTests
               plan.Contains("submit_execution_plan BEFORE any write"),
             "v02: next action is state-specific (submit/pending/complete)");
         check(gateway.Contains(
-                  "liveSystemPrompt += \"\\n\" + toolExecutor.Execution.NextAction();"),
+                  "liveSystemPrompt += \"\\n\" + NextActionOrEmpty(toolExecutor);"),
             "v02: next action pinned at system-prompt tail");
         int toolTurn = gateway.IndexOf("var toolResultTurn");
         int toolTurnEnd = gateway.IndexOf("current = toolResultTurn");
         check(toolTurn >= 0 && toolTurnEnd > toolTurn &&
               gateway.Substring(toolTurn, toolTurnEnd - toolTurn)
-                  .Contains("Execution.NextAction()"),
+                  .Contains("NextActionOrEmpty(toolExecutor)"),
             "v02: tool-result turn carries recovery next action");
         string acceptance = read(
             "build/workspace-startup-acceptance.ps1");

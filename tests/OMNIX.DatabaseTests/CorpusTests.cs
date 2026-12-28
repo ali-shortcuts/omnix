@@ -563,6 +563,12 @@ internal static class CorpusTests
         _eq(FormulaCatalog.Average("فروش", "F", 5, 204),
             FormulaCatalogue.AverageGuarded("فروش", "F", 5, 204),
             "catalogue AverageGuarded matches FormulaCatalog.Average");
+        // Quoted error literals are data (lookup guard), unquoted are not.
+        Check(FormulaProblem(
+                "=IF(TRIM(UPPER($C5))=\"#VALUE!\",\"\",$C5)", 500) == null,
+            "gap: quoted error literal is not an error token");
+        Check(FormulaProblem("=SUM(#REF!)", 500) == "error/name token",
+            "gap: unquoted #REF! still flagged");
     }
 
     // ---------- verification core ----------
@@ -678,6 +684,8 @@ internal static class CorpusTests
           "SUMIFS", "COUNTIFS", "AVERAGEIFS", "OR", "AND",
           "AVERAGE", "INDEX", "MATCH", "ROW", "MAX", "MIN", "ROUND",
           "SUBSTITUTE", "SUMPRODUCT", "ISNUMBER", "ISTEXT",
+          // Lookup-key guard forms (error-shaped text detection).
+          "ISLOGICAL", "UPPER",
           // Long-criteria (>255) and distinct-count forms.
           "LEN", "MMULT", "TRANSPOSE",
           // Typed-field validation formulas (jalali-date/phone).
@@ -688,10 +696,14 @@ internal static class CorpusTests
     private static string FormulaProblem(string formula, int dataEnd)
     {
         if (string.IsNullOrEmpty(formula) || !formula.StartsWith("=")) return "no leading =";
-        if (formula.Contains("#REF") || formula.Contains("#VALUE") ||
-            formula.Contains("_xlfn")) return "error/name token";
-        // Strip quoted literals (criteria / "") before structural checks.
+        // Strip quoted literals (criteria / "") before structural checks:
+        // the lookup guard compares cell text against quoted error
+        // literals ("#N/A", "#VALUE!", ...) to tell error-shaped text
+        // from a real error value, so those quoted literals are data,
+        // not error/name tokens. Only unquoted tokens are problems.
         string bare = Regex.Replace(formula, "\"(?:[^\"]|\"\")*\"", "\"\"");
+        if (bare.Contains("#REF") || bare.Contains("#VALUE") ||
+            bare.Contains("_xlfn")) return "error/name token";
         int depth = 0;
         foreach (char c in bare)
         {

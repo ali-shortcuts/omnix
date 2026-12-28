@@ -66,9 +66,21 @@ internal static class MonitorParticleTests
             BugMonitor.RecordStructured("warning", "tool", "probe_op",
                 "failed_b", "probe summary", "stage=b", 0, null,
                 "Excel", "16.0", "t1", true);
+            // Identical identity repeat: stage is fingerprint
+            // identity in the merged monitor (distinct stage
+            // failures must not dedupe into each other), so a
+            // repeat carries the same stage as the first.
             BugMonitor.RecordStructured("warning", "tool", "probe_op",
-                "failed_a", "probe summary", "stage=a2", 0, null,
+                "failed_a", "probe summary", "stage=a", 0, null,
                 "Excel", "16.0", "t1", true);
+            // Round-18 coalescing (intended merged behaviour):
+            // a warning repeat whose fingerprint is already
+            // persisted defers like info instead of rewriting
+            // the whole document per repeat; it lands on the
+            // deferred timer / next synchronous persist /
+            // FlushPending / export. Flush before reading the
+            // file, exactly as export does.
+            BugMonitor.FlushPending();
             JArray events = (JArray)JObject.Parse(
                 File.ReadAllText(path))["events"];
             int probe = 0, probeRepeat = 0;

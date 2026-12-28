@@ -248,7 +248,8 @@ internal static class LanePptTests
             TextDirection = 0, Alignment = 1,
             CropLeft = 0, CropRight = 0, CropTop = 0, CropBottom = 0,
             ChartTitle = "Old", ChartHasTitle = 1, ChartHasLegend = 0,
-            ChartLegendPosition = 0, ChartType = 53, ChartDataLabels = 0
+            ChartLegendPosition = 0, ChartType = 53, ChartDataLabels = 0,
+            ShapeTitle = 0, ShapeDecorative = 0
         };
         var altAfter = PowerPointFidelity.ExpectedShapeAfter(shapeBefore,
             "shape.alt_text", Args("{\"altText\":\"  نمودار فروش  \"}"));

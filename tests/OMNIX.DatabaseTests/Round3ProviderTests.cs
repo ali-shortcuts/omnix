@@ -98,6 +98,8 @@ public static class Round3ProviderTests
 
         var errorAfter = new ProviderStreamTracker();
         errorAfter.Observe("{\"type\":\"message_stop\"}", out chunk);
+        // net2307: a cleanup error trailer after a clean terminal
+        // marker must not discard the complete answer.
         check(errorAfter.Observe("{\"type\":\"error\",\"error\":{\"type\":\"x\"}}",
                 out chunk) == ProviderStreamEvent.Terminal &&
             errorAfter.IsComplete,

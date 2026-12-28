@@ -95,7 +95,11 @@ internal static class BughuntUi0237Tests
             "ui0237: revealed API key re-masked leaving Settings");
 
         // --- Installer: absent maintenance task is clean ---
-        check(Has(iss, "'/Query /TN \"' + MaintenanceTaskName") &&
+        // ui0507dec25: schtasks /Query replaced by the ownership
+        // probe (exit 4 = absent); absent still clean, and a
+        // present task is deleted only when owned by this install.
+        check(Has(iss, "MaintenanceTaskOwnership()") &&
+              Has(iss, "if ResultCode = 4 then") &&
               Has(iss, "Maintenance task absent; nothing to remove."),
             "ui0237: absent maintenance task is not false residue");
 

@@ -145,6 +145,1810 @@ internal static class Program
             Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
             return _failed == 0 ? 0 : 1;
         }
+        if (filter == "db1037d27" || filter == "db1037d27-related")
+        {
+            BughuntDb1037d27Tests.Run(Check, Eq);
+            if (filter == "db1037d27-related")
+            {
+                BughuntDb1007d27Tests.Run(Check, Eq);
+                BughuntDb0937d27Tests.Run(Check, Eq);
+                BughuntDb0907d27Tests.Run(Check, Eq);
+                BughuntDb0837d27Tests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db1007d27" || filter == "db1007d27-related")
+        {
+            BughuntDb1007d27Tests.Run(Check, Eq);
+            if (filter == "db1007d27-related")
+            {
+                BughuntDb0937d27Tests.Run(Check, Eq);
+                BughuntDb0907d27Tests.Run(Check, Eq);
+                BughuntDb0837d27Tests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0937d27" || filter == "db0937d27-related")
+        {
+            BughuntDb0937d27Tests.Run(Check, Eq);
+            if (filter == "db0937d27-related")
+            {
+                BughuntDb0907d27Tests.Run(Check, Eq);
+                BughuntDb0837d27Tests.Run(Check, Eq);
+                BughuntDb0807d27Tests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0907d27" || filter == "db0907d27-related")
+        {
+            BughuntDb0907d27Tests.Run(Check, Eq);
+            if (filter == "db0907d27-related")
+            {
+                BughuntDb0837d27Tests.Run(Check, Eq);
+                BughuntDb0807d27Tests.Run(Check, Eq);
+                BughuntDb0737d27Tests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0837d27" || filter == "db0837d27-related")
+        {
+            BughuntDb0837d27Tests.Run(Check, Eq);
+            if (filter == "db0837d27-related")
+            {
+                BughuntDb0807d27Tests.Run(Check, Eq);
+                BughuntDb0737d27Tests.Run(Check, Eq);
+                BughuntDb0707d27Tests.Run(Check, Eq);
+                BughuntDb0637d27Tests.Run(Check, Eq);
+                BughuntDb0607d27Tests.Run(Check, Eq);
+                BughuntDb0537d27Tests.Run(Check, Eq);
+                BughuntDb0507d27Tests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0807d27" || filter == "db0807d27-related")
+        {
+            BughuntDb0807d27Tests.Run(Check, Eq);
+            if (filter == "db0807d27-related")
+            {
+                BughuntDb0737d27Tests.Run(Check, Eq);
+                BughuntDb0707d27Tests.Run(Check, Eq);
+                BughuntDb0637d27Tests.Run(Check, Eq);
+                BughuntDb0607d27Tests.Run(Check, Eq);
+                BughuntDb0537d27Tests.Run(Check, Eq);
+                BughuntDb0507d27Tests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0737d27" || filter == "db0737d27-related")
+        {
+            BughuntDb0737d27Tests.Run(Check, Eq);
+            if (filter == "db0737d27-related")
+            {
+                BughuntDb0707d27Tests.Run(Check, Eq);
+                BughuntDb0637d27Tests.Run(Check, Eq);
+                BughuntDb0607d27Tests.Run(Check, Eq);
+                BughuntDb0537d27Tests.Run(Check, Eq);
+                BughuntDb0507d27Tests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0707d27" || filter == "db0707d27-related")
+        {
+            BughuntDb0707d27Tests.Run(Check, Eq);
+            if (filter == "db0707d27-related")
+            {
+                BughuntDb0637d27Tests.Run(Check, Eq);
+                BughuntDb0607d27Tests.Run(Check, Eq);
+                BughuntDb0537d27Tests.Run(Check, Eq);
+                BughuntDb0507d27Tests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0637d27" || filter == "db0637d27-related")
+        {
+            BughuntDb0637d27Tests.Run(Check, Eq);
+            if (filter == "db0637d27-related")
+            {
+                BughuntDb0607d27Tests.Run(Check, Eq);
+                BughuntDb0537d27Tests.Run(Check, Eq);
+                BughuntDb0507d27Tests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0607d27" || filter == "db0607d27-related")
+        {
+            BughuntDb0607d27Tests.Run(Check, Eq);
+            if (filter == "db0607d27-related")
+            {
+                BughuntDb0537d27Tests.Run(Check, Eq);
+                BughuntDb0507d27Tests.Run(Check, Eq);
+                BughuntDb0437d27Tests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0537d27" || filter == "db0537d27-related")
+        {
+            BughuntDb0537d27Tests.Run(Check, Eq);
+            if (filter == "db0537d27-related")
+            {
+                BughuntDb0507d27Tests.Run(Check, Eq);
+                BughuntDb0437d27Tests.Run(Check, Eq);
+                BughuntDb0407d27Tests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0507d27" || filter == "db0507d27-related")
+        {
+            BughuntDb0507d27Tests.Run(Check, Eq);
+            if (filter == "db0507d27-related")
+            {
+                BughuntDb0437d27Tests.Run(Check, Eq);
+                BughuntDb0407d27Tests.Run(Check, Eq);
+                BughuntDb0337d27Tests.Run(Check, Eq);
+                BughuntDb0307d27Tests.Run(Check, Eq);
+                BughuntDb0237d27Tests.Run(Check, Eq);
+                BughuntDb0207d27Tests.Run(Check, Eq);
+                BughuntDb0137d27Tests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0437d27" || filter == "db0437d27-related")
+        {
+            BughuntDb0437d27Tests.Run(Check, Eq);
+            if (filter == "db0437d27-related")
+            {
+                BughuntDb0407d27Tests.Run(Check, Eq);
+                BughuntDb0337d27Tests.Run(Check, Eq);
+                BughuntDb0307d27Tests.Run(Check, Eq);
+                BughuntDb0237d27Tests.Run(Check, Eq);
+                BughuntDb0207d27Tests.Run(Check, Eq);
+                BughuntDb0137d27Tests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0407d27" || filter == "db0407d27-related")
+        {
+            BughuntDb0407d27Tests.Run(Check, Eq);
+            if (filter == "db0407d27-related")
+            {
+                BughuntDb0337d27Tests.Run(Check, Eq);
+                BughuntDb0307d27Tests.Run(Check, Eq);
+                BughuntDb0237d27Tests.Run(Check, Eq);
+                BughuntDb0207d27Tests.Run(Check, Eq);
+                BughuntDb0137d27Tests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0337d27" || filter == "db0337d27-related")
+        {
+            BughuntDb0337d27Tests.Run(Check, Eq);
+            if (filter == "db0337d27-related")
+            {
+                BughuntDb0307d27Tests.Run(Check, Eq);
+                BughuntDb0237d27Tests.Run(Check, Eq);
+                BughuntDb0207d27Tests.Run(Check, Eq);
+                BughuntDb0137d27Tests.Run(Check, Eq);
+                DesignTests.Run(Check, Eq);
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                MonitorLaneTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0307d27" || filter == "db0307d27-related")
+        {
+            BughuntDb0307d27Tests.Run(Check, Eq);
+            if (filter == "db0307d27-related")
+            {
+                BughuntDb0237d27Tests.Run(Check, Eq);
+                BughuntDb0207d27Tests.Run(Check, Eq);
+                BughuntDb0137d27Tests.Run(Check, Eq);
+                DesignTests.Run(Check, Eq);
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                MonitorLaneTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0237d27" || filter == "db0237d27-related")
+        {
+            BughuntDb0237d27Tests.Run(Check, Eq);
+            if (filter == "db0237d27-related")
+            {
+                BughuntDb0207d27Tests.Run(Check, Eq);
+                BughuntDb0137d27Tests.Run(Check, Eq);
+                BughuntDb0107d27Tests.Run(Check, Eq);
+                DesignTests.Run(Check, Eq);
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                MonitorLaneTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0207d27" || filter == "db0207d27-related")
+        {
+            BughuntDb0207d27Tests.Run(Check, Eq);
+            if (filter == "db0207d27-related")
+            {
+                BughuntDb0137d27Tests.Run(Check, Eq);
+                BughuntDb0107d27Tests.Run(Check, Eq);
+                BughuntDb0007d27Tests.Run(Check, Eq);
+                BughuntDb2337d26Tests.Run(Check, Eq);
+                DesignTests.Run(Check, Eq);
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                MonitorLaneTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0137d27" || filter == "db0137d27-related")
+        {
+            BughuntDb0137d27Tests.Run(Check, Eq);
+            if (filter == "db0137d27-related")
+            {
+                BughuntDb0107d27Tests.Run(Check, Eq);
+                BughuntDb0007d27Tests.Run(Check, Eq);
+                BughuntDb2337d26Tests.Run(Check, Eq);
+                BughuntDb2237d26Tests.Run(Check, Eq);
+                DesignTests.Run(Check, Eq);
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                MonitorLaneTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0107d27" || filter == "db0107d27-related")
+        {
+            BughuntDb0107d27Tests.Run(Check, Eq);
+            if (filter == "db0107d27-related")
+            {
+                BughuntDb0007d27Tests.Run(Check, Eq);
+                BughuntDb2337d26Tests.Run(Check, Eq);
+                BughuntDb2237d26Tests.Run(Check, Eq);
+                BughuntDb2207d26Tests.Run(Check, Eq);
+                BughuntDb2137d26Tests.Run(Check, Eq);
+                BughuntDb2107d26Tests.Run(Check, Eq);
+                DesignTests.Run(Check, Eq);
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                MonitorLaneTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0007d27" || filter == "db0007d27-related")
+        {
+            BughuntDb0007d27Tests.Run(Check, Eq);
+            if (filter == "db0007d27-related")
+            {
+                BughuntDb2337d26Tests.Run(Check, Eq);
+                BughuntDb2237d26Tests.Run(Check, Eq);
+                BughuntDb2207d26Tests.Run(Check, Eq);
+                BughuntDb2137d26Tests.Run(Check, Eq);
+                BughuntDb2107d26Tests.Run(Check, Eq);
+                DesignTests.Run(Check, Eq);
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                MonitorLaneTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db2337d26" || filter == "db2337d26-related")
+        {
+            BughuntDb2337d26Tests.Run(Check, Eq);
+            if (filter == "db2337d26-related")
+            {
+                BughuntDb2237d26Tests.Run(Check, Eq);
+                BughuntDb2207d26Tests.Run(Check, Eq);
+                BughuntDb2137d26Tests.Run(Check, Eq);
+                BughuntDb2107d26Tests.Run(Check, Eq);
+                DesignTests.Run(Check, Eq);
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                MonitorLaneTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db2237d26" || filter == "db2237d26-related")
+        {
+            BughuntDb2237d26Tests.Run(Check, Eq);
+            if (filter == "db2237d26-related")
+            {
+                BughuntDb2207d26Tests.Run(Check, Eq);
+                BughuntDb2137d26Tests.Run(Check, Eq);
+                BughuntDb2107d26Tests.Run(Check, Eq);
+                BughuntDb2037d26Tests.Run(Check, Eq);
+                DesignTests.Run(Check, Eq);
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                MonitorLaneTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db2207d26" || filter == "db2207d26-related")
+        {
+            BughuntDb2207d26Tests.Run(Check, Eq);
+            if (filter == "db2207d26-related")
+            {
+                BughuntDb2137d26Tests.Run(Check, Eq);
+                BughuntDb2107d26Tests.Run(Check, Eq);
+                BughuntDb2037d26Tests.Run(Check, Eq);
+                DesignTests.Run(Check, Eq);
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                MonitorLaneTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db2137d26" || filter == "db2137d26-related")
+        {
+            BughuntDb2137d26Tests.Run(Check, Eq);
+            if (filter == "db2137d26-related")
+            {
+                BughuntDb2107d26Tests.Run(Check, Eq);
+                BughuntDb2037d26Tests.Run(Check, Eq);
+                DesignTests.Run(Check, Eq);
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                MonitorLaneTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db2107d26" || filter == "db2107d26-related")
+        {
+            BughuntDb2107d26Tests.Run(Check, Eq);
+            if (filter == "db2107d26-related")
+            {
+                BughuntDb2037d26Tests.Run(Check, Eq);
+                BughuntDb1937d26Tests.Run(Check, Eq);
+                DesignTests.Run(Check, Eq);
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                MonitorLaneTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db2037d26" || filter == "db2037d26-related")
+        {
+            BughuntDb2037d26Tests.Run(Check, Eq);
+            if (filter == "db2037d26-related")
+            {
+                BughuntDb1937d26Tests.Run(Check, Eq);
+                DesignTests.Run(Check, Eq);
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                MonitorLaneTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db1937d26" || filter == "db1937d26-related")
+        {
+            BughuntDb1937d26Tests.Run(Check, Eq);
+            if (filter == "db1937d26-related")
+            {
+                DesignTests.Run(Check, Eq);
+                BughuntDb1837d26Tests.Run(Check, Eq);
+                BughuntDb1807d26Tests.Run(Check, Eq);
+                BughuntDb1737d26Tests.Run(Check, Eq);
+                MonitorLaneTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db1837d26" || filter == "db1837d26-related")
+        {
+            BughuntDb1837d26Tests.Run(Check, Eq);
+            if (filter == "db1837d26-related")
+            {
+                DesignTests.Run(Check, Eq);
+                BughuntDb1807d26Tests.Run(Check, Eq);
+                BughuntDb1737d26Tests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db1807d26" || filter == "db1807d26-related")
+        {
+            BughuntDb1807d26Tests.Run(Check, Eq);
+            if (filter == "db1807d26-related")
+            {
+                DesignTests.Run(Check, Eq);
+                BughuntDb1737d26Tests.Run(Check, Eq);
+                BughuntDb1707d26Tests.Run(Check, Eq);
+                BughuntDb0607Tests.Run(Check, Eq);
+                BughuntDb1337d25Tests.Run(Check, Eq);
+                BughuntDb1407d25Tests.Run(Check, Eq);
+                BughuntDb1437d25Tests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db1737d26" || filter == "db1737d26-related")
+        {
+            BughuntDb1737d26Tests.Run(Check, Eq);
+            if (filter == "db1737d26-related")
+            {
+                BughuntDb1707d26Tests.Run(Check, Eq);
+                LaneExcelMathTests.Run(Check, Eq);
+                JalaliBughunt2107Tests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db1707d26" || filter == "db1707d26-related")
+        {
+            BughuntDb1707d26Tests.Run(Check, Eq);
+            if (filter == "db1707d26-related")
+            {
+                BughuntDb1637d26Tests.Run(Check, Eq);
+                BughuntDb1537d26Tests.Run(Check, Eq);
+                BughuntDb1507d26Tests.Run(Check, Eq);
+                BughuntDb1437d26Tests.Run(Check, Eq);
+                BughuntDb1407d26Tests.Run(Check, Eq);
+                BughuntDb0737d26Tests.Run(Check, Eq);
+                BughuntDb0707d26Tests.Run(Check, Eq);
+                BughuntDb0637d26Tests.Run(Check, Eq);
+                BughuntDb0607d26Tests.Run(Check, Eq);
+                BughuntDb0537d26Tests.Run(Check, Eq);
+                BughuntDb0507d26Tests.Run(Check, Eq);
+                BughuntDb0437d26Tests.Run(Check, Eq);
+                BughuntDb0407d26Tests.Run(Check, Eq);
+                BughuntDb0307d26Tests.Run(Check, Eq);
+                BughuntDb0137d26Tests.Run(Check, Eq);
+                BughuntDb0107d26Tests.Run(Check, Eq);
+                BughuntDb0007d26Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                BughuntDb0337Tests.Run(Check, Eq);
+                BugHuntExcel2037Tests.Run((ok, name) => Check(ok, name));
+                LaneExcelMathTests.Run(Check, Eq);
+                MonitorCoverageTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db1637d26" || filter == "db1637d26-related")
+        {
+            BughuntDb1637d26Tests.Run(Check, Eq);
+            if (filter == "db1637d26-related")
+            {
+                BughuntDb1537d26Tests.Run(Check, Eq);
+                BughuntDb1507d26Tests.Run(Check, Eq);
+                BughuntDb1437d26Tests.Run(Check, Eq);
+                BughuntDb1407d26Tests.Run(Check, Eq);
+                BughuntDb0737d26Tests.Run(Check, Eq);
+                BughuntDb0707d26Tests.Run(Check, Eq);
+                BughuntDb0637d26Tests.Run(Check, Eq);
+                BughuntDb0607d26Tests.Run(Check, Eq);
+                BughuntDb0537d26Tests.Run(Check, Eq);
+                BughuntDb0507d26Tests.Run(Check, Eq);
+                BughuntDb0437d26Tests.Run(Check, Eq);
+                BughuntDb0407d26Tests.Run(Check, Eq);
+                BughuntDb0307d26Tests.Run(Check, Eq);
+                BughuntDb0137d26Tests.Run(Check, Eq);
+                BughuntDb0107d26Tests.Run(Check, Eq);
+                BughuntDb0007d26Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                BughuntDb0337Tests.Run(Check, Eq);
+                BugHuntExcel2037Tests.Run((ok, name) => Check(ok, name));
+                LaneExcelMathTests.Run(Check, Eq);
+                MonitorCoverageTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db1437d26" || filter == "db1437d26-related")
+        {
+            BughuntDb1437d26Tests.Run(Check, Eq);
+            if (filter == "db1437d26-related")
+            {
+                BughuntDb1407d26Tests.Run(Check, Eq);
+                BughuntDb0737d26Tests.Run(Check, Eq);
+                BughuntDb0707d26Tests.Run(Check, Eq);
+                BughuntDb0637d26Tests.Run(Check, Eq);
+                BughuntDb0607d26Tests.Run(Check, Eq);
+                BughuntDb0537d26Tests.Run(Check, Eq);
+                BughuntDb0507d26Tests.Run(Check, Eq);
+                BughuntDb0437d26Tests.Run(Check, Eq);
+                BughuntDb0407d26Tests.Run(Check, Eq);
+                BughuntDb0307d26Tests.Run(Check, Eq);
+                BughuntDb0137d26Tests.Run(Check, Eq);
+                BughuntDb0107d26Tests.Run(Check, Eq);
+                BughuntDb0007d26Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                BughuntDb0337Tests.Run(Check, Eq);
+                BugHuntExcel2037Tests.Run((ok, name) => Check(ok, name));
+                LaneExcelMathTests.Run(Check, Eq);
+                MonitorCoverageTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db1407d26" || filter == "db1407d26-related")
+        {
+            BughuntDb1407d26Tests.Run(Check, Eq);
+            if (filter == "db1407d26-related")
+            {
+                BughuntDb0737d26Tests.Run(Check, Eq);
+                BughuntDb0707d26Tests.Run(Check, Eq);
+                BughuntDb0637d26Tests.Run(Check, Eq);
+                BughuntDb0607d26Tests.Run(Check, Eq);
+                BughuntDb0537d26Tests.Run(Check, Eq);
+                BughuntDb0507d26Tests.Run(Check, Eq);
+                BughuntDb0437d26Tests.Run(Check, Eq);
+                BughuntDb0407d26Tests.Run(Check, Eq);
+                BughuntDb0307d26Tests.Run(Check, Eq);
+                BughuntDb0137d26Tests.Run(Check, Eq);
+                BughuntDb0107d26Tests.Run(Check, Eq);
+                BughuntDb0007d26Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                BughuntDb0337Tests.Run(Check, Eq);
+                BugHuntExcel2037Tests.Run((ok, name) => Check(ok, name));
+                LaneExcelMathTests.Run(Check, Eq);
+                MonitorCoverageTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0737d26" || filter == "db0737d26-related")
+        {
+            BughuntDb0737d26Tests.Run(Check, Eq);
+            if (filter == "db0737d26-related")
+            {
+                BughuntDb0707d26Tests.Run(Check, Eq);
+                BughuntDb0637d26Tests.Run(Check, Eq);
+                BughuntDb0607d26Tests.Run(Check, Eq);
+                BughuntDb0537d26Tests.Run(Check, Eq);
+                BughuntDb0507d26Tests.Run(Check, Eq);
+                BughuntDb0437d26Tests.Run(Check, Eq);
+                BughuntDb0407d26Tests.Run(Check, Eq);
+                BughuntDb0307d26Tests.Run(Check, Eq);
+                BughuntDb0137d26Tests.Run(Check, Eq);
+                BughuntDb0107d26Tests.Run(Check, Eq);
+                BughuntDb0007d26Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                BughuntDb0337Tests.Run(Check, Eq);
+                BugHuntExcel2037Tests.Run((ok, name) => Check(ok, name));
+                LaneExcelMathTests.Run(Check, Eq);
+                MonitorCoverageTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0707d26" || filter == "db0707d26-related")
+        {
+            BughuntDb0707d26Tests.Run(Check, Eq);
+            if (filter == "db0707d26-related")
+            {
+                BughuntDb0637d26Tests.Run(Check, Eq);
+                BughuntDb0607d26Tests.Run(Check, Eq);
+                BughuntDb0537d26Tests.Run(Check, Eq);
+                BughuntDb0507d26Tests.Run(Check, Eq);
+                BughuntDb0437d26Tests.Run(Check, Eq);
+                BughuntDb0407d26Tests.Run(Check, Eq);
+                BughuntDb0307d26Tests.Run(Check, Eq);
+                BughuntDb0137d26Tests.Run(Check, Eq);
+                BughuntDb0107d26Tests.Run(Check, Eq);
+                BughuntDb0007d26Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                BughuntDb0337Tests.Run(Check, Eq);
+                BugHuntExcel2037Tests.Run((ok, name) => Check(ok, name));
+                LaneExcelMathTests.Run(Check, Eq);
+                MonitorCoverageTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0637d26" || filter == "db0637d26-related")
+        {
+            BughuntDb0637d26Tests.Run(Check, Eq);
+            if (filter == "db0637d26-related")
+            {
+                BughuntDb0607d26Tests.Run(Check, Eq);
+                BughuntDb0537d26Tests.Run(Check, Eq);
+                BughuntDb0507d26Tests.Run(Check, Eq);
+                BughuntDb0437d26Tests.Run(Check, Eq);
+                BughuntDb0407d26Tests.Run(Check, Eq);
+                BughuntDb0307d26Tests.Run(Check, Eq);
+                BughuntDb0137d26Tests.Run(Check, Eq);
+                BughuntDb0107d26Tests.Run(Check, Eq);
+                BughuntDb0007d26Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                BughuntDb0337Tests.Run(Check, Eq);
+                BugHuntExcel2037Tests.Run((ok, name) => Check(ok, name));
+                LaneExcelMathTests.Run(Check, Eq);
+                MonitorCoverageTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0607d26" || filter == "db0607d26-related")
+        {
+            BughuntDb0607d26Tests.Run(Check, Eq);
+            if (filter == "db0607d26-related")
+            {
+                BughuntDb0537d26Tests.Run(Check, Eq);
+                BughuntDb0507d26Tests.Run(Check, Eq);
+                BughuntDb0437d26Tests.Run(Check, Eq);
+                BughuntDb0407d26Tests.Run(Check, Eq);
+                BughuntDb0307d26Tests.Run(Check, Eq);
+                BughuntDb0137d26Tests.Run(Check, Eq);
+                BughuntDb0107d26Tests.Run(Check, Eq);
+                BughuntDb0007d26Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                BughuntDb0337Tests.Run(Check, Eq);
+                BugHuntExcel2037Tests.Run((ok, name) => Check(ok, name));
+                LaneExcelMathTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0537d26" || filter == "db0537d26-related")
+        {
+            BughuntDb0537d26Tests.Run(Check, Eq);
+            if (filter == "db0537d26-related")
+            {
+                BughuntDb0507d26Tests.Run(Check, Eq);
+                BughuntDb0437d26Tests.Run(Check, Eq);
+                BughuntDb0407d26Tests.Run(Check, Eq);
+                BughuntDb0307d26Tests.Run(Check, Eq);
+                BughuntDb0137d26Tests.Run(Check, Eq);
+                BughuntDb0107d26Tests.Run(Check, Eq);
+                BughuntDb0007d26Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                BughuntDb0337Tests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0507d26" || filter == "db0507d26-related")
+        {
+            BughuntDb0507d26Tests.Run(Check, Eq);
+            if (filter == "db0507d26-related")
+            {
+                BughuntDb0437d26Tests.Run(Check, Eq);
+                BughuntDb0407d26Tests.Run(Check, Eq);
+                BughuntDb0307d26Tests.Run(Check, Eq);
+                BughuntDb0137d26Tests.Run(Check, Eq);
+                BughuntDb0107d26Tests.Run(Check, Eq);
+                BughuntDb0007d26Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                BughuntAgent0037Tests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0437d26" || filter == "db0437d26-related")
+        {
+            BughuntDb0437d26Tests.Run(Check, Eq);
+            if (filter == "db0437d26-related")
+            {
+                BughuntDb0407d26Tests.Run(Check, Eq);
+                BughuntDb0307d26Tests.Run(Check, Eq);
+                BughuntDb0137d26Tests.Run(Check, Eq);
+                BughuntDb0107d26Tests.Run(Check, Eq);
+                BughuntDb0007d26Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0407d26" || filter == "db0407d26-related")
+        {
+            BughuntDb0407d26Tests.Run(Check, Eq);
+            if (filter == "db0407d26-related")
+            {
+                BughuntDb0307d26Tests.Run(Check, Eq);
+                BughuntDb0137d26Tests.Run(Check, Eq);
+                BughuntDb0107d26Tests.Run(Check, Eq);
+                BughuntDb0007d26Tests.Run(Check, Eq);
+                BughuntDb2037d25Tests.Run(Check, Eq);
+                BughuntDb2007d25Tests.Run(Check, Eq);
+                BughuntDb1937d25Tests.Run(Check, Eq);
+                BughuntDb1907d25Tests.Run(Check, Eq);
+                BughuntDb1807d25Tests.Run(Check, Eq);
+                BughuntDb1737d25Tests.Run(Check, Eq);
+                BughuntDb1707d25Tests.Run(Check, Eq);
+                BughuntDb1637d25Tests.Run(Check, Eq);
+                BughuntDb1607d25Tests.Run(Check, Eq);
+                BughuntDb1507d25Tests.Run(Check, Eq);
+                BughuntDb1437d25Tests.Run(Check, Eq);
+                BughuntDb1407d25Tests.Run(Check, Eq);
+                BughuntDb1337d25Tests.Run(Check, Eq);
+                BughuntDb1237bTests.Run(Check, Eq);
+                BughuntDb1207Tests.Run(Check, Eq);
+                BughuntDb1137Tests.Run(Check, Eq);
+                BughuntDb1007Tests.Run(Check, Eq);
+                BughuntDb0607Tests.Run(Check, Eq);
+                BughuntDb0437Tests.Run(Check, Eq);
+                BughuntDb0337bTests.Run(Check, Eq);
+                BughuntDb0237Tests.Run(Check, Eq);
+                BughuntDb0137bTests.Run(Check, Eq);
+                BughuntDb0107Tests.Run(Check, Eq);
+                BughuntDb0007Tests.Run(Check, Eq);
+                BughuntDbComfixTests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                WordReviewTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                AfghanTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0307d26" || filter == "db0307d26-related")
+        {
+            BughuntDb0307d26Tests.Run(Check, Eq);
+            if (filter == "db0307d26-related")
+            {
+                BughuntDb0137d26Tests.Run(Check, Eq);
+                BughuntDb0107d26Tests.Run(Check, Eq);
+                BughuntDb0007d26Tests.Run(Check, Eq);
+                BughuntDb2037d25Tests.Run(Check, Eq);
+                BughuntDb2007d25Tests.Run(Check, Eq);
+                BughuntDb1937d25Tests.Run(Check, Eq);
+                BughuntDb1907d25Tests.Run(Check, Eq);
+                BughuntDb1807d25Tests.Run(Check, Eq);
+                BughuntDb1737d25Tests.Run(Check, Eq);
+                BughuntDb1707d25Tests.Run(Check, Eq);
+                BughuntDb1637d25Tests.Run(Check, Eq);
+                BughuntDb1607d25Tests.Run(Check, Eq);
+                BughuntDb1507d25Tests.Run(Check, Eq);
+                BughuntDb1437d25Tests.Run(Check, Eq);
+                BughuntDb1407d25Tests.Run(Check, Eq);
+                BughuntDb1337d25Tests.Run(Check, Eq);
+                BughuntDb1237bTests.Run(Check, Eq);
+                BughuntDb1207Tests.Run(Check, Eq);
+                BughuntDb1137Tests.Run(Check, Eq);
+                BughuntDb1007Tests.Run(Check, Eq);
+                BughuntDb0607Tests.Run(Check, Eq);
+                BughuntDb0437Tests.Run(Check, Eq);
+                BughuntDb0337bTests.Run(Check, Eq);
+                BughuntDb0237Tests.Run(Check, Eq);
+                BughuntDb0137bTests.Run(Check, Eq);
+                BughuntDb0107Tests.Run(Check, Eq);
+                BughuntDb0007Tests.Run(Check, Eq);
+                BughuntDbComfixTests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                WordReviewTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                AfghanTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0137d26" || filter == "db0137d26-related")
+        {
+            BughuntDb0137d26Tests.Run(Check, Eq);
+            if (filter == "db0137d26-related")
+            {
+                BughuntDb0107d26Tests.Run(Check, Eq);
+                BughuntDb0007d26Tests.Run(Check, Eq);
+                BughuntDb2037d25Tests.Run(Check, Eq);
+                BughuntDb2007d25Tests.Run(Check, Eq);
+                BughuntDb1937d25Tests.Run(Check, Eq);
+                BughuntDb1907d25Tests.Run(Check, Eq);
+                BughuntDb1807d25Tests.Run(Check, Eq);
+                BughuntDb1737d25Tests.Run(Check, Eq);
+                BughuntDb1707d25Tests.Run(Check, Eq);
+                BughuntDb1637d25Tests.Run(Check, Eq);
+                BughuntDb1607d25Tests.Run(Check, Eq);
+                BughuntDb1507d25Tests.Run(Check, Eq);
+                BughuntDb1437d25Tests.Run(Check, Eq);
+                BughuntDb1407d25Tests.Run(Check, Eq);
+                BughuntDb1337d25Tests.Run(Check, Eq);
+                BughuntDb1237bTests.Run(Check, Eq);
+                BughuntDb1207Tests.Run(Check, Eq);
+                BughuntDb1137Tests.Run(Check, Eq);
+                BughuntDb1007Tests.Run(Check, Eq);
+                BughuntDb0607Tests.Run(Check, Eq);
+                BughuntDb0437Tests.Run(Check, Eq);
+                BughuntDb0337bTests.Run(Check, Eq);
+                BughuntDb0237Tests.Run(Check, Eq);
+                BughuntDb0137bTests.Run(Check, Eq);
+                BughuntDb0107Tests.Run(Check, Eq);
+                BughuntDb0007Tests.Run(Check, Eq);
+                BughuntDbComfixTests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                WordReviewTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                AfghanTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0107d26" || filter == "db0107d26-related")
+        {
+            BughuntDb0107d26Tests.Run(Check, Eq);
+            if (filter == "db0107d26-related")
+            {
+                BughuntDb0007d26Tests.Run(Check, Eq);
+                BughuntDb2037d25Tests.Run(Check, Eq);
+                BughuntDb2007d25Tests.Run(Check, Eq);
+                BughuntDb1937d25Tests.Run(Check, Eq);
+                BughuntDb1907d25Tests.Run(Check, Eq);
+                BughuntDb1807d25Tests.Run(Check, Eq);
+                BughuntDb1737d25Tests.Run(Check, Eq);
+                BughuntDb1707d25Tests.Run(Check, Eq);
+                BughuntDb1637d25Tests.Run(Check, Eq);
+                BughuntDb1607d25Tests.Run(Check, Eq);
+                BughuntDb1507d25Tests.Run(Check, Eq);
+                BughuntDb1437d25Tests.Run(Check, Eq);
+                BughuntDb1407d25Tests.Run(Check, Eq);
+                BughuntDb1337d25Tests.Run(Check, Eq);
+                BughuntDb1237bTests.Run(Check, Eq);
+                BughuntDb1207Tests.Run(Check, Eq);
+                BughuntDb1137Tests.Run(Check, Eq);
+                BughuntDb1007Tests.Run(Check, Eq);
+                BughuntDb0607Tests.Run(Check, Eq);
+                BughuntDb0437Tests.Run(Check, Eq);
+                BughuntDb0337bTests.Run(Check, Eq);
+                BughuntDb0237Tests.Run(Check, Eq);
+                BughuntDb0137bTests.Run(Check, Eq);
+                BughuntDb0107Tests.Run(Check, Eq);
+                BughuntDb0007Tests.Run(Check, Eq);
+                BughuntDbComfixTests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                WordReviewTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                AfghanTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0007d26" || filter == "db0007d26-related")
+        {
+            BughuntDb0007d26Tests.Run(Check, Eq);
+            if (filter == "db0007d26-related")
+            {
+                BughuntDb2037d25Tests.Run(Check, Eq);
+                BughuntDb2007d25Tests.Run(Check, Eq);
+                BughuntDb1937d25Tests.Run(Check, Eq);
+                BughuntDb1907d25Tests.Run(Check, Eq);
+                BughuntDb1807d25Tests.Run(Check, Eq);
+                BughuntDb1737d25Tests.Run(Check, Eq);
+                BughuntDb1707d25Tests.Run(Check, Eq);
+                BughuntDb1637d25Tests.Run(Check, Eq);
+                BughuntDb1607d25Tests.Run(Check, Eq);
+                BughuntDb1507d25Tests.Run(Check, Eq);
+                BughuntDb1437d25Tests.Run(Check, Eq);
+                BughuntDb1407d25Tests.Run(Check, Eq);
+                BughuntDb1337d25Tests.Run(Check, Eq);
+                BughuntDb1237bTests.Run(Check, Eq);
+                BughuntDb1207Tests.Run(Check, Eq);
+                BughuntDb1137Tests.Run(Check, Eq);
+                BughuntDb1007Tests.Run(Check, Eq);
+                BughuntDb0607Tests.Run(Check, Eq);
+                BughuntDb0437Tests.Run(Check, Eq);
+                BughuntDb0337bTests.Run(Check, Eq);
+                BughuntDb0237Tests.Run(Check, Eq);
+                BughuntDb0137bTests.Run(Check, Eq);
+                BughuntDb0107Tests.Run(Check, Eq);
+                BughuntDb0007Tests.Run(Check, Eq);
+                BughuntDbComfixTests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                WordReviewTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                AfghanTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db2037d25" || filter == "db2037d25-related")
+        {
+            BughuntDb2037d25Tests.Run(Check, Eq);
+            if (filter == "db2037d25-related")
+            {
+                BughuntDb2007d25Tests.Run(Check, Eq);
+                BughuntDb1937d25Tests.Run(Check, Eq);
+                BughuntDb1907d25Tests.Run(Check, Eq);
+                BughuntDb1807d25Tests.Run(Check, Eq);
+                BughuntDb1737d25Tests.Run(Check, Eq);
+                BughuntDb1707d25Tests.Run(Check, Eq);
+                BughuntDb1637d25Tests.Run(Check, Eq);
+                BughuntDb1607d25Tests.Run(Check, Eq);
+                BughuntDb1507d25Tests.Run(Check, Eq);
+                BughuntDb1437d25Tests.Run(Check, Eq);
+                BughuntDb1407d25Tests.Run(Check, Eq);
+                BughuntDb1337d25Tests.Run(Check, Eq);
+                BughuntDb1237bTests.Run(Check, Eq);
+                BughuntDb1207Tests.Run(Check, Eq);
+                BughuntDb1137Tests.Run(Check, Eq);
+                BughuntDb1007Tests.Run(Check, Eq);
+                BughuntDb0607Tests.Run(Check, Eq);
+                BughuntDb0437Tests.Run(Check, Eq);
+                BughuntDb0337bTests.Run(Check, Eq);
+                BughuntDb0237Tests.Run(Check, Eq);
+                BughuntDb0137bTests.Run(Check, Eq);
+                BughuntDb0107Tests.Run(Check, Eq);
+                BughuntDb0007Tests.Run(Check, Eq);
+                BughuntDbComfixTests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                WordReviewTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                AfghanTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db2007d25" || filter == "db2007d25-related")
+        {
+            BughuntDb2007d25Tests.Run(Check, Eq);
+            if (filter == "db2007d25-related")
+            {
+                BughuntDb1937d25Tests.Run(Check, Eq);
+                BughuntDb1907d25Tests.Run(Check, Eq);
+                BughuntDb1807d25Tests.Run(Check, Eq);
+                BughuntDb1737d25Tests.Run(Check, Eq);
+                BughuntDb1707d25Tests.Run(Check, Eq);
+                BughuntDb1637d25Tests.Run(Check, Eq);
+                BughuntDb1607d25Tests.Run(Check, Eq);
+                BughuntDb1507d25Tests.Run(Check, Eq);
+                BughuntDb1437d25Tests.Run(Check, Eq);
+                BughuntDb1407d25Tests.Run(Check, Eq);
+                BughuntDb1337d25Tests.Run(Check, Eq);
+                BughuntDb1237bTests.Run(Check, Eq);
+                BughuntDb1207Tests.Run(Check, Eq);
+                BughuntDb1137Tests.Run(Check, Eq);
+                BughuntDb1007Tests.Run(Check, Eq);
+                BughuntDb0607Tests.Run(Check, Eq);
+                BughuntDb0437Tests.Run(Check, Eq);
+                BughuntDb0337bTests.Run(Check, Eq);
+                BughuntDb0237Tests.Run(Check, Eq);
+                BughuntDb0137bTests.Run(Check, Eq);
+                BughuntDb0107Tests.Run(Check, Eq);
+                BughuntDb0007Tests.Run(Check, Eq);
+                BughuntDbComfixTests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                WordReviewTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                AfghanTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db1937d25" || filter == "db1937d25-related")
+        {
+            BughuntDb1937d25Tests.Run(Check, Eq);
+            if (filter == "db1937d25-related")
+            {
+                BughuntDb1907d25Tests.Run(Check, Eq);
+                BughuntDb1807d25Tests.Run(Check, Eq);
+                BughuntDb1737d25Tests.Run(Check, Eq);
+                BughuntDb1707d25Tests.Run(Check, Eq);
+                BughuntDb1637d25Tests.Run(Check, Eq);
+                BughuntDb1607d25Tests.Run(Check, Eq);
+                BughuntDb1507d25Tests.Run(Check, Eq);
+                BughuntDb1437d25Tests.Run(Check, Eq);
+                BughuntDb1407d25Tests.Run(Check, Eq);
+                BughuntDb1337d25Tests.Run(Check, Eq);
+                BughuntDb1237bTests.Run(Check, Eq);
+                BughuntDb1207Tests.Run(Check, Eq);
+                BughuntDb1137Tests.Run(Check, Eq);
+                BughuntDb1007Tests.Run(Check, Eq);
+                BughuntDb0607Tests.Run(Check, Eq);
+                BughuntDb0437Tests.Run(Check, Eq);
+                BughuntDb0337bTests.Run(Check, Eq);
+                BughuntDb0237Tests.Run(Check, Eq);
+                BughuntDb0137bTests.Run(Check, Eq);
+                BughuntDb0107Tests.Run(Check, Eq);
+                BughuntDb0007Tests.Run(Check, Eq);
+                BughuntDbComfixTests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                WordReviewTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                AfghanTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db1907d25" || filter == "db1907d25-related")
+        {
+            BughuntDb1907d25Tests.Run(Check, Eq);
+            if (filter == "db1907d25-related")
+            {
+                BughuntDb1807d25Tests.Run(Check, Eq);
+                BughuntDb1737d25Tests.Run(Check, Eq);
+                BughuntDb1707d25Tests.Run(Check, Eq);
+                BughuntDb1637d25Tests.Run(Check, Eq);
+                BughuntDb1607d25Tests.Run(Check, Eq);
+                BughuntDb1507d25Tests.Run(Check, Eq);
+                BughuntDb1437d25Tests.Run(Check, Eq);
+                BughuntDb1407d25Tests.Run(Check, Eq);
+                BughuntDb1337d25Tests.Run(Check, Eq);
+                BughuntDb1237bTests.Run(Check, Eq);
+                BughuntDb1207Tests.Run(Check, Eq);
+                BughuntDb1137Tests.Run(Check, Eq);
+                BughuntDb1007Tests.Run(Check, Eq);
+                BughuntDb0607Tests.Run(Check, Eq);
+                BughuntDb0437Tests.Run(Check, Eq);
+                BughuntDb0337bTests.Run(Check, Eq);
+                BughuntDb0237Tests.Run(Check, Eq);
+                BughuntDb0137bTests.Run(Check, Eq);
+                BughuntDb0107Tests.Run(Check, Eq);
+                BughuntDb0007Tests.Run(Check, Eq);
+                BughuntDbComfixTests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                WordReviewTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                AfghanTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db1807d25" || filter == "db1807d25-related")
+        {
+            BughuntDb1807d25Tests.Run(Check, Eq);
+            if (filter == "db1807d25-related")
+            {
+                BughuntDb1737d25Tests.Run(Check, Eq);
+                BughuntDb1707d25Tests.Run(Check, Eq);
+                BughuntDb1637d25Tests.Run(Check, Eq);
+                BughuntDb1607d25Tests.Run(Check, Eq);
+                BughuntDb1507d25Tests.Run(Check, Eq);
+                BughuntDb1437d25Tests.Run(Check, Eq);
+                BughuntDb1407d25Tests.Run(Check, Eq);
+                BughuntDb1337d25Tests.Run(Check, Eq);
+                BughuntDb1237bTests.Run(Check, Eq);
+                BughuntDb1207Tests.Run(Check, Eq);
+                BughuntDb1137Tests.Run(Check, Eq);
+                BughuntDb1007Tests.Run(Check, Eq);
+                BughuntDb0607Tests.Run(Check, Eq);
+                BughuntDb0437Tests.Run(Check, Eq);
+                BughuntDb0337bTests.Run(Check, Eq);
+                BughuntDb0237Tests.Run(Check, Eq);
+                BughuntDb0137bTests.Run(Check, Eq);
+                BughuntDb0107Tests.Run(Check, Eq);
+                BughuntDb0007Tests.Run(Check, Eq);
+                BughuntDbComfixTests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                WordReviewTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                AfghanTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db1737d25" || filter == "db1737d25-related")
+        {
+            BughuntDb1737d25Tests.Run(Check, Eq);
+            if (filter == "db1737d25-related")
+            {
+                BughuntDb1707d25Tests.Run(Check, Eq);
+                BughuntDb1637d25Tests.Run(Check, Eq);
+                BughuntDb1607d25Tests.Run(Check, Eq);
+                BughuntDb1507d25Tests.Run(Check, Eq);
+                BughuntDb1437d25Tests.Run(Check, Eq);
+                BughuntDb1407d25Tests.Run(Check, Eq);
+                BughuntDb1337d25Tests.Run(Check, Eq);
+                BughuntDb1237bTests.Run(Check, Eq);
+                BughuntDb1207Tests.Run(Check, Eq);
+                BughuntDb1137Tests.Run(Check, Eq);
+                BughuntDb1007Tests.Run(Check, Eq);
+                BughuntDb0607Tests.Run(Check, Eq);
+                BughuntDb0437Tests.Run(Check, Eq);
+                BughuntDb0337bTests.Run(Check, Eq);
+                BughuntDb0237Tests.Run(Check, Eq);
+                BughuntDb0137bTests.Run(Check, Eq);
+                BughuntDb0107Tests.Run(Check, Eq);
+                BughuntDb0007Tests.Run(Check, Eq);
+                BughuntDbComfixTests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                WordReviewTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                AfghanTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db1437d25" || filter == "db1437d25-related")
+        {
+            BughuntDb1437d25Tests.Run(Check, Eq);
+            if (filter == "db1437d25-related")
+            {
+                BughuntDb1407d25Tests.Run(Check, Eq);
+                BughuntDb1337d25Tests.Run(Check, Eq);
+                BughuntDb1237bTests.Run(Check, Eq);
+                BughuntDb1207Tests.Run(Check, Eq);
+                BughuntDb1137Tests.Run(Check, Eq);
+                BughuntDb1007Tests.Run(Check, Eq);
+                BughuntDb0607Tests.Run(Check, Eq);
+                BughuntDb0437Tests.Run(Check, Eq);
+                BughuntDb0337bTests.Run(Check, Eq);
+                BughuntDb0237Tests.Run(Check, Eq);
+                BughuntDb0137bTests.Run(Check, Eq);
+                BughuntDb0107Tests.Run(Check, Eq);
+                BughuntDb0007Tests.Run(Check, Eq);
+                BughuntDbComfixTests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                WordReviewTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                AfghanTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db1407d25" || filter == "db1407d25-related")
+        {
+            BughuntDb1407d25Tests.Run(Check, Eq);
+            if (filter == "db1407d25-related")
+            {
+                BughuntDb1337d25Tests.Run(Check, Eq);
+                BughuntDb1237bTests.Run(Check, Eq);
+                BughuntDb1207Tests.Run(Check, Eq);
+                BughuntDb1137Tests.Run(Check, Eq);
+                BughuntDb1007Tests.Run(Check, Eq);
+                BughuntDb0607Tests.Run(Check, Eq);
+                BughuntDb0437Tests.Run(Check, Eq);
+                BughuntDb0337bTests.Run(Check, Eq);
+                BughuntDb0237Tests.Run(Check, Eq);
+                BughuntDb0137bTests.Run(Check, Eq);
+                BughuntDb0107Tests.Run(Check, Eq);
+                BughuntDb0007Tests.Run(Check, Eq);
+                BughuntDbComfixTests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                WordReviewTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                AfghanTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db1337d25" || filter == "db1337d25-related")
+        {
+            BughuntDb1337d25Tests.Run(Check, Eq);
+            if (filter == "db1337d25-related")
+            {
+                BughuntDb1237bTests.Run(Check, Eq);
+                BughuntDb1207Tests.Run(Check, Eq);
+                BughuntDb1137Tests.Run(Check, Eq);
+                BughuntDb1007Tests.Run(Check, Eq);
+                BughuntDb0607Tests.Run(Check, Eq);
+                BughuntDb0437Tests.Run(Check, Eq);
+                BughuntDb0337bTests.Run(Check, Eq);
+                BughuntDb0237Tests.Run(Check, Eq);
+                BughuntDb0137bTests.Run(Check, Eq);
+                BughuntDb0107Tests.Run(Check, Eq);
+                BughuntDb0007Tests.Run(Check, Eq);
+                BughuntDbComfixTests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                WordReviewTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                AfghanTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db1237b" || filter == "db1237b-related")
+        {
+            BughuntDb1237bTests.Run(Check, Eq);
+            if (filter == "db1237b-related")
+            {
+                BughuntDb1137Tests.Run(Check, Eq);
+                BughuntDb1007Tests.Run(Check, Eq);
+                BughuntDb0437Tests.Run(Check, Eq);
+                BughuntDb0137bTests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                AfghanTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db1137" || filter == "db1137-related")
+        {
+            BughuntDb1137Tests.Run(Check, Eq);
+            if (filter == "db1137-related")
+            {
+                BughuntDb1007Tests.Run(Check, Eq);
+                BughuntDb0937bTests.Run(Check, Eq);
+                BughuntDb0837bTests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db1007" || filter == "db1007-related")
+        {
+            BughuntDb1007Tests.Run(Check, Eq);
+            if (filter == "db1007-related")
+            {
+                BughuntDb0937bTests.Run(Check, Eq);
+                BughuntDb0837bTests.Run(Check, Eq);
+                BughuntDb0537bTests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0937b" || filter == "db0937b-related")
+        {
+            BughuntDb0937bTests.Run(Check, Eq);
+            if (filter == "db0937b-related")
+            {
+                BughuntDb1107bTests.Run(Check, Eq);
+                BughuntDb0237Tests.Run(Check, Eq);
+                BughuntDb0137Tests.Run(Check, Eq);
+                BughuntDb0837bTests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0837b" || filter == "db0837b-related")
+        {
+            BughuntDb0837bTests.Run(Check, Eq);
+            if (filter == "db0837b-related")
+            {
+                BughuntDb0837Tests.Run(Check, Eq);
+                BughuntDb0807bTests.Run(Check, Eq);
+                BughuntDb0807Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0837" || filter == "db0837-related")
+        {
+            BughuntDb0837Tests.Run(Check, Eq);
+            if (filter == "db0837-related")
+            {
+                BughuntDb0807bTests.Run(Check, Eq);
+                BughuntDb0807Tests.Run(Check, Eq);
+                BughuntDb0737cTests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                BughuntDb0737Tests.Run(Check, Eq);
+                BughuntDb0707Tests.Run(Check, Eq);
+                BughuntDb0607Tests.Run(Check, Eq);
+                BughuntDb0537Tests.Run(Check, Eq);
+                BughuntDb0437Tests.Run(Check, Eq);
+                BughuntDb0337Tests.Run(Check, Eq);
+                BughuntDb0237Tests.Run(Check, Eq);
+                BughuntDb0137Tests.Run(Check, Eq);
+                BughuntDb0107Tests.Run(Check, Eq);
+                AfghanTests.Run(Check, Eq);
+                BughuntWordPpt0037Tests.Run((ok, name) => Check(ok, name));
+                CompositionTests.Run(Check, Eq);
+                SafetyTests.Run(Check, Eq);
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                LaneExcelMathTests.Run(Check, Eq);
+                DesignTests.Run(Check, Eq);
+                PowerPointFidelityTests.Run(Check, Eq);
+                BughuntAgent0037Tests.Run((ok, name) => Check(ok, name));
+                TemplatesComposerTests.Run((ok, name) => Check(ok, name));
+                DeterministicBuildTests.Run((ok, name) => Check(ok, name));
+                JalaliBughunt2107Tests.Run((ok, name) => Check(ok, name));
+                WordReviewTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0807b" || filter == "db0807b-related")
+        {
+            BughuntDb0807bTests.Run(Check, Eq);
+            if (filter == "db0807b-related")
+            {
+                BughuntDb0807Tests.Run(Check, Eq);
+                BughuntDb0737cTests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0807" || filter == "db0807-related")
+        {
+            BughuntDb0807Tests.Run(Check, Eq);
+            if (filter == "db0807-related")
+            {
+                BughuntDb0737cTests.Run(Check, Eq);
+                BughuntDb0709Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0737c" || filter == "db0737c-related")
+        {
+            BughuntDb0737cTests.Run(Check, Eq);
+            if (filter == "db0737c-related")
+            {
+                BughuntDb0709Tests.Run(Check, Eq);
+                BughuntDb0707Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0709" || filter == "db0709-related")
+        {
+            BughuntDb0709Tests.Run(Check, Eq);
+            if (filter == "db0709-related")
+            {
+                BughuntDb0637Tests.Run(Check, Eq);
+                BughuntDb0607cTests.Run(Check, Eq);
+                BughuntDb0537bTests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0637" || filter == "db0637-related")
+        {
+            BughuntDb0637Tests.Run(Check, Eq);
+            if (filter == "db0637-related")
+            {
+                BughuntDb0607cTests.Run(Check, Eq);
+                BughuntDb0537bTests.Run(Check, Eq);
+                BughuntDb0507Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0607c" || filter == "db0607c-related")
+        {
+            BughuntDb0607cTests.Run(Check, Eq);
+            if (filter == "db0607c-related")
+            {
+                BughuntDb0537bTests.Run(Check, Eq);
+                BughuntDb0507Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0537b" || filter == "db0537b-related")
+        {
+            BughuntDb0537bTests.Run(Check, Eq);
+            if (filter == "db0537b-related")
+            {
+                BughuntDb0507Tests.Run(Check, Eq);
+                BughuntDb0407Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0507" || filter == "db0507-related")
+        {
+            BughuntDb0507Tests.Run(Check, Eq);
+            if (filter == "db0507-related")
+            {
+                BughuntDb0407Tests.Run(Check, Eq);
+                BughuntDb0337bTests.Run(Check, Eq);
+                BughuntDb0307Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                ComposerStatusTests.Run((ok, name) => Check(ok, name));
+                LaneWordTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0407" || filter == "db0407-related")
+        {
+            BughuntDb0407Tests.Run(Check, Eq);
+            if (filter == "db0407-related")
+            {
+                BughuntDb0337bTests.Run(Check, Eq);
+                BughuntDb0307Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                ComposerStatusTests.Run((ok, name) => Check(ok, name));
+                LaneWordTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0337b" || filter == "db0337b-related")
+        {
+            BughuntDb0337bTests.Run(Check, Eq);
+            if (filter == "db0337b-related")
+            {
+                BughuntDb0307Tests.Run(Check, Eq);
+                BughuntDb0237cTests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0307" || filter == "db0307-related")
+        {
+            BughuntDb0307Tests.Run(Check, Eq);
+            if (filter == "db0307-related")
+            {
+                BughuntDb0237cTests.Run(Check, Eq);
+                BughuntDb0137bTests.Run(Check, Eq);
+                BughuntDb0007bTests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0237c" || filter == "db0237c-related")
+        {
+            BughuntDb0237cTests.Run(Check, Eq);
+            if (filter == "db0237c-related")
+            {
+                BughuntDb0137bTests.Run(Check, Eq);
+                BughuntDb0007bTests.Run(Check, Eq);
+                BughuntDb2307Tests.Run(Check, Eq);
+                BughuntDb2237Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0137b" || filter == "db0137b-related")
+        {
+            BughuntDb0137bTests.Run(Check, Eq);
+            if (filter == "db0137b-related")
+            {
+                BughuntDb0007bTests.Run(Check, Eq);
+                BughuntDb2307Tests.Run(Check, Eq);
+                BughuntDb2237Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db0007b" || filter == "db0007b-related")
+        {
+            BughuntDb0007bTests.Run(Check, Eq);
+            if (filter == "db0007b-related")
+            {
+                BughuntDb2307Tests.Run(Check, Eq);
+                BughuntDb2237Tests.Run(Check, Eq);
+                LaneSecurityTests.Run((ok, name) => Check(ok, name));
+                LaneCompatTests.Run(Check, Eq);
+                BughuntOffice1637Tests.Run((ok, name) => Check(ok, name));
+                BughuntDb1937Tests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db2307" || filter == "db2307-related")
+        {
+            BughuntDb2307Tests.Run(Check, Eq);
+            if (filter == "db2307-related")
+            {
+                BughuntDb2237Tests.Run(Check, Eq);
+                BughuntDb2207Tests.Run(Check, Eq);
+                BughuntDb2137Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                LaneWordTests.Run(Check, Eq);
+                PowerPointFidelityTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                LaneExcelMathTests.Run(Check, Eq);
+                Focus2DatabaseTests.Run(Check, Eq);
+                BughuntOffice1637Tests.Run((ok, name) => Check(ok, name));
+                BughuntUi0037Tests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db2237" || filter == "db2237-related")
+        {
+            BughuntDb2237Tests.Run(Check, Eq);
+            if (filter == "db2237-related")
+            {
+                BughuntDb2207Tests.Run(Check, Eq);
+                BughuntDb2137Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                LaneWordTests.Run(Check, Eq);
+                PowerPointFidelityTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db2207" || filter == "db2207-related")
+        {
+            BughuntDb2207Tests.Run(Check, Eq);
+            if (filter == "db2207-related")
+            {
+                BughuntDb2137Tests.Run(Check, Eq);
+                BughuntDb2037Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                LaneSecurityTests.Run((ok, name) => Check(ok, name));
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                LaneMathTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                LaneWordTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                CompositionTests.Run(Check, Eq);
+                AfghanTests.Run(Check, Eq);
+                PowerPointFidelityTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db2137" || filter == "db2137-related")
+        {
+            BughuntDb2137Tests.Run(Check, Eq);
+            if (filter == "db2137-related")
+            {
+                BughuntDb2037Tests.Run(Check, Eq);
+                BughuntDb1937Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                LaneSecurityTests.Run((ok, name) => Check(ok, name));
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                LaneMathTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                LaneWordTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                CompositionTests.Run(Check, Eq);
+                AfghanTests.Run(Check, Eq);
+                PowerPointFidelityTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db2037" || filter == "db2037-related")
+        {
+            BughuntDb2037Tests.Run(Check, Eq);
+            if (filter == "db2037-related")
+            {
+                BughuntDb1937Tests.Run(Check, Eq);
+                BughuntDb1807Tests.Run(Check, Eq);
+                BughuntDb1707Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                LaneSecurityTests.Run((ok, name) => Check(ok, name));
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                LaneMathTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                LaneWordTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                CompositionTests.Run(Check, Eq);
+                AfghanTests.Run(Check, Eq);
+                PowerPointFidelityTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db1937" || filter == "db1937-related")
+        {
+            BughuntDb1937Tests.Run(Check, Eq);
+            if (filter == "db1937-related")
+            {
+                BughuntDb1807Tests.Run(Check, Eq);
+                BughuntDb1707Tests.Run(Check, Eq);
+                JournalTests.Run(Check, Eq);
+                LaneSecurityTests.Run((ok, name) => Check(ok, name));
+                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+                LaneMathTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                LaneWordTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                CompositionTests.Run(Check, Eq);
+                PowerPointFidelityTests.Run(Check, Eq);
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db1807" || filter == "db1807-related")
+        {
+            BughuntDb1807Tests.Run(Check, Eq);
+            if (filter == "db1807-related")
+            {
+                BughuntDb1707Tests.Run(Check, Eq);
+                BughuntDb1607Tests.Run(Check, Eq);
+                BughuntDb1437Tests.Run(Check, Eq);
+                AfghanTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                CompositionTests.Run(Check, Eq);
+                PowerPointFidelityTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                WordReviewTests.Run(Check, Eq);
+                DeterministicBuildTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db1707" || filter == "db1707-related")
+        {
+            BughuntDb1707Tests.Run(Check, Eq);
+            if (filter == "db1707-related")
+            {
+                BughuntDb1607Tests.Run(Check, Eq);
+                BughuntDb1437Tests.Run(Check, Eq);
+                BughuntDb1407Tests.Run(Check, Eq);
+                BughuntDb1337Tests.Run(Check, Eq);
+                BughuntDb1307Tests.Run(Check, Eq);
+                BughuntDb1237Tests.Run(Check, Eq);
+                BughuntDb1207Tests.Run(Check, Eq);
+                AfghanTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                CompositionTests.Run(Check, Eq);
+                PowerPointFidelityTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                WordReviewTests.Run(Check, Eq);
+                DeterministicBuildTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db1607" || filter == "db1607-related")
+        {
+            BughuntDb1607Tests.Run(Check, Eq);
+            if (filter == "db1607-related")
+            {
+                BughuntDb1437Tests.Run(Check, Eq);
+                BughuntDb1407Tests.Run(Check, Eq);
+                BughuntDb1337Tests.Run(Check, Eq);
+                BughuntDb1307Tests.Run(Check, Eq);
+                BughuntDb1237Tests.Run(Check, Eq);
+                BughuntDb1207Tests.Run(Check, Eq);
+                AfghanTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                CompositionTests.Run(Check, Eq);
+                PowerPointFidelityTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                WordReviewTests.Run(Check, Eq);
+                DeterministicBuildTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db1437" || filter == "db1437-related")
+        {
+            BughuntDb1437Tests.Run(Check, Eq);
+            if (filter == "db1437-related")
+            {
+                BughuntDb1407Tests.Run(Check, Eq);
+                BughuntDb1337Tests.Run(Check, Eq);
+                BughuntDb1307Tests.Run(Check, Eq);
+                BughuntDb1237Tests.Run(Check, Eq);
+                BughuntDb1207Tests.Run(Check, Eq);
+                AfghanTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                CompositionTests.Run(Check, Eq);
+                PowerPointFidelityTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                WordReviewTests.Run(Check, Eq);
+                DeterministicBuildTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db1407" || filter == "db1407-related")
+        {
+            BughuntDb1407Tests.Run(Check, Eq);
+            if (filter == "db1407-related")
+            {
+                BughuntDb1337Tests.Run(Check, Eq);
+                BughuntDb1307Tests.Run(Check, Eq);
+                BughuntDb1237Tests.Run(Check, Eq);
+                BughuntDb1207Tests.Run(Check, Eq);
+                AfghanTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                CompositionTests.Run(Check, Eq);
+                PowerPointFidelityTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                DeterministicBuildTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "db1337" || filter == "db1337-related")
+        {
+            BughuntDb1337Tests.Run(Check, Eq);
+            if (filter == "db1337-related")
+            {
+                BughuntDb1307Tests.Run(Check, Eq);
+                BughuntDb1237Tests.Run(Check, Eq);
+                BughuntDb1207Tests.Run(Check, Eq);
+                BughuntDb1107bTests.Run(Check, Eq);
+                BughuntDb1037Tests.Run(Check, Eq);
+                AfghanTests.Run(Check, Eq);
+                LaneWordTests.Run(Check, Eq);
+                LanePptTests.Run((ok, name) => Check(ok, name));
+                LaneDbSkillTests.Run(Check, Eq);
+                CompositionTests.Run(Check, Eq);
+                PowerPointFidelityTests.Run(Check, Eq);
+                LaneDatabaseTests.Run(Check, Eq);
+                DeterministicBuildTests.Run((ok, name) => Check(ok, name));
+            }
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
         if (filter == "db1207" || filter == "db1207-related")
         {
             BughuntDb1207Tests.Run(Check, Eq);
@@ -238,41 +2042,6 @@ internal static class Program
             Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
             return _failed == 0 ? 0 : 1;
         }
-        if (filter == "db0837" || filter == "db0837-related")
-        {
-            BughuntDb0837Tests.Run(Check, Eq);
-            if (filter == "db0837-related")
-            {
-                BughuntDb0737Tests.Run(Check, Eq);
-                BughuntDb0707Tests.Run(Check, Eq);
-                BughuntDb0607Tests.Run(Check, Eq);
-                BughuntDb0537Tests.Run(Check, Eq);
-                BughuntDb0437Tests.Run(Check, Eq);
-                BughuntDb0337Tests.Run(Check, Eq);
-                BughuntDb0237Tests.Run(Check, Eq);
-                BughuntDb0137Tests.Run(Check, Eq);
-                BughuntDb0107Tests.Run(Check, Eq);
-                AfghanTests.Run(Check, Eq);
-                JournalTests.Run(Check, Eq);
-                BughuntWordPpt0037Tests.Run((ok, name) => Check(ok, name));
-                LaneWordTests.Run(Check, Eq);
-                LanePptTests.Run((ok, name) => Check(ok, name));
-                CompositionTests.Run(Check, Eq);
-                SafetyTests.Run(Check, Eq);
-                LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
-                LaneExcelMathTests.Run(Check, Eq);
-                DesignTests.Run(Check, Eq);
-                PowerPointFidelityTests.Run(Check, Eq);
-                BughuntAgent0037Tests.Run((ok, name) => Check(ok, name));
-                TemplatesComposerTests.Run((ok, name) => Check(ok, name));
-                DeterministicBuildTests.Run((ok, name) => Check(ok, name));
-                LaneDatabaseTests.Run(Check, Eq);
-                JalaliBughunt2107Tests.Run((ok, name) => Check(ok, name));
-                WordReviewTests.Run(Check, Eq);
-            }
-            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
-            return _failed == 0 ? 0 : 1;
-        }
         if (filter == "flags")
         {
             FeatureFlagTests.Run(Check);
@@ -288,7 +2057,6 @@ internal static class Program
                 BughuntDb0607Tests.Run(Check, Eq);
                 BughuntDb0537Tests.Run(Check, Eq);
                 BughuntDb0437Tests.Run(Check, Eq);
-                BughuntDb0337Tests.Run(Check, Eq);
                 BughuntDb0237Tests.Run(Check, Eq);
                 BughuntDb0137Tests.Run(Check, Eq);
                 BughuntDb0107Tests.Run(Check, Eq);
@@ -518,10 +2286,92 @@ internal static class Program
         }
         if (filter == "db0007" || filter == "db0007-related")
         {
+            // Stage timings (trainer speed): profile the slowest
+            // stage every cycle instead of guessing.
+            var stage = System.Diagnostics.Stopwatch.StartNew();
             Capability10xTests.Run((ok, name) => Check(ok, name), Eq);
+            Console.WriteLine("stage-time cap10x=" + stage.Elapsed.TotalSeconds.ToString("0.0") + "s");
+            stage.Restart();
             TrainingModesTests.Run((ok, name) => Check(ok, name), Eq);
+            Console.WriteLine("stage-time training-modes=" + stage.Elapsed.TotalSeconds.ToString("0.0") + "s");
+            stage.Restart();
             TrainerTests.Run((ok, name) => Check(ok, name), Eq);
+            Console.WriteLine("stage-time trainer=" + stage.Elapsed.TotalSeconds.ToString("0.0") + "s");
+            stage.Restart();
             TrainingModesMaxTests.Run((ok, name) => Check(ok, name), Eq);
+            Console.WriteLine("stage-time training-max=" + stage.Elapsed.TotalSeconds.ToString("0.0") + "s");
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "train")
+        {
+            // Trainer-loop subset: the three training stages without
+            // cap10x's 43k per-record corpus checks, which under lane
+            // contention alone took 605.9s (2026-12-25) and starved
+            // the modes run before accuracy was measured. `modes`
+            // remains the full harness.
+            var stage = System.Diagnostics.Stopwatch.StartNew();
+            TrainingModesTests.Run((ok, name) => Check(ok, name), Eq);
+            Console.WriteLine("stage-time training-modes=" + stage.Elapsed.TotalSeconds.ToString("0.0") + "s");
+            stage.Restart();
+            TrainerTests.Run((ok, name) => Check(ok, name), Eq);
+            Console.WriteLine("stage-time trainer=" + stage.Elapsed.TotalSeconds.ToString("0.0") + "s");
+            stage.Restart();
+            TrainingModesMaxTests.Run((ok, name) => Check(ok, name), Eq);
+            Console.WriteLine("stage-time training-max=" + stage.Elapsed.TotalSeconds.ToString("0.0") + "s");
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "trainfast")
+        {
+            // Trainer 2026-12-27: modes+trainer only. TrainingModesMax
+            // OOM-killed (exit 137) at 18203 and again at 19057 after
+            // the measured stages, and under lane contention it can
+            // starve the run before accuracy prints. Max stays
+            // available alone via `max` for a quiet machine; the
+            // 30-minute loop measures modes+trainer every cycle.
+            var stage = System.Diagnostics.Stopwatch.StartNew();
+            TrainingModesTests.Run((ok, name) => Check(ok, name), Eq);
+            Console.WriteLine("stage-time training-modes=" + stage.Elapsed.TotalSeconds.ToString("0.0") + "s");
+            stage.Restart();
+            TrainerTests.Run((ok, name) => Check(ok, name), Eq);
+            Console.WriteLine("stage-time trainer=" + stage.Elapsed.TotalSeconds.ToString("0.0") + "s");
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "max")
+        {
+            // TrainingModesMax only: fast feedback for the expanded
+            // modes without rerunning the full modes harness.
+            TrainingModesMaxTests.Run((ok, name) => Check(ok, name), Eq);
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "probe")
+        {
+            // Routing probe only (trainer 2026-12-27): production
+            // model + 37 paraphrase probes + OOD negatives, with
+            // top-3 margins on misses. Fast feedback for routing
+            // experiments; full accuracy still via `trainfast`.
+            var stage = System.Diagnostics.Stopwatch.StartNew();
+            TrainingModesTests.RunProbe((ok, name) => Check(ok, name));
+            Console.WriteLine("stage-time probe=" + stage.Elapsed.TotalSeconds.ToString("0.0") + "s");
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "trainer")
+        {
+            // TrainerExercises only (trainer speed, 2026-12-26): pin /
+            // corpus-count fixes verify in ~1min instead of rerunning
+            // the 657s training-modes stage inside `train`.
+            var stage = System.Diagnostics.Stopwatch.StartNew();
+            TrainerTests.Run((ok, name) => Check(ok, name), Eq);
+            Console.WriteLine("stage-time trainer=" + stage.Elapsed.TotalSeconds.ToString("0.0") + "s");
             Console.WriteLine("== " + _passed + " passed, " +
                 _failed + " failed ==");
             return _failed == 0 ? 0 : 1;
@@ -625,6 +2475,496 @@ internal static class Program
             return _failed == 0 ? 0 : 1;
         }
         if (args.Length > 0 && args[0] == "wp1107")
+        if (args.Length > 0 && args[0] == "mon1437")
+        {
+            BughuntMon1437Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon1507")
+        {
+            BughuntMon1507Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon1607")
+        {
+            BughuntMon1607Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon1637")
+        {
+            BughuntMon1637Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon1707")
+        {
+            BughuntMon1707d25Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon1737d")
+        {
+            BughuntMon1737d25Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon1937d")
+        {
+            BughuntMon1937d25Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon2007d")
+        {
+            BughuntMon2007d25Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon2037d")
+        {
+            BughuntMon2037d25Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon2137d")
+        {
+            BughuntMon2137d25Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0007d")
+        {
+            BughuntMon2107d25Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon2137d25Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon2307d25Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon2107d")
+        {
+            BughuntMon2107d25Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon2307d")
+        {
+            BughuntMon2307d25Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0107d26")
+        {
+            BughuntMon0107d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0137d26")
+        {
+            BughuntMon0137d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0307d26")
+        {
+            BughuntMon0307d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0407d26")
+        {
+            BughuntMon0407d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0437d26")
+        {
+            BughuntMon0437d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0507d26")
+        {
+            BughuntMon0507d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0607d26")
+        {
+            BughuntMon0607d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0637d26")
+        {
+            BughuntMon0637d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0707d26")
+        {
+            BughuntMon0707d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0737d26")
+        {
+            BughuntMon0737d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon1507d26")
+        {
+            BughuntMon1507d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0007d27")
+        {
+            BughuntMon0007d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0107d27")
+        {
+            BughuntMon0107d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0137d27")
+        {
+            BughuntMon0137d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0207d27")
+        {
+            BughuntMon0207d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0507d27")
+        {
+            BughuntMon0507d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0637d27")
+        {
+            BughuntMon0637d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0707d27")
+        {
+            BughuntMon0707d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0737d27")
+        {
+            BughuntMon0737d27Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0807d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon1037d27")
+        {
+            BughuntMon1037d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon1007d27")
+        {
+            BughuntMon1007d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0937d27")
+        {
+            BughuntMon0937d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0907d27")
+        {
+            BughuntMon0907d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0837d27")
+        {
+            BughuntMon0837d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0807d27")
+        {
+            BughuntMon0807d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0607d27")
+        {
+            BughuntMon0607d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0537d27")
+        {
+            BughuntMon0537d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0437d27")
+        {
+            BughuntMon0437d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0407d27")
+        {
+            BughuntMon0407d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0337d27")
+        {
+            BughuntMon0337d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0307d27")
+        {
+            BughuntMon0307d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0237d27")
+        {
+            BughuntMon0237d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon2337d26")
+        {
+            BughuntMon2337d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon2237d26")
+        {
+            BughuntMon2237d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon2207d26")
+        {
+            BughuntMon2207d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon2137d26")
+        {
+            BughuntMon2137d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon2107d26")
+        {
+            BughuntMon2107d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon2037d26")
+        {
+            BughuntMon2037d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon2007d26")
+        {
+            BughuntMon2007d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon1937d26")
+        {
+            BughuntMon1937d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon1837d26")
+        {
+            BughuntMon1837d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon1807d26")
+        {
+            BughuntMon1807d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon1737d26")
+        {
+            BughuntMon1737d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon1707d26")
+        {
+            BughuntMon1707d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon1637d26")
+        {
+            BughuntMon1637d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon1537d26")
+        {
+            BughuntMon1537d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon1437d26")
+        {
+            BughuntMon1437d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon1407d26")
+        {
+            BughuntMon1407d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon0537d26")
+        {
+            BughuntMon0537d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon1907d")
+        {
+            BughuntMon1907d25Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon1807d")
+        {
+            BughuntMon1807d25Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon2037a")
+        {
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon2037b")
+        {
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon2037c")
+        {
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon2137")
+        {
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon1407")
+        {
+            BughuntMon1407Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon1337")
+        {
+            BughuntMon1337Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "mon2237")
         {
             BughuntWordPpt1107Tests.Run((ok, name) => Check(ok, name));
             Console.WriteLine("== " + _passed + " passed, " +
@@ -642,9 +2982,9 @@ internal static class Program
         }
         if (args.Length > 0 && args[0] == "ui1937")
         {
-            BughuntUi1937Tests.Run((ok, name) => Check(ok, name));
+            BughuntUi1937IntTests.Run((ok, name) => Check(ok, name));
             BughuntUpd1737Tests.Run((ok, name) => Check(ok, name));
-            BughuntUi1937Tests.Run((ok, name) => Check(ok, name));
+            BughuntUi1937IntTests.Run((ok, name) => Check(ok, name));
             UpdateServiceTests.Run((ok, name) => Check(ok, name));
             InstallerContractTests.Run((ok, name) => Check(ok, name));
             Console.WriteLine("== " + _passed + " passed, " +
@@ -654,7 +2994,7 @@ internal static class Program
         if (args.Length > 0 && args[0] == "ui2007")
         {
             BughuntUi2007Tests.Run((ok, name) => Check(ok, name));
-            BughuntUi1937Tests.Run((ok, name) => Check(ok, name));
+            BughuntUi1937IntTests.Run((ok, name) => Check(ok, name));
             ToolCatalogTests.Run((ok, name) => Check(ok, name));
             InstallerContractTests.Run((ok, name) => Check(ok, name));
             Console.WriteLine("== " + _passed + " passed, " +
@@ -663,9 +3003,9 @@ internal static class Program
         }
         if (args.Length > 0 && args[0] == "ui2037")
         {
-            BughuntUi2037Tests.Run((ok, name) => Check(ok, name));
+            BughuntUi2037IntTests.Run((ok, name) => Check(ok, name));
             BughuntUi2007Tests.Run((ok, name) => Check(ok, name));
-            BughuntUi1937Tests.Run((ok, name) => Check(ok, name));
+            BughuntUi1937IntTests.Run((ok, name) => Check(ok, name));
             UpdateServiceTests.Run((ok, name) => Check(ok, name));
             InstallerContractTests.Run((ok, name) => Check(ok, name));
             Console.WriteLine("== " + _passed + " passed, " +
@@ -675,9 +3015,9 @@ internal static class Program
         if (args.Length > 0 && args[0] == "ui2107")
         {
             BughuntUi2107Tests.Run((ok, name) => Check(ok, name));
-            BughuntUi2037Tests.Run((ok, name) => Check(ok, name));
+            BughuntUi2037IntTests.Run((ok, name) => Check(ok, name));
             BughuntUi2007Tests.Run((ok, name) => Check(ok, name));
-            BughuntUi1937Tests.Run((ok, name) => Check(ok, name));
+            BughuntUi1937IntTests.Run((ok, name) => Check(ok, name));
             UpdateServiceTests.Run((ok, name) => Check(ok, name));
             InstallerContractTests.Run((ok, name) => Check(ok, name));
             LocalizationUiTests.Run((ok, name) => Check(ok, name));
@@ -687,11 +3027,11 @@ internal static class Program
         }
         if (args.Length > 0 && args[0] == "ui2207")
         {
-            BughuntUi2207Tests.Run((ok, name) => Check(ok, name));
+            BughuntUi2207IntTests.Run((ok, name) => Check(ok, name));
             BughuntUi2107Tests.Run((ok, name) => Check(ok, name));
-            BughuntUi2037Tests.Run((ok, name) => Check(ok, name));
+            BughuntUi2037IntTests.Run((ok, name) => Check(ok, name));
             BughuntUi2007Tests.Run((ok, name) => Check(ok, name));
-            BughuntUi1937Tests.Run((ok, name) => Check(ok, name));
+            BughuntUi1937IntTests.Run((ok, name) => Check(ok, name));
             UpdateServiceTests.Run((ok, name) => Check(ok, name));
             InstallerContractTests.Run((ok, name) => Check(ok, name));
             LocalizationUiTests.Run((ok, name) => Check(ok, name));
@@ -1058,6 +3398,9 @@ internal static class Program
             MonitorCoverageTests.Run((ok, name) => Check(ok, name));
             MonitorGapsTests.Run((ok, name) => Check(ok, name));
             MonitorLaneTests.Run((ok, name) => Check(ok, name));
+            // mon2137d26: guard tests reclassified into
+            // the monitor shard (were full-suite only).
+            ActivityMonitorGuardTests.Run((ok, name) => Check(ok, name));
             BughuntMon1737Tests.Run((ok, name) => Check(ok, name));
             BughuntMon1937Tests.Run((ok, name) => Check(ok, name));
             BughuntMon2007Tests.Run((ok, name) => Check(ok, name));
@@ -1070,6 +3413,68 @@ internal static class Program
             BughuntMon0107Tests.Run((ok, name) => Check(ok, name));
             Console.WriteLine("== " + _passed + " passed, " +
                 _failed + " failed ==");
+            BughuntMon1337Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon1407Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon1437Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon1507Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon1607Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon1637Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon1707d25Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon1737d25Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon1807d25Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon1907d25Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon1937d25Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon2007d25Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon2037d25Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon2137d25Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon2107d25Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon2307d25Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0107d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0137d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0307d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0407d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0437d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0507d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0537d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0707d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0607d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0637d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0737d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon1407d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon1437d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon1507d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon1537d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon1637d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon1707d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon1737d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon1807d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon1837d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon1937d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon2007d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon2037d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon2107d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon2137d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon2207d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon2237d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon2337d26Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0007d27Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0107d27Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0137d27Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0207d27Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0237d27Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0307d27Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0337d27Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0407d27Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0437d27Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0507d27Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0537d27Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0607d27Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0637d27Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0707d27Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0737d27Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0807d27Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon0837d27Tests.Run((ok, name) => Check(ok, name));
+            BughuntMon1037d27Tests.Run((ok, name) => Check(ok, name));
             BughuntMon0137Tests.Run((ok, name) => Check(ok, name));
             BughuntMon0237Tests.Run((ok, name) => Check(ok, name));
             BughuntMon0337Tests.Run((ok, name) => Check(ok, name));
@@ -1089,11 +3494,620 @@ internal static class Program
                 _failed + " failed ==");
             return _failed == 0 ? 0 : 1;
         }
+        if (args.Length > 0 && args[0] == "modes")
+        {
+            Capability10xTests.Run((ok, name) => Check(ok, name), Eq);
+            TrainingModesTests.Run((ok, name) => Check(ok, name), Eq);
+            TrainerTests.Run((ok, name) => Check(ok, name), Eq);
+            TrainingModesMaxTests.Run((ok, name) => Check(ok, name), Eq);
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1807")
+        {
+            BughuntNet1807Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net2137x")
+        {
+            BughuntNet2037Tests.Run((ok, name) => Check(ok, name));
+            BughuntNet2137xTests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net2237")
+        {
+            BughuntNet2237Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net2307")
+        {
+            BughuntNet2307Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0007")
+        {
+            BughuntNet0007Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0137")
+        {
+            BughuntNet0137Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0237")
+        {
+            BughuntNet0237Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0307")
+        {
+            BughuntNet0307Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0337")
+        {
+            BughuntNet0337Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0407")
+        {
+            BughuntNet0407Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0507")
+        {
+            BughuntNet0507Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0537")
+        {
+            BughuntNet0537Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0607")
+        {
+            BughuntNet0607Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0637")
+        {
+            BughuntNet0637Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0707")
+        {
+            BughuntNet0707Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0737")
+        {
+            BughuntNet0737Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0807")
+        {
+            BughuntNet0807Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0837")
+        {
+            BughuntNet0837Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0907")
+        {
+            BughuntNet0907Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0937")
+        {
+            BughuntNet0937Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1007")
+        {
+            BughuntNet1007Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1237")
+        {
+            BughuntNet1237Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1337")
+        {
+            BughuntNet1337Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1407")
+        {
+            BughuntNet1407Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1437")
+        {
+            BughuntNet1437Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1607")
+        {
+            BughuntNet1607Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1637")
+        {
+            BughuntNet1637Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1707d25")
+        {
+            BughuntNet1707d25Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1737d25")
+        {
+            BughuntNet1737d25Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1807d25")
+        {
+            BughuntNet1807d25Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1907d25")
+        {
+            BughuntNet1907d25Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1937d25")
+        {
+            BughuntNet1937d25Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net2007d25")
+        {
+            BughuntNet2007d25Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net2037d25")
+        {
+            BughuntNet2037d25Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net2137d25")
+        {
+            BughuntNet2137d25Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0007d26")
+        {
+            BughuntNet0007d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0107d26")
+        {
+            Net2037ProviderTests.Run((ok, name) => Check(ok, name));
+            Net2137ProviderTests.Run((ok, name) => Check(ok, name));
+            BughuntNet0107d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0137d26")
+        {
+            BughuntNet0137d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0307d26")
+        {
+            BughuntNet0307d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0407d26")
+        {
+            BughuntNet0407d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0437d26")
+        {
+            BughuntNet0437d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0507d26")
+        {
+            BughuntNet0507d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0537d26")
+        {
+            BughuntNet0537d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0607d26")
+        {
+            BughuntNet0607d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0637d26")
+        {
+            BughuntNet0637d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0707d26")
+        {
+            BughuntNet0707d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0737d26")
+        {
+            BughuntNet0737d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1407d26")
+        {
+            BughuntNet1407d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1437d26")
+        {
+            BughuntNet1437d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1537d26")
+        {
+            BughuntNet1537d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1637d26")
+        {
+            BughuntNet1637d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1707d26")
+        {
+            BughuntNet1707d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1737d26")
+        {
+            BughuntNet1737d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1807d26")
+        {
+            BughuntNet1807d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1837d26")
+        {
+            BughuntNet1837d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1907d26")
+        {
+            BughuntNet1907d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1937d26")
+        {
+            BughuntNet1937d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net2137d26")
+        {
+            BughuntNet2137d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0337d27")
+        {
+            BughuntNet0337d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0407d27")
+        {
+            BughuntNet0407d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0437d27")
+        {
+            BughuntNet0437d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0737d27")
+        {
+            BughuntNet0737d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0807d27")
+        {
+            BughuntNet0807d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0937d27")
+        {
+            BughuntNet0937d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1007d27")
+        {
+            BughuntNet1007d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1037d27")
+        {
+            BughuntNet1037d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0907d27")
+        {
+            BughuntNet0907d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0837d27")
+        {
+            BughuntNet0837d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0707d27")
+        {
+            BughuntNet0707d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0637d27")
+        {
+            BughuntNet0637d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0607d27")
+        {
+            BughuntNet0607d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0537d27")
+        {
+            BughuntNet0537d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0507d27")
+        {
+            BughuntNet0507d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0307d27")
+        {
+            BughuntNet0307d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0207d27")
+        {
+            BughuntNet0207d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0137d27")
+        {
+            BughuntNet0137d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0107d27")
+        {
+            BughuntNet0107d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net0007d27")
+        {
+            BughuntNet0007d27Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net2337d26")
+        {
+            BughuntNet2337d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net2237d26")
+        {
+            BughuntNet2237d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net2207d26")
+        {
+            BughuntNet2207d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net2107d26")
+        {
+            BughuntNet2107d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net2037d26")
+        {
+            BughuntNet2037d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1507d26")
+        {
+            BughuntNet1507d26Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1137")
+        {
+            BughuntNet1137Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Length > 0)
         {
             switch (args[0])
             {
                 case "net0007":
+                    BughuntNet0007Tests.Run((ok, name) => Check(ok, name));
                     break;
                 case "net0107":
                     BughuntNet0107Tests.Run((ok, name) => Check(ok, name));
@@ -1351,11 +4365,11 @@ internal static class Program
         if (InShard(165)) { BughuntDb2007Tests.Run((ok, name) => Check(ok, name)); }
         if (InShard(166)) { Bughunt1907DbTests.Run((ok, name) => Check(ok, name)); }
         if (InShard(167)) { BughuntDb2037Tests.Run((ok, name) => Check(ok, name)); }
-        if (InShard(168)) { BughuntUi2037Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(168)) { BughuntUi2037IntTests.Run((ok, name) => Check(ok, name)); }
         if (InShard(169)) { BughuntDb2107Tests.Run((ok, name) => Check(ok, name)); }
         if (InShard(170)) { BughuntUi2107Tests.Run((ok, name) => Check(ok, name)); }
         if (InShard(171)) { BughuntDb2207Tests.Run((ok, name) => Check(ok, name)); }
-        if (InShard(172)) { BughuntUi2207Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(172)) { BughuntUi2207IntTests.Run((ok, name) => Check(ok, name)); }
         if (InShard(173)) { BughuntMon0337Tests.Run((ok, name) => Check(ok, name)); }
         if (InShard(174)) { BughuntMon0437Tests.Run((ok, name) => Check(ok, name)); }
         if (InShard(175)) { BughuntMon0507Tests.Run((ok, name) => Check(ok, name)); }
@@ -1394,6 +4408,187 @@ internal static class Program
         if (InShard(208)) { BughuntUi1207Tests.Run((ok, name) => Check(ok, name)); }
         if (InShard(209)) { BughuntUi1237Tests.Run((ok, name) => Check(ok, name)); BughuntUi1307Tests.Run((ok, name) => Check(ok, name)); }
         if (InShard(210)) { BughuntMon2107Tests.Run((ok, name) => Check(ok, name)); }
+        // UI lane suites integrated from refs/lanes/ui (v0.2).
+        if (InShard(211)) { BughuntUi0007Tests.Run((ok, name) => Check(ok, name)); BughuntUi1407Tests.Run((ok, name) => Check(ok, name)); BughuntUi1437Tests.Run((ok, name) => Check(ok, name)); BughuntUi1607Tests.Run((ok, name) => Check(ok, name)); BughuntUi1707Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(212)) { BughuntUi2137Tests.Run((ok, name) => Check(ok, name)); BughuntUi2237Tests.Run((ok, name) => Check(ok, name)); BughuntUi2307Tests.Run((ok, name) => Check(ok, name)); BughuntUi0007Dec25Tests.Run((ok, name) => Check(ok, name)); BughuntUi0137Dec25Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(213)) { BughuntUi0237Dec25Tests.Run((ok, name) => Check(ok, name)); BughuntUi0307Dec25Tests.Run((ok, name) => Check(ok, name)); BughuntUi0337Dec25Tests.Run((ok, name) => Check(ok, name)); BughuntUi0407Dec25Tests.Run((ok, name) => Check(ok, name)); BughuntUi0507Dec25Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(214)) { BughuntUi0537Dec25Tests.Run((ok, name) => Check(ok, name)); BughuntUi0607Dec25Tests.Run((ok, name) => Check(ok, name)); BughuntUi0637Dec25Tests.Run((ok, name) => Check(ok, name)); BughuntUi0707Dec25Tests.Run((ok, name) => Check(ok, name)); BughuntUi0737Dec25Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(215)) { BughuntUi0807Dec25Tests.Run((ok, name) => Check(ok, name)); BughuntUi0837Dec25Tests.Run((ok, name) => Check(ok, name)); BughuntUi0907Dec25Tests.Run((ok, name) => Check(ok, name)); BughuntUi0937Dec25Tests.Run((ok, name) => Check(ok, name)); BughuntUi1007Dec25Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(216)) { BughuntUi1137Dec25Tests.Run((ok, name) => Check(ok, name)); BughuntUi1237Dec25Tests.Run((ok, name) => Check(ok, name)); BughuntUi1337Dec25Tests.Run((ok, name) => Check(ok, name)); BughuntUi1407Dec25Tests.Run((ok, name) => Check(ok, name)); BughuntUi1437Dec25Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(217)) { BughuntUi1507Dec25Tests.Run((ok, name) => Check(ok, name)); BughuntUi1607Dec25Tests.Run((ok, name) => Check(ok, name)); BughuntUi1637Dec25Tests.Run((ok, name) => Check(ok, name)); BughuntUi1707d25Tests.Run((ok, name) => Check(ok, name)); BughuntUi1737d25Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(218)) { BughuntUi1807d25Tests.Run((ok, name) => Check(ok, name)); BughuntUi1907d25Tests.Run((ok, name) => Check(ok, name)); BughuntUi1937d25Tests.Run((ok, name) => Check(ok, name)); BughuntUi2007d25Tests.Run((ok, name) => Check(ok, name)); BughuntUi2037d25Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(219)) { BughuntUi2137d25Tests.Run((ok, name) => Check(ok, name)); BughuntUi0107d26Tests.Run((ok, name) => Check(ok, name)); BughuntUi0137d26Tests.Run((ok, name) => Check(ok, name)); BughuntUi0307d26Tests.Run((ok, name) => Check(ok, name)); BughuntUi0407d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(220)) { BughuntUi0437d26Tests.Run((ok, name) => Check(ok, name)); BughuntUi0507d26Tests.Run((ok, name) => Check(ok, name)); BughuntUi0537d26Tests.Run((ok, name) => Check(ok, name)); BughuntUi0607d26Tests.Run((ok, name) => Check(ok, name)); BughuntUi0637d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(221)) { BughuntUi0707d26Tests.Run((ok, name) => Check(ok, name)); BughuntUi0737d26Tests.Run((ok, name) => Check(ok, name)); BughuntUi1407d26Tests.Run((ok, name) => Check(ok, name)); BughuntUi1437d26Tests.Run((ok, name) => Check(ok, name)); BughuntUi1507d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(222)) { BughuntUi1537d26Tests.Run((ok, name) => Check(ok, name)); BughuntUi1637d26Tests.Run((ok, name) => Check(ok, name)); BughuntUi1707d26Tests.Run((ok, name) => Check(ok, name)); BughuntUi1737d26Tests.Run((ok, name) => Check(ok, name)); BughuntUi1807d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(223)) { BughuntUi1837d26Tests.Run((ok, name) => Check(ok, name)); BughuntUi1907d26Tests.Run((ok, name) => Check(ok, name)); BughuntUi1937d26Tests.Run((ok, name) => Check(ok, name)); BughuntUi2007d26Tests.Run((ok, name) => Check(ok, name)); BughuntUi2037d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(224)) { BughuntUi2107d26Tests.Run((ok, name) => Check(ok, name)); BughuntUi2137d26Tests.Run((ok, name) => Check(ok, name)); BughuntUi2207d26Tests.Run((ok, name) => Check(ok, name)); BughuntUi2237d26Tests.Run((ok, name) => Check(ok, name)); BughuntUi2337d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(225)) { BughuntUi0007d27Tests.Run((ok, name) => Check(ok, name)); BughuntUi0107d27Tests.Run((ok, name) => Check(ok, name)); BughuntUi0137d27Tests.Run((ok, name) => Check(ok, name)); BughuntUi0207d27Tests.Run((ok, name) => Check(ok, name)); BughuntUi0237d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(226)) { BughuntUi0307d27Tests.Run((ok, name) => Check(ok, name)); BughuntUi0337d27Tests.Run((ok, name) => Check(ok, name)); BughuntUi0407d27Tests.Run((ok, name) => Check(ok, name)); BughuntUi0437d27Tests.Run((ok, name) => Check(ok, name)); BughuntUi0507d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(227)) { BughuntUi0537d27Tests.Run((ok, name) => Check(ok, name)); BughuntUi0607d27Tests.Run((ok, name) => Check(ok, name)); BughuntUi0637d27Tests.Run((ok, name) => Check(ok, name)); BughuntUi0707d27Tests.Run((ok, name) => Check(ok, name)); BughuntUi0737d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(228)) { BughuntUi0807d27Tests.Run((ok, name) => Check(ok, name)); BughuntUi0837d27Tests.Run((ok, name) => Check(ok, name)); BughuntUi0907d27Tests.Run((ok, name) => Check(ok, name)); BughuntUi0937d27Tests.Run((ok, name) => Check(ok, name)); BughuntUi1007d27Tests.Run((ok, name) => Check(ok, name)); }
+        // DB lane suites integrated (v0.2).
+        if (InShard(229)) { BughuntDb2137Tests.Run(Check, Eq); }
+        if (InShard(230)) { BughuntDb2237Tests.Run(Check, Eq); }
+        if (InShard(231)) { BughuntDb2307Tests.Run(Check, Eq); }
+        if (InShard(232)) { BughuntDb1137Tests.Run(Check, Eq); }
+        if (InShard(233)) { BughuntDb0007Tests.Run(Check, Eq); }
+        if (InShard(234)) { BughuntDb0507Tests.Run(Check, Eq); }
+        if (InShard(235)) { BughuntDb0537bTests.Run(Check, Eq); }
+        if (InShard(236)) { BughuntDb0607cTests.Run(Check, Eq); }
+        if (InShard(237)) { BughuntDb0007d26Tests.Run(Check, Eq); }
+        if (InShard(238)) { BughuntDb0107d26Tests.Run(Check, Eq); }
+        if (InShard(239)) { BughuntDb0137d26Tests.Run(Check, Eq); }
+        if (InShard(240)) { BughuntDb0307d26Tests.Run(Check, Eq); }
+        if (InShard(241)) { BughuntDb0407d26Tests.Run(Check, Eq); }
+        if (InShard(242)) { BughuntDb0437d26Tests.Run(Check, Eq); }
+        // NET lane suites integrated, renumbered after UI 211-228 + DB 229-242 (v0.2).
+        if (InShard(243)) { BughuntNet1807Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(244)) { BughuntNet2137xTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(245)) { BughuntNet2237Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(246)) { BughuntNet2307Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(247)) { BughuntNet0007Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(248)) { BughuntNet0307Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(249)) { BughuntNet0407Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(250)) { BughuntNet0537Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(251)) { BughuntNet0637Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(252)) { BughuntNet0807Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(253)) { BughuntNet0907Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(254)) { BughuntNet1007Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(255)) { BughuntNet1337Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(256)) { BughuntNet1407Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(257)) { BughuntNet1437Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(258)) { BughuntNet1607Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(259)) { BughuntNet1637Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(260)) { BughuntNet1707d25Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(261)) { BughuntNet1737d25Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(262)) { BughuntNet1807d25Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(263)) { BughuntNet1907d25Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(264)) { BughuntNet1937d25Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(265)) { BughuntNet2007d25Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(266)) { BughuntNet2037d25Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(267)) { BughuntNet2137d25Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(268)) { BughuntNet0007d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(269)) { BughuntNet0107d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(270)) { BughuntNet0137d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(271)) { BughuntNet0307d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(272)) { BughuntNet0407d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(273)) { BughuntNet0437d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(274)) { BughuntNet0507d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(275)) { BughuntNet0537d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(276)) { BughuntNet0607d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(277)) { BughuntNet0637d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(278)) { BughuntNet0707d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(279)) { BughuntNet0737d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(280)) { BughuntNet1407d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(281)) { BughuntNet1437d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(282)) { BughuntNet1537d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(283)) { BughuntNet1637d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(284)) { BughuntNet1707d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(285)) { BughuntNet1737d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(286)) { BughuntNet1807d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(287)) { BughuntNet1837d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(288)) { BughuntNet1907d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(289)) { BughuntNet1937d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(290)) { BughuntNet2137d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(291)) { BughuntNet0337d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(292)) { BughuntNet0407d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(293)) { BughuntNet0437d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(294)) { BughuntNet0737d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(295)) { BughuntNet0807d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(296)) { BughuntNet0937d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(297)) { BughuntNet1007d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(298)) { BughuntNet1037d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(299)) { BughuntNet0907d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(300)) { BughuntNet0837d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(301)) { BughuntNet0707d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(302)) { BughuntNet0637d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(303)) { BughuntNet0607d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(304)) { BughuntNet0537d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(305)) { BughuntNet0507d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(306)) { BughuntNet0307d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(307)) { BughuntNet0207d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(308)) { BughuntNet0137d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(309)) { BughuntNet0107d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(310)) { BughuntNet0007d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(311)) { BughuntNet2337d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(312)) { BughuntNet2237d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(313)) { BughuntNet2207d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(314)) { BughuntNet2107d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(315)) { BughuntNet2037d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(316)) { BughuntNet1507d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(317)) { BughuntNet1137Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(318)) { BughuntNet0137Tests.Run((ok, name) => Check(ok, name)); BughuntNet0137LaneTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(319)) { BughuntNet0237Tests.Run((ok, name) => Check(ok, name)); BughuntNet0237LaneTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(320)) { BughuntNet0337Tests.Run((ok, name) => Check(ok, name)); BughuntNet0337LaneTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(321)) { BughuntNet0507Tests.Run((ok, name) => Check(ok, name)); BughuntNet0507LaneTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(322)) { BughuntNet0607Tests.Run((ok, name) => Check(ok, name)); BughuntNet0607LaneTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(323)) { BughuntNet0707LaneTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(324)) { BughuntNet0737LaneTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(325)) { BughuntNet0837LaneTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(326)) { BughuntNet0937LaneTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(327)) { BughuntNet1237LaneTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(328)) { BughuntNet1937LaneTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(329)) { BughuntNet2037LaneTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(330)) { BughuntNet2207LaneTests.Run((ok, name) => Check(ok, name)); }
+        // MONITOR lane suites integrated from refs/int/mon
+        // (v0.2): renumbered after existing max shard 330.
+        if (InShard(331)) { BughuntMon1337Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(332)) { BughuntMon1407Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(333)) { BughuntMon1437Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(334)) { BughuntMon1507Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(335)) { BughuntMon1607Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(336)) { BughuntMon1637Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(337)) { BughuntMon1707d25Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(338)) { BughuntMon1737d25Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(339)) { BughuntMon1807d25Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(340)) { BughuntMon1907d25Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(341)) { BughuntMon1937d25Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(342)) { BughuntMon2007d25Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(343)) { BughuntMon2037d25Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(344)) { BughuntMon2137d25Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(345)) { BughuntMon2107d25Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(346)) { BughuntMon2307d25Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(347)) { BughuntMon0107d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(348)) { BughuntMon0137d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(349)) { BughuntMon0307d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(350)) { BughuntMon0407d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(351)) { BughuntMon0437d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(352)) { BughuntMon0507d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(353)) { BughuntMon0537d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(354)) { BughuntMon0707d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(355)) { BughuntMon0607d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(356)) { BughuntMon0637d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(357)) { BughuntMon0737d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(358)) { BughuntMon1407d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(359)) { BughuntMon1437d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(360)) { BughuntMon1507d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(361)) { BughuntMon1537d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(362)) { BughuntMon1637d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(363)) { BughuntMon2337d26Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(364)) { BughuntMon0007d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(365)) { BughuntMon0107d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(366)) { BughuntMon0137d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(367)) { BughuntMon0207d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(368)) { BughuntMon0237d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(369)) { BughuntMon0307d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(370)) { BughuntMon0337d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(371)) { BughuntMon0407d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(372)) { BughuntMon0437d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(373)) { BughuntMon0507d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(374)) { BughuntMon0537d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(375)) { BughuntMon0607d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(376)) { BughuntMon0637d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(377)) { BughuntMon0707d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(378)) { BughuntMon0737d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(379)) { BughuntMon0807d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(380)) { BughuntMon0837d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(381)) { BughuntMon0907d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(382)) { BughuntMon0937d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(383)) { BughuntMon1007d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(384)) { BughuntMon1037d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(385)) { BughuntMon0137Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(386)) { BughuntMon0237Tests.Run((ok, name) => Check(ok, name)); }
         Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
         return _failed == 0 ? 0 : 1;
     }
@@ -1652,8 +4847,13 @@ internal static class Program
         Check(plan.Stages.All(s => s.Checks.Count >= 1), "large sample: all stages verified");
         var summary = Stage(plan, "db-summary");
         string summaryJson = summary.Args.ToString();
-        Check(summaryJson.Contains("COUNTIF(") && summaryJson.Contains("SUMIFS("),
-            "large sample: conditional metrics compiled");
+        // حاضر count carries the <>غایب exclusion (absent rows leave
+        // totals), so it compiles to COUNTIFS, not bare COUNTIF.
+        Check((summaryJson.Contains("COUNTIF(") ||
+               summaryJson.Contains("COUNTIFS(")) &&
+              summaryJson.Contains("SUMIFS("),
+            "large sample: conditional metrics compiled",
+            summaryJson.Substring(0, Math.Min(300, summaryJson.Length)));
         // Totals reconcile on sample data: sum(balance) == sum(amount)-sum(paid).
         var entity = spec.Entity("ea");
         double amount = entity.Rows.Sum(r => Convert.ToDouble(r["amount"]));
@@ -1874,11 +5074,11 @@ internal static class Program
             var again = store.Record(MakeSpec("items"), null, verified: true, corrections: 0,
                 stageCount: 7, appVersion: "1.0.0", utcStamp: "2026-12-19T01:00:00Z");
             Eq(1, store.Recipes.Count, "learning: dedupe by structural hash");
-            Check(ReferenceEquals(first, again) && again.SuccessCount == 1 && again.FailureCount == 1 &&
+            Check(again != null && ReferenceEquals(first, again) && again.SuccessCount == 1 && again.FailureCount == 1 &&
                   again.Verified && again.StageCount == 7, "learning: counts accumulate on dedupe");
             var reopened = new RecipeStore(path);
             Check(reopened.Load() && reopened.Recipes.Count == 1 &&
-                  reopened.Recipes[0].Hash == again.Hash && reopened.Recipes[0].SuccessCount == 1,
+                  again != null && reopened.Recipes[0].Hash == again.Hash && reopened.Recipes[0].SuccessCount == 1,
                 "learning: recipes persist to disk and reload");
 
             // Corrupt file must not crash the host app.
@@ -1945,7 +5145,7 @@ internal static class Program
                 "learning: bundled seeds cover all templates");
             Check(bundled.VerifyChecksum(), "learning: bundled pack checksum verifies");
             // Same content as knowledge/knowledge-pack.json generated by Python.
-            Eq("3a7c6752730ae055de0a8e9fee359c3c48cdd110139b61204ccf4ec714b4d043",
+            Eq("c258216879e220f74ea78ddadecdf6fcfc9862b332f8efffc5fb7c754e5dc02e",
                 bundled.Checksum, "learning: bundled pack matches repo knowledge-pack.json");
             Eq("300", bundled.TemplateDefaults["attendance_payroll.capacity"],
                 "learning: bundled template defaults");

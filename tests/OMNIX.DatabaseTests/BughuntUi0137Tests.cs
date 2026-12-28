@@ -145,7 +145,7 @@ internal static class BughuntUi0137Tests
             "ui0137: About version isolated; link handles ellipsize");
 
         // --- Installer ---
-        check(Has(iss, "Value < 100000000"),
+        check(Has(iss, "Value := 999999999"),
             "ui0137: downgrade version parse cannot overflow");
         check(Has(iss, "if not FindFirst(App + '\\*', FindRec) then exit;"),
             "ui0137: unenumerable existing folder is not adopted as empty");

@@ -67,7 +67,7 @@ internal static class BughuntUi0837Tests
             "ui0837: ForUi strips spoofing controls, adds own isolates");
         // Remainder scan without unbounded substring copy.
         string td = Read(root, "src/OMNIX.Core/Localization/TextDirection.cs");
-        check(Has(td, "FirstStrongIsRtl(fullText, text.Length)") &&
+        check(Has(td, "FirstStrongInRemainder(fullText, text)") &&
               !Has(td, "fullText.Substring(text.Length)"),
             "ui0837: direction remainder scan copies nothing");
 

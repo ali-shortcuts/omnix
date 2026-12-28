@@ -1,133 +1,140 @@
 using System;
 using System.IO;
-using OMNIX.Core.Updates;
+using OMNIX.Core.Localization;
 
-// Bughunt ui1937: UI/Update/Tools/Preview/installer lane. Behavioural
-// checks for UpdateService particles + source contracts for the
-// WPF/installer paths that cannot run on Linux.
-public static class BughuntUi1937Tests
+// Lane UI/installer bug hunt 2026-12-24 19:37 Kabul (re-dispatch).
+// Pure-logic checks where the logic is pure (BidiText), source
+// contracts for WPF surfaces that cannot run on Linux.
+internal static class BughuntUi1937Tests
 {
-    private const string Lite = "OMNIX-Setup-0.3-Lite.exe";
-    private const string Abc =
-        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-
-    private static string ReadSource(string relative)
+    private static string RepoRoot()
     {
-        var dir = new DirectoryInfo(Directory.GetCurrentDirectory());
-        for (int i = 0; i < 8 && dir != null; i++, dir = dir.Parent)
+        var dir = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);
+        while (dir != null)
         {
-            string path = Path.Combine(dir.FullName, relative);
-            if (File.Exists(path)) return File.ReadAllText(path);
+            if (File.Exists(Path.Combine(dir.FullName, "OMNIX.sln")))
+                return dir.FullName;
+            dir = dir.Parent;
         }
-        return string.Empty;
+        string cwd = Directory.GetCurrentDirectory();
+        return File.Exists(Path.Combine(cwd, "OMNIX.sln")) ? cwd : null;
+    }
+
+    private static string Read(string root, string relative)
+    {
+        string path = Path.Combine(root,
+            relative.Replace('/', Path.DirectorySeparatorChar));
+        return File.Exists(path) ? File.ReadAllText(path) : string.Empty;
+    }
+
+    private static bool Has(string text, string needle)
+    {
+        return text.IndexOf(needle, StringComparison.Ordinal) >= 0;
     }
 
     public static void Run(Action<bool, string> check)
     {
-        if (check == null) return;
+        string root = RepoRoot();
+        check(root != null, "ui1937: repo root found");
+        if (root == null) return;
+        string bubble = Read(root, "src/OMNIX.Core/Ui/ChatBubble.cs");
+        string chat = Read(root, "src/OMNIX.Core/Ui/Views/ChatView.xaml.cs");
+        string chatXaml = Read(root, "src/OMNIX.Core/Ui/Views/ChatView.xaml");
+        string settings = Read(root,
+            "src/OMNIX.Core/Ui/Views/SettingsView.xaml.cs");
+        string md = Read(root,
+            "src/OMNIX.Core/Ui/Markdown/MarkdownRenderer.cs");
+        string en = Read(root, "src/OMNIX.Core/Localization/Strings-en.xml");
+        string fa = Read(root, "src/OMNIX.Core/Localization/Strings-fa.xml");
 
-        // 1. Installer Office detection: Program Files, never Common Files.
-        string iss = ReadSource("installer/installer.iss");
-        check(iss.Contains("'{pf32}'") && iss.Contains("'{pf64}'") &&
-              !iss.Contains("commonpf"),
-            "ui1937 installer: Office folders under pf32/pf64, no commonpf");
-        // 2. VSTO identity beyond any Microsoft signer + consent prompt.
-        check(iss.Contains("OriginalFilename") &&
-              iss.Contains("Visual Studio|VSTO|Office") &&
-              iss.Contains("VstoDownloadPrompt"),
-            "ui1937 installer: VSTO signer+identity check, download consent");
-        // 3. Single Setup instance + OMNIX-Update uninstall sweep/residue.
-        check(iss.Contains("SetupMutex=OMNIX-Setup-SingleInstance") &&
-              iss.Contains("RemoveTreeWithRetry(TempDir + '\\OMNIX-Update')") &&
-              iss.Contains("RemoveTreeWithRetry(TmpDir + '\\OMNIX-Update')") &&
-              iss.Contains("OMNIX-Update folder remains"),
-            "ui1937 installer: SetupMutex + TEMP/TMP OMNIX-Update sweep");
-        // 4. Close-Office wait/retry with fa text via CustomMessages.
-        check(iss.Contains("WaitForOfficeClose") &&
-              iss.Contains("CustomMessage('CloseOfficeToUpdate')") &&
-              iss.Contains("english.CloseOfficeToUpdate="),
-            "ui1937 installer: close-Office Retry/Cancel, en+fa message");
+        // >32k streaming answers showed RAW text: a model-supplied
+        // U+202E visually reversed the bubble (bidi spoofing), and
+        // the markdown-failure fallback did the same at any length.
+        // The linear strip must run even when isolation is skipped
+        // for performance; transcript streaming too.
+        check(!Has(bubble, "? _rawText\n") &&
+              Has(bubble, "StripSpoofingControls(_rawText)") &&
+              Has(bubble, "new Run(Localization.BidiText.ForUi("),
+            "ui1937: long streaming + markdown fallback strip bidi spoofing");
+        check(Has(chat, "StripSpoofingControls(added)") &&
+              Has(chat, "new Run(Localization.BidiText" +
+                  ".StripSpoofingControls(text))"),
+            "ui1937: transcript streaming strips bidi spoofing");
 
-        // 6a. Tag "V0.3" displays as v0.3 and must download, not reject.
-        string baseUrl =
-            "https://github.com/ali-shortcuts/omnix/releases/download/V0.3/";
-        string json = "{\"tag_name\":\"V0.3\",\"draft\":false," +
-            "\"prerelease\":false,\"assets\":[" +
-            "{\"name\":\"" + Lite + "\",\"state\":\"uploaded\",\"browser_download_url\":\"" +
-            baseUrl + Lite + "\"}," +
-            "{\"name\":\"SHA256SUMS.txt\",\"state\":\"uploaded\",\"browser_download_url\":\"" +
-            baseUrl + "SHA256SUMS.txt\"}]}";
-        UpdateCheckResult parsed = UpdateService.ParseLatestReleaseJson(json);
-        check(parsed.Status == UpdateStatus.None && parsed.Release != null &&
-              parsed.Release.Version.ToString() == "v0.3",
-            "ui1937 update: V0.3 tag parses and displays v0.3");
-        int downloads = 0;
-        UpdateDownloadResult dl = parsed.Release == null ? null :
-            UpdateService.DownloadAndVerify(parsed.Release, url =>
-            {
-                downloads++;
-                return url.EndsWith("SHA256SUMS.txt")
-                    ? System.Text.Encoding.UTF8.GetBytes(
-                        Abc + "  " + Lite + "\n")
-                    : System.Text.Encoding.UTF8.GetBytes("abc");
-            });
-        check(dl != null && dl.Verified && downloads == 2,
-            "ui1937 update: V0.3 release downloads+verifies (not rejected)");
+        // Deceptive link labels: [google.com](https://evil.example)
+        // opened with no visible host (tooltip only, never seen on
+        // touch/keyboard). Pure disclosure decision, unit-tested.
+        check(BidiText.DeceptiveLinkHost("google.com",
+                  "https://evil.example/login") == "evil.example",
+            "ui1937: deceptive domain label discloses real host");
+        check(BidiText.DeceptiveLinkHost("google.com",
+                  "https://www.google.com/search") == null,
+            "ui1937: honest domain label needs no disclosure");
+        check(BidiText.DeceptiveLinkHost("google.com",
+                  "https://google.com.evil.example/") ==
+                  "google.com.evil.example",
+            "ui1937: subdomain spoof discloses real host");
+        check(BidiText.DeceptiveLinkHost("Click here",
+                  "https://evil.example/") == null,
+            "ui1937: plain label link unchanged");
+        check(BidiText.DeceptiveLinkHost("support@google.com",
+                  "mailto:attacker@evil.example") ==
+                  "attacker@evil.example",
+            "ui1937: deceptive mail label discloses real address");
+        check(BidiText.DeceptiveLinkHost("https://google.com/login",
+                  "https://evil.example/login") == "evil.example",
+            "ui1937: deceptive URL label discloses real host");
+        check(Has(md, "DeceptiveLinkHost(") &&
+              Has(md, "\" (\" + disclose + \")\""),
+            "ui1937: markdown link shows disclosed host visibly");
 
-        // 6b. Every redirect hop validated; deadline bounds slow-drip.
-        check(UpdateService.ResolveRedirectUrl(
-                  "https://github.com/ali-shortcuts/omnix/releases/" +
-                  "download/v0.3/" + Lite,
-                  "https://release-assets.githubusercontent.com/x?sig=1")
-              != null &&
-              UpdateService.ResolveRedirectUrl(
-                  "https://github.com/x", "https://evil.example/x")
-              == null &&
-              UpdateService.ResolveRedirectUrl(
-                  "https://github.com/x", "http://github.com/x") == null &&
-              UpdateService.ResolveRedirectUrl(
-                  "https://github.com/x", null) == null,
-            "ui1937 update: redirect hops allowlist-validated");
-        DateTime t0 = new DateTime(2026, 12, 23, 0, 0, 0,
-            DateTimeKind.Utc);
-        check(!UpdateService.IsDownloadDeadlineExceeded(
-                  t0, t0.AddMinutes(4), TimeSpan.FromMinutes(5)) &&
-              UpdateService.IsDownloadDeadlineExceeded(
-                  t0, t0.AddMinutes(6), TimeSpan.FromMinutes(5)),
-            "ui1937 update: whole-download deadline");
-        string svc = ReadSource("src/OMNIX.Core/Updates/UpdateService.cs");
-        check(svc.Contains("AllowAutoRedirect = false") &&
-              svc.Contains("DownloadDeadline") &&
-              svc.Contains("exception = null") &&
-              svc.Contains("ex);"),
-            "ui1937 update: manual redirects, deadline, exception recorded");
+        check(!Has(md, "inlines.Add(href);\n            break;"),
+            "ui1937: no stray break in AddLink (WPF compile)");
 
-        // 3/4/6 UI contracts (WPF cannot run here).
-        string ui = ReadSource(
-            "src/OMNIX.Core/Ui/Views/WorkspaceView.Update.cs");
-        check(ui.Contains("OMNIX-Update-Installer") &&
-              ui.Contains("WaitOne(0)"),
-            "ui1937 ui: cross-pane/host update mutex");
-        check(ui.Contains("_updateGeneration++") &&
-              ui.Contains("generation != _updateGeneration") &&
-              ui.Contains("Cancelled"),
-            "ui1937 ui: closing banner cancels pending installer launch");
-        check(ui.Contains("S.Update.StartedWithPath") &&
-              ui.Contains("Directory.GetDirectories(updateRoot)"),
-            "ui1937 ui: installer path shown, stale update dirs cleaned");
-        check(ui.Contains("UpdateVersion? CurrentVersion()") &&
-              !ui.Contains("return new UpdateVersion(0, 2)") &&
-              ui.Contains("UnknownVersion"),
-            "ui1937 ui: unknown current version never guessed as v0.2");
-        check(ui.Contains("update-last-check.txt") &&
-              ui.Contains("_sharedLastUpdateCheckUtc"),
-            "ui1937 ui: auto-check throttle shared+persisted");
-        string en = ReadSource(
-            "src/OMNIX.Core/Localization/Strings-en.xml");
-        string fa = ReadSource(
-            "src/OMNIX.Core/Localization/Strings-fa.xml");
-        check(en.Contains("S.Update.StartedWithPath") &&
-              fa.Contains("S.Update.StartedWithPath"),
-            "ui1937 ui: StartedWithPath string in en+fa");
+        // Remote model/provider names reached the UI raw: U+202E,
+        // newlines and unbounded length in rows, menus, tooltips.
+        check(BidiText.SafeDisplayName("gpt\u202Eevil\nname") ==
+                  "gptevil name",
+            "ui1937: remote name strips bidi/newline spoofing");
+        check(BidiText.SafeDisplayName(new string('a', 500)).Length <= 121,
+            "ui1937: remote name display length bounded");
+        check(BidiText.SafeDisplayName("  model-x  ") == "model-x" &&
+              BidiText.SafeDisplayName(null) == "",
+            "ui1937: remote name trimmed, null-safe");
+        check(Has(settings, "SafeDisplayName(result.ModelId)") &&
+              Has(chat, "SafeDisplayName(current)") &&
+              Has(chat, "SafeDisplayName(provider)") &&
+              Has(chat, "SafeDisplayName(model)") &&
+              Has(chat, "SafeDisplayName(captured)"),
+            "ui1937: model/provider names sanitized at display sites");
+
+        // U+E100 escape placeholders: a literal U+E100.. in model
+        // text was restored into punctuation (corruption), even
+        // with no backslash in the text at all.
+        check(Has(md, "LiteralPlaceholderMarker") &&
+              Has(md, "HasPlaceholderChar(text)"),
+            "ui1937: literal U+E100 chars survive escape round-trip");
+
+        // Oversized paste: warning ignored the selection being
+        // replaced (false alarm), missed plain-Text clipboard
+        // format, and never said how much was cut.
+        check(Has(chat, "InputBox.SelectionLength") &&
+              Has(chat, "DataFormats.Text") &&
+              Has(chat, "S.Chat.PasteTruncated"),
+            "ui1937: paste truncation warning exact + counted");
+        check(Has(en, "x:Key=\"S.Chat.PasteTruncated\"") &&
+              Has(fa, "x:Key=\"S.Chat.PasteTruncated\""),
+            "ui1937: paste warning key in both languages");
+
+        // Small dim text: 11px dim labels raised to 12, light-theme
+        // dim strengthened (was 5.63:1 on white at 11px).
+        check(Has(chatXaml,
+                  "x:Name=\"ExecutionElapsed\" Grid.Column=\"0\" FontSize=\"12\"") &&
+              Has(chatXaml,
+                  "x:Name=\"ContextText\" Grid.Column=\"1\" Text=\"—\" FontSize=\"12\""),
+            "ui1937: small dim status text raised to 12");
+        string light = Read(root, "src/OMNIX.Core/Theming/Themes/Light.xaml");
+        check(Has(light, "C.ForegroundDim\">#4E5464<"),
+            "ui1937: light dim foreground contrast strengthened");
     }
 }

@@ -78,8 +78,8 @@ internal static class Particle2313Tests
             "particle2313: conditional appliers dedupe identical rules");
         Check(excel.Contains("Idempotent re-apply: same type/period/display flags"),
             "particle2313: trendline applier dedupes identical trendlines");
-        Check(ext.Contains("HasIdenticalRule(r,\"cell_value\"") &&
-              ext.Contains("HasIdenticalRule(r,\"formula\""),
+        Check(ext.Contains("PromoteIdenticalRule(r,\"cell_value\"") &&
+              ext.Contains("PromoteIdenticalRule(r,\"formula\""),
             "particle2313: extension conditional rules dedupe");
         Check(excel.Contains("public static void ReplaceValidation") &&
               excel.Contains("ReplaceValidation(r, () =>"),

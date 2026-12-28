@@ -85,7 +85,7 @@ internal static class ChatHistoryTests
               && !storage.Contains("string probe = JsonConvert.SerializeObject(list"),
             "allchats: size cap serializes once, shrinks single chat, logs drops");
         // Document identity.
-        check(storage.Contains("isLocalPath") && storage.Contains("ToLowerInvariant();")
+        check(storage.Contains("NormalizeLocalPath") && storage.Contains("ToLowerInvariant()")
               && storage.Contains("TrimEnd('.', ' ')"),
             "allchats: local path case/separator variants share one history");
         check(controller.Contains("_unsavedScopeId") && controller.Contains("IsUnsavedIdentity")

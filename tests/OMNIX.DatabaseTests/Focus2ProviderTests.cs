@@ -106,10 +106,13 @@ public static class Focus2ProviderTests
                 "https://[64:ff9b::a9fe:a9fe]/v1", out uri, out cls, out err) &&
               err == EndpointError.MetadataBlocked,
             "focus2: NAT64 metadata endpoint rejected at validation");
-        check(EndpointPolicy.TryValidateCustomEndpoint(
+        check(!EndpointPolicy.TryValidateCustomEndpoint(
                 "http://[64:ff9b::c0a8:101]/v1", out uri, out cls, out err) &&
+              err == EndpointError.HttpsRequired &&
+              EndpointPolicy.TryValidateCustomEndpoint(
+                "https://[64:ff9b::c0a8:101]/v1", out uri, out cls, out err) &&
               cls == EndpointClass.PrivateLan,
-            "focus2: NAT64 private endpoint allowed as PrivateLan HTTP");
+            "focus2: NAT64 private endpoint is PrivateLan but HTTPS-only (translator)");
 
         // ---- Gemini typed-schema parity ----
         var whitelist = new HashSet<string>(ToolNames.AllWhitelisted);

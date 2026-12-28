@@ -1,3 +1,4 @@
+using System.Net.Http;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -330,5 +331,195 @@ public static class BughuntNet0607Tests
               DuplicateCallBreaker.Fingerprint("tool", "{\"value\":100}") ==
               DuplicateCallBreaker.Fingerprint("tool", "{\"value\":1e2}"),
             "net0607: numeric respelling keeps fingerprint");
+    }
+}
+
+// ---- Lane-side counterpart (post-freeze net lane, same cycle name,
+// different checks): kept whole as BughuntNet0607LaneTests so neither side's
+// checks are lost in the merge. ----
+
+// Provider/mode/settings bug-hunt lane (2026-12-25 06:07): 05:37
+// backlog (signature-window exhaustion by harmless mentions,
+// Settings-test vs local-probe shared instance, multi-model
+// selection + API-key mask deep hunt) + fresh particles.
+public static class BughuntNet0607LaneTests
+{
+    private static string Source(params string[] parts)
+    {
+        var dir = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);
+        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "OMNIX.sln")))
+            dir = dir.Parent;
+        string path = dir != null ? dir.FullName : Directory.GetCurrentDirectory();
+        foreach (string part in parts) path = Path.Combine(path, part);
+        return File.Exists(path) ? File.ReadAllText(path) : "";
+    }
+
+    private static string ReadError(string body)
+    {
+        using (var response = new HttpResponseMessage(
+                   System.Net.HttpStatusCode.BadRequest))
+        {
+            response.Content = new StringContent(body, Encoding.UTF8);
+            return SseLineReader.ReadErrorBodyAsync(
+                response, CancellationToken.None)
+                .GetAwaiter().GetResult();
+        }
+    }
+
+    // Harmless stem mentions spread through an echoed request: each
+    // one used to retain prev+chunk+next (~24K), so two mentions
+    // exhausted the 48K keyword budget and the real signature
+    // later in the body was dropped.
+    private static string Harmless(string mention, int count)
+    {
+        var sb = new StringBuilder();
+        sb.Append(new string('x', 100 * 1024));
+        for (int i = 0; i < count; i++)
+        {
+            sb.Append(mention).Append(i).Append("; ");
+            sb.Append(new string('x', 3000));
+        }
+        return sb.ToString();
+    }
+
+    public static void Run(Action<bool, string> check)
+    {
+        string tail = new string('y', 100 * 1024);
+
+        string toolBody = ReadError(
+            Harmless("the tool catalog entry is fine ", 60) +
+            " tools are not supported by this model " + tail);
+        check(ProviderProtocol.LooksLikeNativeToolRejection(400, toolBody),
+            "net0607 tool signature after harmless tool mentions retained");
+
+        string capBody = ReadError(
+            Harmless("max_tokens is set to a value ", 60) +
+            " 'max_tokens' is not supported, use 'max_completion_tokens' " +
+            tail);
+        check(ProviderProtocol.LooksLikeMaxTokensRejection(400, capBody),
+            "net0607 max_tokens signature after harmless mentions retained");
+
+        string retryBody = ReadError(
+            Harmless("retry policy entry is fine ", 60) +
+            " {\"retry_after_seconds\": 42} " + tail);
+        check(ProviderProtocol.BodyRetryAfterSeconds(retryBody) == 42,
+            "net0607 body retry-after after harmless retry mentions retained");
+
+        string guardBody = ReadError(
+            Harmless("guardrail profile entry is fine ", 60) +
+            " No endpoints available matching your guardrail " +
+            "restrictions and data policy " + tail);
+        check(guardBody.IndexOf(
+                  "No endpoints available matching your guardrail",
+                  StringComparison.OrdinalIgnoreCase) >= 0,
+            "net0607 guardrail signature after harmless mentions retained");
+
+        check(toolBody.Length < 200 * 1024 && retryBody.Length < 200 * 1024,
+            "net0607 retained error body stays bounded");
+
+        string benign = ReadError(
+            Harmless("the tool catalog entry is fine ", 60) + tail);
+        check(!ProviderProtocol.LooksLikeNativeToolRejection(400, benign),
+            "net0607 harmless mentions alone earn no false rejection");
+
+        // ---- Backlog: local probe on the shared registry instance.
+        // Settings test already uses a fresh adapter; the probe
+        // Configure()d the shared ollama/lmstudio instance and
+        // refreshed the model hint through it, so a concurrent
+        // probe/test could swap its state mid-flight.
+        string router = Source("src", "OMNIX.Core", "AiGateway",
+            "PrivacyGate.cs");
+        string registry = Source("src", "OMNIX.Core", "AiGateway",
+            "ProviderRegistry.cs");
+        check(router.Contains("CreateRequestInstance(p.Info.Id)") &&
+              registry.Contains(
+                  "RefreshLocalModelHintAsync(string id,\n            IProviderAdapter adapter") ||
+              registry.Contains("IProviderAdapter adapter, CancellationToken"),
+            "net0607 local probe uses per-probe adapter instance");
+
+        // ---- Multi-model selection deep hunt: chat model menu.
+        // SavedModels may hold 100 providers x 500 models; building
+        // 50k MenuItems froze the pane, and the checked row compared
+        // provider ids ordinally so a case-variant stored key never
+        // showed the selected model checked.
+        string chat = Source("src", "OMNIX.Core", "Ui", "Views",
+            "ChatView.xaml.cs");
+        check(chat.Contains("MaxModelMenuItems") &&
+              chat.Contains("OrdinalIgnoreCase") &&
+              chat.Contains("settings.SelectedProviderId"),
+            "net0607 chat model menu bounded, checked row case-insensitive");
+
+        // Unkeeping the model a confirmed pending switch targets:
+        // ApplyPending at next request start re-kept and selected
+        // it, overriding the user's latest explicit unkeep.
+        string settingsView = Source("src", "OMNIX.Core", "Ui",
+            "Views", "SettingsView.xaml.cs");
+        int rememberAt = settingsView.IndexOf("private void RememberModel",
+            StringComparison.Ordinal);
+        string remember = rememberAt >= 0
+            ? settingsView.Substring(rememberAt,
+                Math.Min(6000, settingsView.Length - rememberAt)) : "";
+        // Select already clears pending once; unkeep must clear it
+        // too (a second site), or this check passes on select alone.
+        int pendingClears = 0, scan = 0;
+        while ((scan = remember.IndexOf("PendingModel = null", scan,
+                   StringComparison.Ordinal)) >= 0)
+        { pendingClears++; scan++; }
+        check(pendingClears >= 2,
+            "net0607 unkeep cancels pending switch to same model");
+
+        // ---- API-key mask deep hunt: revealed plain key on unload.
+        // Tab-leave re-masks via SavePendingEdits, but Unloaded
+        // (pane/host teardown without tab switch) left the plain
+        // key sitting in the collapsed visual tree.
+        int unloadAt = settingsView.IndexOf("Unloaded +=",
+            StringComparison.Ordinal);
+        string unload = unloadAt >= 0
+            ? settingsView.Substring(unloadAt,
+                Math.Min(1800, settingsView.Length - unloadAt)) : "";
+        // Provenance (NET3): unload now delegates to MaskApiKey()
+        // (ui2207 refactor, NET2) instead of inlining the clear;
+        // pin the delegation plus MaskApiKey's own clear/flag.
+        int maskAt = settingsView.IndexOf("public void MaskApiKey()",
+            StringComparison.Ordinal);
+        string mask = maskAt >= 0
+            ? settingsView.Substring(maskAt,
+                Math.Min(900, settingsView.Length - maskAt)) : "";
+        check(unload.Contains("MaskApiKey()") &&
+              mask.Contains("ApiKeyPlainBox.Text = \"\"") &&
+              mask.Contains("_apiKeyVisible = false"),
+            "net0607 unload re-masks revealed api key");
+
+        // Healthy (disprove): every load/provider switch re-masks.
+        int loadAt = settingsView.IndexOf("private void LoadStoredApiKey",
+            StringComparison.Ordinal);
+        string load = loadAt >= 0
+            ? settingsView.Substring(loadAt,
+                Math.Min(900, settingsView.Length - loadAt)) : "";
+        check(load.Contains("ApiKeyPlainBox.Text = \"\"") &&
+              load.Contains("ApiKeyEyeButton.IsChecked = false") &&
+              load.Contains("_apiKeyVisible = false"),
+            "net0607 stored key load always re-masks (healthy)");
+
+        // Healthy (disprove): several kept models at once survive
+        // normalization; model ids stay case-sensitive, provider
+        // keys merge case-insensitively, duplicates fold.
+        var settings = new OmnixSettings
+        {
+            SavedModels = new Dictionary<string, List<string>>
+            {
+                { "Gemini", new List<string> { "model-a", "model-b" } },
+                { "gemini", new List<string> { "Model-A", "model-a", " model-c " } }
+            }
+        };
+        settings.ClampLimits();
+        List<string> kept;
+        bool multiOk = settings.SavedModels != null &&
+            settings.SavedModels.TryGetValue("gemini", out kept) &&
+            kept.Count == 4 && kept.Contains("model-a") &&
+            kept.Contains("model-b") && kept.Contains("Model-A") &&
+            kept.Contains("model-c");
+        check(multiOk,
+            "net0607 several kept models survive normalization (healthy)");
     }
 }

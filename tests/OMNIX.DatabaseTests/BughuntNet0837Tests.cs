@@ -370,3 +370,190 @@ public static class BughuntNet0837Tests
             "net0837: queued save requeues, timer serialize falls back safely");
     }
 }
+
+// ---- Lane-side counterpart (post-freeze net lane, same cycle name,
+// different checks): kept whole as BughuntNet0837LaneTests so neither side's
+// checks are lost in the merge. ----
+
+// Providers/modes/settings bug-hunt lane (2026-12-25 08:37): plain-text
+// signature backlog, unlinked tool split, stale pre-existing failures
+// (net2237 20/2, net1937 15/1), plus fresh slices.
+public static class BughuntNet0837LaneTests
+{
+    private static string Source(params string[] parts)
+    {
+        var dir = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);
+        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "OMNIX.sln")))
+            dir = dir.Parent;
+        string path = dir != null ? dir.FullName : Directory.GetCurrentDirectory();
+        foreach (string part in parts) path = Path.Combine(path, part);
+        return File.Exists(path) ? File.ReadAllText(path) : "";
+    }
+
+    public static void Run(Action<bool, string> check)
+    {
+        // G1 backlog: whole-body signature scan when no error fields /
+        // plain text. A plain-text gateway page echoing the request
+        // (tool_choice/tools/max_tokens JSON) beside an unrelated
+        // error faked a tool/cap rejection and burned the resend.
+        check(!ProviderProtocol.LooksLikeNativeToolRejection(400,
+                  "Invalid temperature. Your request was: " +
+                  "{\"tool_choice\":\"auto\",\"tools\":[{\"type\":\"function\"}]}"),
+            "net0837 signature: plain-text echoed request no fake tool rejection");
+        check(!ProviderProtocol.LooksLikeMaxTokensRejection(400,
+                  "Invalid temperature. Echo: {\"max_tokens\":100," +
+                  "\"max_completion_tokens\":100}"),
+            "net0837 signature: plain-text echoed cap names no fake cap rejection");
+        check(!ProviderProtocol.LooksLikeNativeToolRejection(400,
+                  "{\"data\":{\"tool_choice\":\"auto\"},\"note\":\"invalid temperature\"}"),
+            "net0837 signature: JSON without error fields not whole-body scanned");
+        check(ProviderProtocol.LooksLikeNativeToolRejection(400,
+                  "Unknown parameter: tool_choice"),
+            "net0837 signature: plain-text real tool rejection detected (guard)");
+        check(ProviderProtocol.LooksLikeNativeToolRejection(400,
+                  "tools are not supported by this model"),
+            "net0837 signature: plain-text prose rejection detected (guard)");
+        check(ProviderProtocol.LooksLikeMaxTokensRejection(400,
+                  "'max_tokens' is not supported with this model. " +
+                  "Use 'max_completion_tokens' instead."),
+            "net0837 signature: plain-text real cap rejection detected (guard)");
+        // Legit error shapes the error-field scan must not lose:
+        // errors as string array, Apigee faultstring.
+        check(ProviderProtocol.LooksLikeNativeToolRejection(400,
+                  "{\"errors\":[\"tool_choice is not supported\"]}"),
+            "net0837 signature: errors string-array detected (guard)");
+        check(ProviderProtocol.LooksLikeNativeToolRejection(400,
+                  "{\"fault\":{\"faultstring\":\"tools not supported\"}}"),
+            "net0837 signature: faultstring detected (guard)");
+
+        // G2 backlog: unlinked tool split. Index-only name half +
+        // id-only args half with no linking delta materialized as two
+        // half-calls (name with empty args could execute routine).
+        var halves = new List<ProviderProtocol.ToolCallParts>
+        {
+            new ProviderProtocol.ToolCallParts
+                { Id = "", Name = "write_to_cell", Arguments = "" },
+            new ProviderProtocol.ToolCallParts
+                { Id = "call_1", Name = "", Arguments = "{\"cell\":\"A1\"}" }
+        };
+        var merged = ProviderProtocol.MergeUnlinkedToolHalves(halves);
+        check(merged.Count == 1 && merged[0].Name == "write_to_cell" &&
+              merged[0].Id == "call_1" &&
+              merged[0].Arguments == "{\"cell\":\"A1\"}",
+            "net0837 stream: unlinked name/args halves merged");
+        var ambiguous = new List<ProviderProtocol.ToolCallParts>
+        {
+            new ProviderProtocol.ToolCallParts
+                { Id = "", Name = "write_to_cell", Arguments = "" },
+            new ProviderProtocol.ToolCallParts
+                { Id = "", Name = "read_range", Arguments = "" },
+            new ProviderProtocol.ToolCallParts
+                { Id = "call_1", Name = "", Arguments = "{}" }
+        };
+        check(ProviderProtocol.MergeUnlinkedToolHalves(ambiguous).Count == 3,
+            "net0837 stream: ambiguous halves left malformed, not guessed");
+        string client = Source("src", "OMNIX.Core", "AiGateway", "Http",
+            "OpenAiCompatibleClient.cs");
+        check(client.Contains("MergeUnlinkedToolHalves"),
+            "net0837 stream: materialize merges unlinked halves (wiring)");
+
+        // G3: category/retry_after routing tokens must be whole
+        // fields: "subcategory=rate_limit_or_quota" (or a spoofed
+        // prefix field) must not reroute retry/circuit decisions.
+        check(ProviderProtocol.ProviderCategory(
+                  "Provider=X; subcategory=rate_limit_or_quota; " +
+                  "category=request_rejected") == "request_rejected",
+            "net0837 category: subcategory does not spoof category");
+        check(ProviderProtocol.RateLimitRetryDelayMs(
+                  "category=rate_limit_or_quota; " +
+                  "xretry_after_seconds=5") == 0 &&
+              ProviderProtocol.RateLimitRetryDelayMs(
+                  "category=rate_limit_or_quota; " +
+                  "retry_after_seconds=5") == 5000,
+            "net0837 category: retry_after whole-field only");
+        string resilience = Source("src", "OMNIX.Core", "AiGateway",
+            "Resilience.cs");
+        check(!resilience.Contains("IndexOf(\"category=provider_unavailable\"") &&
+              !resilience.Contains("IndexOf(\"category=provider_timeout\""),
+            "net0837 category: retry gate exact category, not substring (source)");
+
+        // G4: mode parse whitespace/ZWNJ edges must not loosen Ask to
+        // Plan; a Plan approval must not stay valid after tightening
+        // to Ask.
+        check(AgentModePolicy.Parse("پرسش‌") == AgentMode.Ask &&
+              AgentModePolicy.Parse("Full  access") == AgentMode.Edit &&
+              AgentModePolicy.Parse("دسترسی‌ کامل") == AgentMode.Edit,
+            "net0837 mode parse: trailing ZWNJ/double-space variants");
+        check(!AgentModePolicy.ConfirmationStillValid(AgentMode.Plan,
+                  AgentMode.Ask, ToolNames.WriteToCell, "{}") &&
+              AgentModePolicy.ConfirmationStillValid(AgentMode.Plan,
+                  AgentMode.Plan, ToolNames.WriteToCell, "{}"),
+            "net0837 confirmation: Plan approval void after switch to Ask");
+
+        // G5: password-setting args: numeric password / passphrase
+        // confirm in Full access like string password does.
+        check(AgentModePolicy.IsHighRisk(ToolNames.ExecuteOfficeCapability,
+                  "{\"capability\":\"cell.set_value\",\"args\":{\"password\":1234}}") &&
+              AgentModePolicy.IsHighRisk(ToolNames.ExecuteOfficeCapability,
+                  "{\"capability\":\"cell.set_value\",\"args\":{\"passphrase\":\"x\"}}") &&
+              !AgentModePolicy.IsHighRisk(ToolNames.ExecuteOfficeCapability,
+                  "{\"capability\":\"cell.set_value\",\"args\":{\"password\":\"\"}}"),
+            "net0837 high-risk: numeric password/passphrase confirm");
+
+        // G6: settings self-access: pinned skill id redacted like
+        // every other value; language canonicalized case/tag variants;
+        // bidi-control spoofing in locale/model rejected, ZWNJ kept.
+        string keyLike = "sk-" + "proj-abcdefghijklmnopqrstuvwxyz0123456789ABCD";
+        string read = ModelSelfAccess.ReadSettings(
+            OmnixSettings.CreateDefaults(), id => false, "Excel", keyLike);
+        check(!read.Contains(keyLike),
+            "net0837 settings read: key-like pinned skill id redacted");
+        string error;
+        var lang = ModelSelfAccess.Parse(
+            "{\"changes\":{\"language\":\"FA\"}}",
+            OmnixSettings.CreateDefaults(), "Excel", out error);
+        check(lang != null && lang.Language == "fa",
+            "net0837 settings parse: language FA canonicalized");
+        var bidi = ModelSelfAccess.Parse(
+            "{\"changes\":{\"businessLocale\":\"Kabul\\u202Eevil\"}}",
+            OmnixSettings.CreateDefaults(), "Excel", out error);
+        var zwnj = ModelSelfAccess.Parse(
+            "{\"changes\":{\"businessLocale\":\"کابل‌جان\"}}",
+            OmnixSettings.CreateDefaults(), "Excel", out error);
+        check(bidi == null && zwnj != null,
+            "net0837 settings parse: bidi control rejected, ZWNJ kept");
+
+        // G7: destination path label must not show session/token
+        // path params in the consent prompt.
+        string label = ProviderProtocol.DestinationPathLabel(
+            "https://example.com/v1;sid=SECRET1/tenant");
+        check(!label.Contains("SECRET1"),
+            "net0837 destination label: jsessionid param masked");
+        string label2 = ProviderProtocol.DestinationPathLabel(
+            "https://example.com/token=SECRETTOKEN1/v1");
+        check(!label2.Contains("SECRETTOKEN1") && label2.Contains("/v1"),
+            "net0837 destination label: token= segment value masked");
+
+        // G8 (source): threshold circuit opening must never shorten
+        // an existing longer immediate cooldown (402/long-429).
+        string health = Source("src", "OMNIX.Core", "AiGateway",
+            "ProviderHealth.cs");
+        int thresholdAt = health.IndexOf(
+            "state.ConsecutiveAvailabilityFailures = 0;\n                state.CircuitOpenCount++;",
+            StringComparison.Ordinal);
+        string thresholdBody = thresholdAt >= 0
+            ? health.Substring(thresholdAt,
+                Math.Min(700, health.Length - thresholdAt)) : "";
+        check(thresholdBody.Contains("CircuitOpenUntilUtc.Value < thresholdUntil"),
+            "net0837 health: threshold cooldown never shortens immediate (source)");
+
+        // G9: dead local-substitution helper removed (net1937 stale
+        // failure root): PreferLocal/LocalOnly never substitute, and
+        // no dormant ResolveAvailableLocal remains to re-wire.
+        string privacy = Source("src", "OMNIX.Core", "AiGateway",
+            "PrivacyGate.cs");
+        check(!privacy.Contains("ResolveAvailableLocal") &&
+              !privacy.Contains("IsCompatibleAvailableLocal"),
+            "net0837 privacy: dead local-substitution helper removed (source)");
+    }
+}

@@ -350,9 +350,12 @@ internal static class WiringTests
             var store = new RecipeStore(path);
             var recipe = store.Record(r.Spec, "fuel_station", true, 0,
                 r.Plan.Stages.Count, "1.0.0");
-            Check(recipe.Verified && recipe.Template == "fuel_station" &&
+            // Record returns null when not recorded (lock busy / save
+            // failed, e.g. disk full): report that as a failed check
+            // with LastError instead of crashing the whole harness.
+            Check(recipe != null && recipe.Verified && recipe.Template == "fuel_station" &&
                   recipe.StageCount == r.Plan.Stages.Count && recipe.SuccessCount == 1,
-                "wiring: verified recipe recorded");
+                "wiring: verified recipe recorded", store.LastError);
             var reopened = new RecipeStore(path);
             Check(reopened.Load() && reopened.Recipes.Count == 1,
                 "wiring: recipe survives reload");
@@ -458,8 +461,9 @@ internal static class WiringTests
             var store = new RecipeStore(path);
             var recipe = store.Record(r.Spec, "fuel_station", false, 0,
                 r.Plan.Stages.Count, "1.0.0");
-            Check(!recipe.Verified && recipe.FailureCount == 1,
-                "wiring: stopped/partial build recorded as unverified recipe");
+            Check(recipe != null && !recipe.Verified && recipe.FailureCount == 1,
+                "wiring: stopped/partial build recorded as unverified recipe",
+                store.LastError);
         }
         finally { try { File.Delete(path); } catch { } }
     }

@@ -172,10 +172,15 @@ internal static class WordReviewTests
         // --- journal policy for the new snapshot kinds ---
         var header = new JournalEntry
         {
+            DocumentKey = JournalEntry.DocumentKeyFor(
+                @"C:\docs\letter.docx"),
             Snapshot = new JournalSnapshot
             {
                 Kind = JournalRevertKind.WordHeaderFooterText,
                 WordSectionIndex = 2, WordStory = "primaryheader",
+                WordHeaderFooterFormatVerified = true,
+                WordHeaderFooterBeforeFormat = "fmt-old",
+                WordHeaderFooterAfterFormat = "fmt-new",
                 BeforeText = "old", AfterText = "new"
             }
         };
@@ -188,6 +193,8 @@ internal static class WordReviewTests
 
         var findReplace = new JournalEntry
         {
+            DocumentKey = JournalEntry.DocumentKeyFor(
+                @"C:\docs\letter.docx"),
             Snapshot = new JournalSnapshot
             {
                 Kind = JournalRevertKind.WordFindReplace,

@@ -290,8 +290,8 @@ internal static class Focus2DatabaseTests
         string formula = FormulaCatalog.AverageIfs("فروش", "F", 5, 204,
             new List<KeyValuePair<string, string>>
             {
-                new KeyValuePair<string, string>("K", "<>لغو"),
-                new KeyValuePair<string, string>("K", "<>برگشتی")
+                new KeyValuePair<string, string>("K", FormulaCatalog.Exclude("لغو")),
+                new KeyValuePair<string, string>("K", FormulaCatalog.Exclude("برگشتی"))
             });
         Check(formula.Contains("SUMPRODUCT(ISNUMBER('فروش'!$F$5:$F$204)") &&
               formula.Contains("('فروش'!$K$5:$K$204<>\"لغو\")") &&

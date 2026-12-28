@@ -64,10 +64,13 @@ internal static class BughuntUi1207Tests
 
         // A locked dropped payload file failed the upgrade orphan
         // sweep once and then vanished from every future manifest,
-        // surviving all later upgrades; it is now re-listed in the
-        // installed manifest so the next upgrade retries it.
-        check(Has(iss, "SaveStringToFile(ExpandConstant('{app}') +") &&
-              Has(iss, "OrphanName + #13#10, True)"),
+        // surviving all later upgrades; it is re-listed so the
+        // next upgrade retries it. Since ui1437dec25 that retry
+        // record is the resealed pending manifest, never a raw
+        // append to the integrity-sealed installed manifest
+        // (a raw append breaks the seal and the retry is lost).
+        check(Has(iss, "AppendPendingPayloadName(OrphanName)") &&
+              !Has(iss, "OrphanName + #13#10, True)"),
             "ui1207: failed orphan sweep retried on next upgrade");
     }
 }

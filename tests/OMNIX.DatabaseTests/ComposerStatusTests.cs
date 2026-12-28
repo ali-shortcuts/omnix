@@ -247,7 +247,7 @@ internal static class ComposerStatusTests
             "composer-status: activity scrolls clean, deduped, newest visible");
 
         check(code.Contains("S.Execution.Phase.Waiting") &&
-              xaml.Contains("x:Name=\"ExecutionElapsed\" Grid.Column=\"0\" FontSize=\"11\"") &&
+              xaml.Contains("x:Name=\"ExecutionElapsed\" Grid.Column=\"0\" FontSize=\"12\"") &&
               code.Contains("ExecutionToggle.Content = expanded ? \"▾\"") &&
               code.Contains("string.Join(Environment.NewLine, _operationHistory)") &&
               code.Contains("ExecutionHistory.ScrollToEnd()"),
@@ -418,8 +418,8 @@ internal static class ComposerStatusTests
               !transient.Contains("SettingsManager"),
             "settings: transient credentials from displayed fields, key unlogged");
         string onSave = Between(settingsView, "private void OnSave",
-            "private void SaveProviderFields");
-        check(onSave.Contains("SaveProviderFields()") &&
+            "private bool SaveProviderFields");
+        check(onSave.Contains("SaveProviderFields(false, cancelPending: true);") &&
               onSave.Contains("SaveFailed"),
             "settings: explicit Save still commits provider/model");
         string remember = Between(settingsView,

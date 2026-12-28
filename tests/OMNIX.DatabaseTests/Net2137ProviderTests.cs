@@ -203,7 +203,7 @@ public static class Net2137ProviderTests
             "OpenAiCompatibleClient.cs");
         check(clientSrc.Contains("max_tokens_unsupported") &&
               clientSrc.Contains("ArgumentText") &&
-              clientSrc.Contains("message.refusal") &&
+              clientSrc.Contains("ChoiceToken(chunk, \"message\", \"refusal\")") &&
               clientSrc.Contains("ParseObjectBounded") &&
               clientSrc.Contains("Overall deadline across all pages") &&
               clientSrc.Contains("endpoint ignored paging"),
@@ -228,8 +228,13 @@ public static class Net2137ProviderTests
         check(mapper.Contains("category=request_rejected") ||
               mapper.Contains("\"request_rejected\""),
             "net2137: mapper request_rejected category present");
+        // max_tokens_unsupported is produced by ProviderProtocol
+        // .RejectionCategory (not the mapper) and consumed by
+        // the client flip below; assert the real producer.
+        string protocol = Source("src", "OMNIX.Core", "AiGateway",
+            "Http", "ProviderProtocol.cs");
         check(mapper.Contains("redirect_not_followed") &&
-              mapper.Contains("max_tokens_unsupported") &&
+              protocol.Contains("\"max_tokens_unsupported\"") &&
               mapper.Contains("Math.Min(retryAfterSeconds.Value, 3600)"),
             "net2137: mapper redirect/max_tokens categories, Retry-After capped");
         string capability = Source("src", "OMNIX.Core", "AiGateway",
@@ -240,9 +245,12 @@ public static class Net2137ProviderTests
         // net0737: learned name moved from a per-instance flag
         // (forgotten by Custom/AgentRouter's fresh client per send)
         // to the shared endpoint+model cache; intent unchanged.
+        // The mutable _useMaxCompletionTokens field was replaced
+        // by per-(endpoint,model) MaxTokensParamMemory.Flip so a
+        // concurrent send cannot swap another model's cap name.
         check(clientSrc.Contains("max_completion_tokens") &&
-              clientSrc.Contains("LearnMaxCompletionTokens(") &&
-              clientSrc.Contains("UseMaxCompletionTokens("),
+              clientSrc.Contains("UseMaxCompletionTokens(") &&
+              clientSrc.Contains("MaxTokensParamMemory.Flip(_baseUrl, selectedModel)"),
             "net2137: payload output-cap rename toggles parameter name only");
         string hf = Source("src", "OMNIX.Core", "AiGateway", "Adapters",
             "HuggingFaceAdapter.cs");

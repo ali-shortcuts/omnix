@@ -117,6 +117,7 @@
     <Compile Include="..\..\src\OMNIX.Core\Security\OfficeWriteSafety.cs" Link="Security\OfficeWriteSafety.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Security\SecurityPolicy.cs" Link="Security\SecurityPolicy.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Util\TextImport.cs" Link="Util\TextImport.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Util\AppDataPaths.cs" Link="Util\AppDataPaths.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\Tools.cs" Link="Tools\Tools.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\DuplicateCallBreaker.cs" Link="Tools\DuplicateCallBreaker.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\ToolSchemas.cs" Link="Tools\ToolSchemas.cs" />
@@ -142,6 +143,7 @@
     <Compile Include="..\..\src\OMNIX.Core\Ui\RibbonLabels.cs" Link="Ui\RibbonLabels.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Ui\PaneChrome.cs" Link="Ui\PaneChrome.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Ui\SettingsInput.cs" Link="Ui\SettingsInput.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Ui\UpdateCheck.cs" Link="Ui\UpdateCheck.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Ui\TaskPaneWidth.cs" Link="Ui\TaskPaneWidth.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Settings\FeatureFlags.cs" Link="Settings\FeatureFlags.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Settings\OmnixSettings.cs" Link="Settings\OmnixSettings.cs" />
@@ -157,6 +159,7 @@
     <Compile Include="..\..\src\OMNIX.Core\Agent\SkillPicker.cs" Link="Agent\SkillPicker.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\StandingInstructions.cs" Link="Agent\StandingInstructions.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Localization\LanguageTag.cs" Link="Localization\LanguageTag.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Theming\ThemeRegistryValue.cs" Link="Theming\ThemeRegistryValue.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Localization\ActivityLabels.cs" Link="Localization\ActivityLabels.cs" />
     <EmbeddedResource Include="..\..\skills\excel-database\SKILL.md" LogicalName="OMNIX.Skills.excel-database.md" />
     <EmbeddedResource Include="..\..\skills\excel-formulas\SKILL.md" LogicalName="OMNIX.Skills.excel-formulas.md" />

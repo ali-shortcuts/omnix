@@ -107,6 +107,8 @@ internal static class DesignTests
             "design format: gold grams decimal");
         Eq(DesignSystem.PercentFormat, DesignSystem.NumberFormatFor(en, Field("rate", "Rate %", "number")),
             "design format: percent");
+        // qty/مقدار is a measured quantity (decimal, db0537); a
+        // plain count is the integer fixture.
         Eq(DesignSystem.IntegerFormat, DesignSystem.NumberFormatFor(en, Field("score", "Score", "number")),
             "design format: plain number integer");
         // Quantities can be fractional (2.5 kg stock): qty keeps

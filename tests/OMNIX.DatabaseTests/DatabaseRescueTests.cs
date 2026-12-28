@@ -177,9 +177,17 @@ internal static class DatabaseRescueTests
         check(settings.ExecutionStepDelayMs == 250,
             "speed: default Normal 250");
         settings.ExecutionStepDelayMs = 800;
-        settings.MigrateLegacySpeedPreset();
+        settings.ClampLimits();
+        check(settings.ExecutionStepDelayMs == 800,
+            "speed: current-schema slider value persists");
+        settings.SchemaVersion = 5;
+        settings.ClampLimits();
         check(settings.ExecutionStepDelayMs == 250,
             "speed: legacy Normal migrated");
+        settings.ExecutionStepDelayMs = 800;
+        settings.MigrateLegacySpeedPreset();
+        check(settings.ExecutionStepDelayMs == 250,
+            "speed: explicit legacy preset migration");
 
         string root = FindRoot();
         string gateway = File.ReadAllText(Path.Combine(root,
@@ -279,7 +287,7 @@ internal static class DatabaseRescueTests
               executor.Contains("DatabaseCompiler.Compile(spec, auto)"),
             "bugfile: lists sheet collision-suffixed like entity sheets");
         check(monitor.Contains("\"rootCauses\"") &&
-              monitor.Contains("[\"detail\"] = CleanText("),
+              monitor.Contains("[\"detail\"] = CleanText(detail, 900)"),
             "monitor: summary rootCauses + lastFailure detail");
     }
 

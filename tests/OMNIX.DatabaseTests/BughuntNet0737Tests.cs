@@ -1,3 +1,6 @@
+using System.Reflection;
+using System.Text;
+using OMNIX.Core.Logging;
 using System;
 using System.Diagnostics;
 using System.Collections.Generic;
@@ -361,5 +364,242 @@ public static class BughuntNet0737Tests
                 "net0737: client scalar/id-reuse/args-null/json-error guards");
         }
 
+    }
+}
+
+// ---- Lane-side counterpart (post-freeze net lane, same cycle name,
+// different checks): kept whole as BughuntNet0737LaneTests so neither side's
+// checks are lost in the merge. ----
+
+// Provider/mode/settings bug-hunt lane (2026-12-25 07:37), from the
+// 07:07 backlog. Source-asserts are labelled where the client/adapter
+// assembly is not compiled into this test project.
+public static class BughuntNet0737LaneTests
+{
+    private sealed class FakeProtector : ISettingsProtector
+    {
+        public byte[] Protect(byte[] plain)
+        {
+            var result = new byte[plain.Length + 1];
+            result[0] = 0xA5;
+            for (int i = 0; i < plain.Length; i++)
+                result[i + 1] = (byte)(plain[i] ^ 0x5A);
+            return result;
+        }
+        public byte[] Unprotect(byte[] protectedBytes)
+        {
+            if (protectedBytes == null || protectedBytes.Length == 0 ||
+                protectedBytes[0] != 0xA5)
+                throw new InvalidDataException("bad blob");
+            var result = new byte[protectedBytes.Length - 1];
+            for (int i = 0; i < result.Length; i++)
+                result[i] = (byte)(protectedBytes[i + 1] ^ 0x5A);
+            return result;
+        }
+    }
+
+    private static string Source(params string[] parts)
+    {
+        var dir = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);
+        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "OMNIX.sln")))
+            dir = dir.Parent;
+        string path = dir != null ? dir.FullName : Directory.GetCurrentDirectory();
+        foreach (string part in parts) path = Path.Combine(path, part);
+        return File.Exists(path) ? File.ReadAllText(path) : "";
+    }
+
+    private static List<string> Sse(string text)
+    {
+        var lines = new List<string>();
+        using (var ms = new MemoryStream(Encoding.UTF8.GetBytes(text)))
+            foreach (string line in SseLineReader.ReadDataLines(
+                         ms, CancellationToken.None))
+                lines.Add(line);
+        return lines;
+    }
+
+    public static void Run(Action<bool, string> check)
+    {
+        // event: error frame whose data has no error/type/code key:
+        // the event name was discarded, so {"message":...} read as a
+        // payload-less chunk and truncated text passed as complete.
+        var errLines = Sse(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"part\"}}]}\n\n" +
+            "event: error\ndata: {\"message\":\"overloaded now\"}\n\n");
+        var tracker = new ProviderStreamTracker();
+        JObject chunk;
+        ProviderStreamEvent last = ProviderStreamEvent.Chunk;
+        foreach (string line in errLines) last = tracker.Observe(line, out chunk);
+        check(errLines.Count == 2 && last == ProviderStreamEvent.Error,
+            "net0737 event:error without error key is an error");
+        var plainLines = Sse("event: error\ndata: overloaded plain\n\n");
+        var tracker2 = new ProviderStreamTracker();
+        check(plainLines.Count == 1 &&
+              tracker2.Observe(plainLines[0], out chunk) ==
+                  ProviderStreamEvent.Error,
+            "net0737 event:error plain-text data is an error");
+        var okLines = Sse(
+            "event: message\ndata: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n");
+        var tracker3 = new ProviderStreamTracker();
+        check(okLines.Count == 1 &&
+              tracker3.Observe(okLines[0], out chunk) ==
+                  ProviderStreamEvent.Terminal,
+            "net0737 event:message chunk not wrapped as error");
+
+        // Signature false positives: a gateway echoing the request
+        // (tool_choice/tools/messages, max_tokens) beside an unrelated
+        // error earned the native-tool / cap-flip resend, burning a
+        // counted attempt and masking the real error.
+        string echoed =
+            "{\"error\":{\"message\":\"invalid temperature\",\"param\":\"temperature\"}," +
+            "\"request\":{\"tool_choice\":\"auto\",\"max_tokens\":100," +
+            "\"max_completion_tokens\":100,\"tools\":[{\"function\":{\"name\":\"x\"}}]," +
+            "\"messages\":[{\"content\":\"tool name invalid function\"}]}}";
+        check(!ProviderProtocol.LooksLikeNativeToolRejection(400, echoed) &&
+              !ProviderProtocol.LooksLikeMaxTokensRejection(400, echoed),
+            "net0737 echoed request does not fake tool/cap rejection");
+        check(ProviderProtocol.LooksLikeNativeToolRejection(400,
+                  "{\"error\":{\"message\":\"tools are not supported\"}," +
+                  "\"request\":{\"temperature\":9}}") &&
+              ProviderProtocol.LooksLikeMaxTokensRejection(400,
+                  "{\"error\":{\"message\":\"'max_tokens' is not supported, " +
+                  "use 'max_completion_tokens'\"}}") &&
+              ProviderProtocol.LooksLikeNativeToolRejection(400,
+                  "{\"error\":{\"message\":\"unknown parameter\",\"param\":\"tools\"}}"),
+            "net0737 real tool/cap rejections still detected");
+
+        // Tool-call identity split, both halves non-empty: index-only
+        // delta (name), id-only delta (args), then index+id linking
+        // them left two half-calls. Client not in this assembly:
+        // source contract.
+        string client = Source("src", "OMNIX.Core", "AiGateway", "Http",
+            "OpenAiCompatibleClient.cs");
+        check(client.Contains("MergeSplitToolCall"),
+            "net0737 split index/id tool call merged (wiring)");
+
+        // Socket silence after finish_reason (no [DONE], no
+        // keepalives): only keepalive/trailer counts were bounded, so
+        // a held-open silent socket stalled a complete answer into
+        // the watchdog timeout. Source contract (client not here).
+        check(client.Contains("postTerminalSilence"),
+            "net0737 post-terminal silence grace cancels read (wiring)");
+
+        // Empty typed base URL fell back to the SAVED endpoint while
+        // keeping the typed key: clearing the URL box and pressing
+        // Load Models probed the old endpoint with the new key.
+        // Adapter not in this assembly: source contract.
+        string adapter = Source("src", "OMNIX.Core", "AiGateway",
+            "Adapters", "CustomOpenAiCompatibleAdapter.cs");
+        check(!adapter.Contains(
+                  "if (string.IsNullOrWhiteSpace(url) && cp != null) url = cp.BaseUrl;") &&
+              !adapter.Contains(
+                  "if (string.IsNullOrWhiteSpace(raw) && cp != null)"),
+            "net0737 empty base url never probes saved endpoint (wiring)");
+
+        // Redaction leaks: escaped quote ended the quoted-secret
+        // match early; api\u005fkey (JSON-escaped underscore) never
+        // matched; bare Basic credentials, forward-slash UNC and
+        // /root + ~user paths persisted verbatim.
+        string redacted = LogRedactor.Redact(
+            "{\"password\":\"abc\\\"defSECRET99\"} " +
+            "{\"api\\u005fkey\":\"escapedkey99\"} " +
+            "Basic dXNlcjpwYXNzd29yZA== " +
+            "//fileserver99/share99/doc " +
+            "/root/.ssh99/id ~alice99/docs");
+        if (redacted.IndexOf("defSECRET99", StringComparison.Ordinal) >= 0 ||
+            redacted.IndexOf("escapedkey99", StringComparison.Ordinal) >= 0 ||
+            redacted.IndexOf("dXNlcjpwYXNzd29yZA", StringComparison.Ordinal) >= 0 ||
+            redacted.IndexOf("fileserver99", StringComparison.Ordinal) >= 0 ||
+            redacted.IndexOf(".ssh99", StringComparison.Ordinal) >= 0 ||
+            redacted.IndexOf("alice99", StringComparison.Ordinal) >= 0)
+            Console.WriteLine("  detail net0737 redacted=<" +
+                redacted + ">");
+        check(redacted.IndexOf("defSECRET99", StringComparison.Ordinal) < 0 &&
+              redacted.IndexOf("escapedkey99", StringComparison.Ordinal) < 0 &&
+              redacted.IndexOf("dXNlcjpwYXNzd29yZA", StringComparison.Ordinal) < 0 &&
+              redacted.IndexOf("fileserver99", StringComparison.Ordinal) < 0 &&
+              redacted.IndexOf(".ssh99", StringComparison.Ordinal) < 0 &&
+              redacted.IndexOf("alice99", StringComparison.Ordinal) < 0,
+            "net0737 escaped-quote/unicode-key/basic/unc/posix redacted");
+
+        // %3fkey= in a base URL: Uri.Query is empty (the ? is
+        // percent-encoded in the path), so the sanitizer persisted
+        // the secret in plaintext settings.
+        var settings = OmnixSettings.CreateDefaults();
+        settings.CustomProvider = new CustomProviderConfig();
+        settings.AgentRouter = new CustomProviderConfig();
+        settings.CustomProvider.BaseUrl =
+            "https://host.example/v1%3fkey=SECRET99";
+        settings.AgentRouter.BaseUrl =
+            "https://host.example/v1%23token=SECRET88";
+        settings.ClampLimits();
+        check(settings.CustomProvider.BaseUrl.IndexOf("SECRET99",
+                  StringComparison.Ordinal) < 0 &&
+              settings.AgentRouter.BaseUrl.IndexOf("SECRET88",
+                  StringComparison.Ordinal) < 0 &&
+              settings.CustomProvider.BaseUrl.EndsWith("/v1",
+                  StringComparison.Ordinal),
+            "net0737 percent-encoded query in base url not persisted");
+
+        // x-ratelimit-reset-* unread: a 429 with only OpenAI-style
+        // reset headers (Go durations) / Anthropic reset timestamps
+        // earned no cooldown. Parser is pure (reflection so this
+        // check is red, not a compile error, before it exists);
+        // client wiring is a source contract.
+        MethodInfo parser = typeof(ProviderProtocol).GetMethod(
+            "ParseRateLimitResetSeconds",
+            BindingFlags.Public | BindingFlags.Static);
+        bool resetOk = false;
+        if (parser != null)
+        {
+            var now = new DateTimeOffset(2026, 12, 25, 0, 0, 0,
+                TimeSpan.Zero);
+            resetOk =
+                (int?)parser.Invoke(null, new object[] { "6m0s", now }) == 360 &&
+                (int?)parser.Invoke(null, new object[] { "1.5s", now }) == 2 &&
+                (int?)parser.Invoke(null, new object[] { "45", now }) == 45 &&
+                (int?)parser.Invoke(null, new object[] {
+                    "2026-12-25T00:02:00Z", now }) == 120 &&
+                (int?)parser.Invoke(null, new object[] { "junk", now }) == null;
+        }
+        check(resetOk && client.Contains("x-ratelimit-reset-requests"),
+            "net0737 ratelimit reset headers parsed for cooldown");
+
+        // Duplicate / case-variant settings keys: last-wins silently
+        // loosened Privacy (AskBeforeSending then CloudAllowed) in a
+        // hand-edited/torn file instead of failing safe as corrupt.
+        string dir = Path.Combine(Path.GetTempPath(),
+            "omnix-net0737-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string[] bodies =
+            {
+                "{\"settings\":{\"SchemaVersion\":6,\"Privacy\":2," +
+                    "\"privacy\":1},\"protectedKeys\":{}}",
+                "{\"settings\":{\"SchemaVersion\":6,\"Privacy\":2," +
+                    "\"Privacy\":1},\"protectedKeys\":{}}"
+            };
+            bool failSafe = true;
+            for (int i = 0; i < bodies.Length; i++)
+            {
+                string path = Path.Combine(dir, "s" + i + ".dat");
+                File.WriteAllText(path, "OMNIXS01" + bodies[i]);
+                using (var manager = new SettingsManager(path, false,
+                           new FakeProtector()))
+                {
+                    if (!manager.DiskStateCorrupt ||
+                        manager.Settings.Privacy !=
+                            PrivacyMode.AskBeforeSending)
+                        failSafe = false;
+                }
+            }
+            check(failSafe,
+                "net0737 duplicate/case-variant settings keys fail safe");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
     }
 }

@@ -9,10 +9,25 @@ internal static class TrainerTests
     public static void Run(Action<bool,string> check, Action<object,object,string> eq)
     {
         var rows=KnowledgeCorpus.Snapshot();
-        eq(9543,rows.Count,"trainer: collector 7692 + existing 1851 embedded");
+        eq(19557,rows.Count,"trainer: collector 17706 + existing 1851 embedded");
+        // Office common-API regression: 1685 collector 'Office' records
+        // embed host='any' (CanonicalHost rejects 'Office') and load;
+        // host-filtered search from any host still surfaces them.
+        // (1186 -> 1685 trainer 2026-12-27: +499 Project task/resource
+        // fields + EventType Office records ingested; count verified
+        // against corpus file.)
+        eq(1685,rows.Count(r=>(string)r["host"]=="any"&&
+            ((string)r["id"]).StartsWith("office-")),
+            "trainer: office common records load as host any");
+        check(KnowledgeCorpus.Search("Excel","CoercionType",0)
+            .Contains("coercion_type_js"),
+            "trainer: office common record searchable from Excel");
+        check(KnowledgeCorpus.Search("Word","CoercionType",0)
+            .Contains("coercion_type_js"),
+            "trainer: office common record searchable from Word");
         var report=TrainerExercises.RunCycle(rows,5);
         check(report.Exercises>20000,"trainer: diverse exercises "+report.Summary());
-        foreach(var mode in new[]{"recall","reverse","hard-negative","host-routing","version-gate","safety","composition"})
+        foreach(var mode in new[]{"recall","reverse","hard-negative","host-routing","version-gate","safety","composition","identity-hash","structured-audit","wide-database","partial-failure","rescue-watermark","malformed-events","omitted-counts","duplicate-id-audit","integral-elapsed","integral-identity","provider-evidence","exact-counts","typed-particles","secret-shapes","generic-counters","retry-classification"})
             check(report.ByMode.ContainsKey(mode)&&report.ByMode[mode]>1000,"trainer: mode "+mode);
         var ex=TrainerExercises.Build(rows);
         check(ex.Zip(ex.Skip(1),(a,b)=>a.Difficulty<=b.Difficulty).All(x=>x),"trainer: curriculum easy-to-hard");

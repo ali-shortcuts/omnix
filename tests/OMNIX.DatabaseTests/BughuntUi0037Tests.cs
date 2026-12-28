@@ -60,6 +60,8 @@ internal static class BughuntUi0037Tests
             "ui0037: provider/model id recorded verbatim");
         check(SettingsInput.SafeMonitorToken("llama-3-8b") == "llama-3-8b",
             "ui0037: short dashed token is id-shaped");
+        check(SettingsInput.SafeMonitorToken("sk-live-abcdef123456") == "<invalid>",
+            "ui0037: short sk- key shape never recorded (ui0737)");
         check(SettingsInput.SafeMonitorToken("key;model=forged") == "<invalid>",
             "ui0037: detail-forging separators rejected");
         check(SettingsInput.SafeMonitorToken("has space") == "<invalid>",
@@ -217,7 +219,8 @@ internal static class BughuntUi0037Tests
               flush.IndexOf("sb.Append(chunk);", StringComparison.Ordinal) <
               flush.IndexOf("IsRequestScopeVersionValid", StringComparison.Ordinal),
             "ui0037: streamed chunk kept in sb before scope check");
-        check(controller.Contains("accepted ? \"accepted\" : \"accept_refused\""),
+        check(controller.Contains("\"accept_refused\"") &&
+              controller.Contains("\"accept_persist_failed\""),
             "ui0037: journal accept particle matches real outcome");
 
         // Dialog + About + import + link particles.

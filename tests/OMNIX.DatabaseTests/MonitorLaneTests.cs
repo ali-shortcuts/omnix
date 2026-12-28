@@ -295,7 +295,7 @@ internal static class MonitorLaneTests
                 "tool=build_database", 1, null, "Excel", "16.0",
                 null, true);
             RuntimeDiagnosticJournal.CompleteRequest(
-                "success", 1, 0, true);
+                RuntimeDiagnosticJournal.CurrentTraceId, "success", 1, 0, true);
             check(BugMonitor.FlushPending(), "lane: events flush");
 
             JObject doc = Parse(File.ReadAllText(

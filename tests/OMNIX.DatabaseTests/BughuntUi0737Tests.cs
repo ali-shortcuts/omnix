@@ -115,10 +115,10 @@ internal static class BughuntUi0737Tests
         // --- Backlog: unbounded helper wait ---
         // ewWaitUntilTerminated alone hung Setup forever on a
         // wedged helper (COM modal, ScheduledTasks service).
-        string helper = Slice(iss, "function RunSetupPowerShell",
+        string helper = Slice(iss, "function RunBoundedTool",
             "function B2S");
-        check(Has(helper, "WaitForExit(1200000)") &&
-              Has(helper, "HELPER_TIMEOUT") &&
+        check(Has(helper, "1200000") &&
+              Has(helper, "TOOL_TIMEOUT") &&
               Has(helper, "exit 124") &&
               Has(helper, "exit $p.ExitCode"),
             "ui0737: setup helper wait bounded, exit code propagated");

@@ -121,7 +121,8 @@ public static class TextProtocolMonitorTests
         RuntimeDiagnosticJournal.UserVisibleOutcome("error",
             marker + " exact visible failure", "malformed_tool_args",
             "tool=write_to_cell;detail=arguments_not_json_object");
-        RuntimeDiagnosticJournal.CompleteRequest("runtime_failure", 0, 0,
+        RuntimeDiagnosticJournal.CompleteRequest(
+                RuntimeDiagnosticJournal.CurrentTraceId, "runtime_failure", 0, 0,
             false);
         string eventsPath = Path.Combine(Logger.LogsDir,
             "runtime-events.jsonl");

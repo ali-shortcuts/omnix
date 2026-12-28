@@ -124,9 +124,11 @@ internal static class SettingsPersistenceBughuntTests
             List<string> saved;
             // net0107: model ids dedupe ordinally (case variants are
             // distinct models), exact duplicates still collapse.
+            // Model ids are case-sensitive: a-model and A-MODEL are
+            // distinct entries, both kept; lengths still capped.
             _check(host.Settings.SavedModels.TryGetValue("groq", out saved) &&
                    saved.Count == 3 && saved[2].Length <= 512,
-                "bughunt-settings: saved models deduped and capped");
+                "bughunt-settings: saved models case-kept and capped");
         }
     }
 

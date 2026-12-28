@@ -107,11 +107,15 @@ public static class NightProviderTests
 
         // Tracker captures Anthropic stop_reason before message_stop, and
         // OpenAI length as terminal-but-truncated (not clean success).
+        // Provenance (NET3): net0337/net1007 (later) made the
+        // message_delta stop_reason itself the terminal verdict
+        // (gateways close without message_stop); capture-before-
+        // message_stop still holds, IsComplete is now true.
         var anthropicStream = new ProviderStreamTracker();
         JObject chunk;
         anthropicStream.Observe(
             "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}", out chunk);
-        check(anthropicStream.FinishReason == "length" && !anthropicStream.IsComplete,
+        check(anthropicStream.FinishReason == "length" && anthropicStream.IsComplete,
             "night provider: tracker captures stop_reason before message_stop");
         anthropicStream.Observe("{\"type\":\"message_stop\"}", out chunk);
         check(anthropicStream.IsComplete && anthropicStream.FinishReason == "length",

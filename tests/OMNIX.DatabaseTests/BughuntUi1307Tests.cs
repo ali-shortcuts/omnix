@@ -84,7 +84,7 @@ internal static class BughuntUi1307Tests
         // Nested formatting showed literal syntax: **[docs](url)**
         // was bold raw markdown, **bold *italic* bold** no bold.
         check(Has(md, "AddInlineCore(span.Inlines, spanInner,") &&
-              Has(md, @"\*\*([^*]+(?:\*(?!\*)[^*]*)*)\*\*"),
+              Has(md, @"\*\*(?!\s)([^*]+(?:\*(?!\*)[^*]*)*?)(?<!\s)\*\*"),
             "ui1307: nested inline formatting recurses");
 
         // Escaped pipe split cells and row tail past header width
@@ -95,7 +95,7 @@ internal static class BughuntUi1307Tests
 
         // Markdown path had no block cap: ~30k blocks inside the
         // char cap froze layout (plain path already capped).
-        check(Has(md, "doc.Blocks.Count >= MaxPlainRenderBlocks"),
+        check(Has(md, "doc.Blocks.Count + _sharedQuoteBlocks"),
             "ui1307: markdown render block-capped with note");
 
         // Four-backtick fence wrapping ``` examples rejected;
@@ -105,7 +105,7 @@ internal static class BughuntUi1307Tests
 
         // Angle-bracket/image/other-scheme links lost target or
         // showed a literal '!'.
-        check(Has(md, "@\"!?\\[") &&
+        check(Has(md, @"(?<!\\)!?\[") &&
               Has(md, "label = label + \" (\" + url + \")\";"),
             "ui1307: link target never silently lost");
 

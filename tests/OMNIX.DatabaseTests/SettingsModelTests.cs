@@ -228,7 +228,7 @@ internal static class SettingsModelTests
             "settings-models: concurrency bounded at 3 (observed " +
             mock.MaxObservedConcurrency + ")");
 
-        // ---- Hard connection failure: no per-model paid calls ----
+        // ---- Catalog auth failure: probe selected only (net2207) ----
         mock = new MockProvider();
         mock.Connection = new ConnectionTestResult
         {
@@ -238,9 +238,11 @@ internal static class SettingsModelTests
             Summary = "bad key"
         };
         run = RunPipeline(mock, new[] { "a", "b" }, "a");
-        check(mock.ProbeCounts.Count == 0 && run.Results.Count == 2 &&
-              run.Results.All(r => r.State == ModelVerificationState.AccessDenied),
-            "settings-models: auth failure marks all rows without probing each");
+        check(mock.ProbeCounts.Count == 1 && run.Results.Count == 2 &&
+              run.Results.First(r => r.ModelId == "a").Working &&
+              run.Results.First(r => r.ModelId == "b").State ==
+                  ModelVerificationState.Unknown,
+            "settings-models: catalog auth failure probes selected only, others Unknown");
 
         // ---- Listing unsupported: manual model still tested/selectable ----
         check(ModelTestPipeline.IsListingUnsupportedStatus(404) &&

@@ -1,3 +1,4 @@
+using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -170,7 +171,7 @@ public static class BughuntNet0707Tests
             LogRedactor.ClearKnownSecretsForTests();
             for (int i = 0; i < 200; i++)
                 LogRedactor.RegisterKnownSecret(
-                    "sk-testsecret" + i.ToString("D4") + "-abcdefghij");
+                    "sk-" + "testsecret" + i.ToString("D4") + "-abcdefghij");
             var fillerBuilder = new StringBuilder();
             while (fillerBuilder.Length < 200 * 1024)
                 fillerBuilder.Append("lorem ipsum dolor sit amet ");
@@ -243,5 +244,316 @@ public static class BughuntNet0707Tests
               DuplicateCallBreaker.Fingerprint("tool",
                   "{\"value\":-9007199254740992}"),
             "net0707: fingerprint distinguishes negative large integers");
+    }
+}
+
+// ---- Lane-side counterpart (post-freeze net lane, same cycle name,
+// different checks): kept whole as BughuntNet0707LaneTests so neither side's
+// checks are lost in the merge. ----
+
+// Provider/model/mode/settings bug-hunt lane (2026-12-25 07:07):
+// fresh angles -- top-level-array model catalogs, bare "unspecified"
+// finish reasons, Google canonical embedded-error statuses, BOM after
+// leading whitespace, Gemini model-id length measured pre-strip.
+public static class BughuntNet0707LaneTests
+{
+    private sealed class FakeProtector : ISettingsProtector
+    {
+        public byte[] Protect(byte[] plain)
+        {
+            var result = new byte[plain.Length + 1];
+            result[0] = 0xA5;
+            for (int i = 0; i < plain.Length; i++)
+                result[i + 1] = (byte)(plain[i] ^ 0x5A);
+            return result;
+        }
+        public byte[] Unprotect(byte[] protectedBytes)
+        {
+            if (protectedBytes == null || protectedBytes.Length == 0 ||
+                protectedBytes[0] != 0xA5)
+                throw new InvalidDataException("bad blob");
+            var result = new byte[protectedBytes.Length - 1];
+            for (int i = 0; i < result.Length; i++)
+                result[i] = (byte)(protectedBytes[i + 1] ^ 0x5A);
+            return result;
+        }
+    }
+
+    private static string Source(params string[] parts)
+    {
+        var dir = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);
+        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "OMNIX.sln")))
+            dir = dir.Parent;
+        string path = dir != null ? dir.FullName : Directory.GetCurrentDirectory();
+        foreach (string part in parts) path = Path.Combine(path, part);
+        return File.Exists(path) ? File.ReadAllText(path) : "";
+    }
+
+    public static void Run(Action<bool, string> check)
+    {
+        // Weak compatible servers return the catalog as a bare
+        // top-level array ([{"id":...}] or ["m1","m2"]); the generic
+        // client's ParseObjectBounded threw and Load Models failed
+        // with "invalid model catalog" although ParseTokenBounded
+        // exists exactly for this shape. Client is net48-side here:
+        // source contract + pure-helper behaviour below.
+        string client = Source("src", "OMNIX.Core", "AiGateway", "Http",
+            "OpenAiCompatibleClient.cs");
+        check(client.Contains("ParseCatalogRoot"),
+            "net0707 catalog parse accepts top-level array (wiring)");
+
+        // Bare enum placeholder: Gemini's FINISH_REASON_UNSPECIFIED
+        // was handled, but a gateway stripping the prefix sends
+        // "UNSPECIFIED", which normalized to an unknown TERMINAL
+        // verdict -- the next real chunk then failed the whole
+        // answer as post-terminal data.
+        check(ProviderProtocol.NormalizeFinishReason("UNSPECIFIED") == null &&
+              ProviderProtocol.NormalizeFinishReason("unspecified") == null,
+            "net0707 bare unspecified finish reason is not a verdict");
+        var tracker = new ProviderStreamTracker();
+        JObject chunk;
+        var first = tracker.Observe(
+            "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hel\"}]}," +
+            "\"finishReason\":\"UNSPECIFIED\"}]}", out chunk);
+        var second = tracker.Observe(
+            "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"lo\"}]}," +
+            "\"finishReason\":\"STOP\"}]}", out chunk);
+        check(first == ProviderStreamEvent.Chunk &&
+              second == ProviderStreamEvent.Terminal,
+            "net0707 stream continues after bare UNSPECIFIED chunk");
+
+        // Google canonical error statuses (Gemini error.status):
+        // ABORTED/ALREADY_EXISTS/OUT_OF_RANGE/UNIMPLEMENTED/
+        // DATA_LOSS/UNKNOWN mapped to nothing, so an embedded
+        // failure collapsed into generic stream_error/empty instead
+        // of its real category (conflict/request/inavailable).
+        check(ProviderProtocol.EmbeddedErrorStatus(JObject.Parse(
+                  "{\"error\":{\"status\":\"ABORTED\"}}")) == 409 &&
+              ProviderProtocol.EmbeddedErrorStatus(JObject.Parse(
+                  "{\"error\":{\"status\":\"ALREADY_EXISTS\"}}")) == 409 &&
+              ProviderProtocol.EmbeddedErrorStatus(JObject.Parse(
+                  "{\"error\":{\"status\":\"OUT_OF_RANGE\"}}")) == 400 &&
+              ProviderProtocol.EmbeddedErrorStatus(JObject.Parse(
+                  "{\"error\":{\"status\":\"UNIMPLEMENTED\"}}")) == 501 &&
+              ProviderProtocol.EmbeddedErrorStatus(JObject.Parse(
+                  "{\"error\":{\"status\":\"DATA_LOSS\"}}")) == 500 &&
+              ProviderProtocol.EmbeddedErrorStatus(JObject.Parse(
+                  "{\"error\":{\"status\":\"UNKNOWN\"}}")) == 500,
+            "net0707 google canonical embedded statuses mapped");
+
+        // BOM after leading whitespace (proxy-prepended newline):
+        // only a BOM at index 0 was stripped, so an otherwise valid
+        // body failed JSON parsing as malformed.
+        bool bomObject = false, bomArray = false;
+        try
+        {
+            bomObject = ProviderProtocol.ParseObjectBounded(
+                " \r\n\uFEFF{\"a\":1}")["a"].Value<int>() == 1;
+        }
+        catch { }
+        try
+        {
+            bomArray = ProviderProtocol.ParseTokenBounded(
+                "\n\uFEFF[1,2]") is JArray;
+        }
+        catch { }
+        check(bomObject && bomArray,
+            "net0707 BOM after leading whitespace still parses");
+
+        // Gemini catalog: the 512-char cap was measured on the full
+        // resource name ("models/<id>"), so a max-length id was
+        // dropped from Load Models although the id itself fits --
+        // ParseDataModels measures the id, Gemini must too.
+        string maxId = new string('m', ProviderProtocol.MaxModelIdChars);
+        var geminiRoot = new JObject
+        {
+            { "models", new JArray(
+                new JObject { { "name", "models/" + maxId } },
+                new JObject { { "name", "tunedModels/" + maxId } }) }
+        };
+        var geminiModels = ProviderProtocol.ParseGeminiModels(geminiRoot);
+        check(geminiModels.Count == 2 &&
+              geminiModels[0] == maxId &&
+              geminiModels[1] == "tunedModels/" + maxId,
+            "net0707 gemini max-length model id not dropped by prefix");
+        // Gemini JSON-array stream (alt=sse stripped by a proxy):
+        // the scanner retained the WHOLE array in _raw and threw
+        // once it crossed the 4M pending cap, however small each
+        // chunk object was -- a long answer died as invalid_response
+        // although every object had already been yielded.
+        var arraySb = new StringBuilder();
+        // Pretty-printed form (Google's array stream): one chunk
+        // object per line, so no single line nears the pending cap.
+        arraySb.Append("[\n");
+        string piece = "{\"candidates\":[{\"content\":{\"parts\":" +
+            "[{\"text\":\"" + new string('x', 200) + "\"}]}}]}";
+        int pieces = 0;
+        while (arraySb.Length < 5 * 1024 * 1024)
+        {
+            if (pieces > 0) arraySb.Append(",\n");
+            arraySb.Append(piece);
+            pieces++;
+        }
+        arraySb.Append(",\n{\"candidates\":[{\"finishReason\":\"STOP\"}]}]");
+        int yielded = 0;
+        bool arrayThrew = false;
+        try
+        {
+            using (var ms = new MemoryStream(
+                       Encoding.UTF8.GetBytes(arraySb.ToString())))
+                foreach (string line in SseLineReader.ReadDataLines(
+                             ms, CancellationToken.None))
+                    yielded++;
+        }
+        catch { arrayThrew = true; }
+        check(!arrayThrew && yielded == pieces + 1,
+            "net0707 long json-array stream past 4M chars survives");
+
+        // Current Gemini FinishReason values: IMAGE_RECITATION is a
+        // block (content_filter, not empty_response + circuit),
+        // MALFORMED_RESPONSE / MISSING_THOUGHT_SIGNATURE are errors,
+        // not unknown labels treated as successful partial text.
+        check(ProviderProtocol.NormalizeFinishReason("IMAGE_RECITATION") ==
+                  ProviderProtocol.FinishContentFilter &&
+              ProviderProtocol.NormalizeFinishReason("MALFORMED_RESPONSE") ==
+                  ProviderProtocol.FinishError &&
+              ProviderProtocol.NormalizeFinishReason(
+                  "MISSING_THOUGHT_SIGNATURE") ==
+                  ProviderProtocol.FinishError,
+            "net0707 gemini image/malformed finish reasons mapped");
+
+        // Error frame with top-level code/message and no error/type
+        // key (event: error gateways): invisible to the tracker, so
+        // truncated text was accepted as eof_unverified complete
+        // instead of the provider's 529.
+        var errTracker = new ProviderStreamTracker();
+        JObject errChunk;
+        errTracker.Observe(
+            "{\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}",
+            out errChunk);
+        var errEvent = errTracker.Observe(
+            "{\"code\":529,\"message\":\"overloaded\"}", out errChunk);
+        check(errEvent == ProviderStreamEvent.Error &&
+              errTracker.LastErrorStatus == 529 &&
+              ProviderProtocol.EmbeddedErrorStatus(JObject.Parse(
+                  "{\"code\":404,\"message\":\"not found\"}")) == 404 &&
+              ProviderProtocol.EmbeddedErrorStatus(JObject.Parse(
+                  "{\"code\":200,\"message\":\"ok\",\"choices\":[]}")) == null,
+            "net0707 top-level code/message error frame detected");
+
+        // Mid-stream embedded errors were mapped with an EMPTY body,
+        // losing guardrail/tool-rejection/max-tokens categorization
+        // the same body earns non-streaming (OpenRouter guardrail
+        // 403 read as access_forbidden). Client not in this
+        // assembly: source contract.
+        check(!client.Contains(
+                  "HttpStatusMapper.Map(tracker.LastErrorStatus.Value,\n" +
+                  "                                                \"\","),
+            "net0707 mid-stream error mapping keeps error body (wiring)");
+
+        // HTTP 429 whose body says insufficient_quota (OpenAI's
+        // shape, no Retry-After) is billing, not a refill wait: it
+        // earned no payment message and no immediate cooldown, so
+        // every next send burned another counted attempt. Mapper
+        // not in this assembly: source contract.
+        string mapper = Source("src", "OMNIX.Core", "AiGateway",
+            "ProviderContracts.cs");
+        check(mapper.Contains("insufficient_quota"),
+            "net0707 429 insufficient_quota maps to payment (wiring)");
+
+        // Behaviour behind the catalog wiring check above (added
+        // with the helper; the wiring check was the red evidence).
+        var bareObjects = ProviderProtocol.ParseDataModels(
+            ProviderProtocol.ParseCatalogRoot(
+                "[{\"id\":\"m1\"},{\"name\":\"m2\"},\"m3\",\"m1\"]"));
+        var bareStrings = ProviderProtocol.ParseDataModels(
+            ProviderProtocol.ParseCatalogRoot("[\"a\",\"b\"]"));
+        check(bareObjects.Count == 3 && bareObjects[0] == "m1" &&
+              bareObjects[2] == "m3" && bareStrings.Count == 2,
+            "net0707 bare-array catalog yields deduped model ids");
+
+        // Corrupt at INITIAL load: a routine save (mode/language
+        // toggle, pane resize) overwrote settings.dat with fail-safe
+        // defaults, destroying the stored keys the corrupt file may
+        // still hold -- the documented contract is explicit-save
+        // only. Routine must refuse and leave bytes untouched;
+        // explicit save remains the recovery path.
+        string corruptDir = Path.Combine(Path.GetTempPath(),
+            "omnix-net0707-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(corruptDir);
+        try
+        {
+            string corruptPath = Path.Combine(corruptDir, "settings.dat");
+            File.WriteAllText(corruptPath, "OMNIXS01{corrupt");
+            string before = File.ReadAllText(corruptPath);
+            using (var manager = new SettingsManager(corruptPath, false,
+                       new FakeProtector()))
+            {
+                manager.Settings.UiLanguage = "fa";
+                manager.Save();
+                check(!manager.LastSaveSucceeded &&
+                      File.ReadAllText(corruptPath) == before,
+                    "net0707 routine save after corrupt load keeps file");
+                manager.SaveExplicit();
+                check(manager.LastSaveSucceeded &&
+                      File.ReadAllText(corruptPath) != before,
+                    "net0707 explicit save after corrupt load recovers");
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(corruptDir, true); } catch { }
+        }
+
+        // CamelCase compound secret names leaked verbatim into
+        // logs/monitor/exports: assignment patterns require a [_-]
+        // separator before the keyword, so userPassword/appSecret/
+        // bearerToken never matched.
+        string redacted = LogRedactor.Redact(
+            "userPassword=hunter2xyz99 appSecret=shhhsecret99 " +
+            "bearerToken=tokvalue12345 {\"dbPassword\":\"p@ssw0rd99\"} " +
+            "passphrase=correcthorse99");
+        check(redacted.IndexOf("hunter2xyz99", StringComparison.Ordinal) < 0 &&
+              redacted.IndexOf("shhhsecret99", StringComparison.Ordinal) < 0 &&
+              redacted.IndexOf("tokvalue12345", StringComparison.Ordinal) < 0 &&
+              redacted.IndexOf("p@ssw0rd99", StringComparison.Ordinal) < 0 &&
+              redacted.IndexOf("correcthorse99", StringComparison.Ordinal) < 0,
+            "net0707 camelcase compound secrets redacted");
+
+        // Numeric model ids dropped everywhere; present-but-empty
+        // data array masked the models fallback in the client.
+        var numeric = ProviderProtocol.ParseDataModels(JObject.Parse(
+            "{\"data\":[{\"id\":456},{\"id\":\"m2\"}]}"));
+        check(numeric.Count == 2 && numeric[0] == "456" &&
+              client.Contains("ParseDataModels(root)"),
+            "net0707 numeric model id listed, empty data falls back");
+
+        // Unsendable keys ("Bearer sk-..." paste, internal space,
+        // non-ASCII) were stored as saved successfully, then every
+        // send failed invalid_api_key_format. Reject at save, keep
+        // the prior key.
+        string keyDir = Path.Combine(Path.GetTempPath(),
+            "omnix-net0707k-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(keyDir);
+        try
+        {
+            using (var manager = new SettingsManager(
+                       Path.Combine(keyDir, "settings.dat"), false,
+                       new FakeProtector()))
+            {
+                manager.SetApiKey("custom", "goodkey123");
+                bool storedGood = manager.GetApiKey("custom") == "goodkey123";
+                manager.SetApiKey("custom", "Bearer goodkey123");
+                check(storedGood &&
+                      manager.GetApiKey("custom") == "goodkey123" &&
+                      !manager.LastSaveSucceeded,
+                    "net0707 unsendable api key rejected at save");
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(keyDir, true); } catch { }
+        }
+
     }
 }

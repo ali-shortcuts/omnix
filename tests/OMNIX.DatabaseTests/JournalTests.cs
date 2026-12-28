@@ -32,6 +32,10 @@ internal static class JournalTests
             Id = id,
             TimestampUtc = when,
             Host = "Excel",
+            // Saved-workbook identity (db2207: keyless entries are
+            // evidence-only, never reversible).
+            DocumentKey = JournalEntry.DocumentKeyFor(
+                @"C:\Docs\Book.xlsx"),
             ToolName = ToolNames.WriteToCell,
             Title = "Excel — Sheet1 — write_to_cell",
             TargetLabel = "\"Sheet1\" B2",
@@ -58,6 +62,12 @@ internal static class JournalTests
                         NumberFormat = "#,##0", FontName = "Calibri", FontSize = 11,
                         Bold = 1, Italic = 0, FillColorOle = "65535"
                     }
+                },
+                // db0307: unstamped ExcelRange is evidence-only.
+                AfterCells = new List<JournalCellSnapshot>
+                {
+                    new JournalCellSnapshot
+                    { Row = 2, Col = 2, Kind = "text", Value = "new" }
                 }
             },
             State = state
@@ -108,12 +118,13 @@ internal static class JournalTests
         ChangeJournalStore.Prepare(big);
         Check(big.Before.Length <= ChangeJournalStore.MaxBeforeAfterChars + 1,
             "journal: before text capped");
-        Eq(ChangeJournalStore.MaxSnapshotCells, big.Snapshot.Cells.Count,
-            "journal: snapshot cells capped");
+        // 2000 cells x 4000 chars also exceeds the total cell-text
+        // budget: cells are dropped (evidence-only) so one entry
+        // can never write an unloadable >16MB journal file.
+        Check(big.Snapshot.Cells == null,
+            "journal: oversize snapshot cells dropped");
         Check(big.Snapshot.Truncated && !big.Reversible,
             "journal: over-cap snapshot marked truncated");
-        Check(big.Snapshot.Cells[0].Value.Length <= ChangeJournalStore.MaxCellValueChars + 1,
-            "journal: cell value capped");
 
         var noId = ExcelEntry(null, default(DateTime), JournalState.PendingReview);
         ChangeJournalStore.Prepare(noId);
@@ -129,7 +140,11 @@ internal static class JournalTests
             JournalState.PendingReview));
         var capped = ChangeJournalStore.ApplyCaps(many, now.AddMinutes(1000));
         Eq(ChangeJournalStore.MaxEntries, capped.Count, "journal: count cap");
-        Check(capped.All(e => e.Id != "old"), "journal: age cap drops old entry");
+        // Undecided entries are never evicted silently (db1937):
+        // the old pending entry survives the age cap; decided
+        // entries absorb the count cap instead.
+        Check(capped.Any(e => e.Id == "old"),
+            "journal: old pending entry survives age cap");
         Check(capped.Count(e => e.State == JournalState.PendingReview) >=
               ChangeJournalStore.MaxEntries - 5,
             "journal: pending entries survive before decided ones");
@@ -273,7 +288,8 @@ internal static class JournalTests
         var newSlideWithId = new JournalSnapshot
         {
             Kind = JournalRevertKind.PowerPointNewSlide, SlideIndex = 3,
-            SlideId = 257, AfterText = "Title"
+            SlideId = 257, AfterText = "Title",
+            PptCreatedContentHash = "abc" // db0507
         };
         Check(!newSlideWithId.ForPartialFailure().Truncated,
             "partial: new slide with captured SlideID stays reversible");
@@ -382,11 +398,13 @@ internal static class JournalTests
         Check(Throws(() => DocumentCompiler.CompileWordParagraphs(
                 JArray.Parse("[{\"text\":\"x\",\"role\":\"quote\"}]"), true)),
             "compiler: unknown paragraph role rejected");
+        // Beyond the compiled bound (fresh segments pass
+        // the 36-step plan wall since db0107d26).
         var manySlides = new JArray();
-        for (int i = 0; i < PlanLimits.MaxModelPlanSteps + 1; i++)
+        for (int i = 0; i < PlanLimits.MaxCompiledPlanSteps + 1; i++)
             manySlides.Add(new JObject { ["title"] = "s" + i, ["body"] = "b" });
         Check(Throws(() => DocumentCompiler.CompileDeck(manySlides, 1)),
-            "compiler: deck beyond one plan rejected, split requested");
+            "compiler: deck beyond compiled bound rejected, split requested");
 
         // Title-only / body-only slides check only the placeholder they
         // use (a title-only layout may have no second shape at all).

@@ -341,7 +341,8 @@ internal static class LaneInstallerTests
               installer.Contains("ClientVersionToReport"),
             "lane-installer: detection parity per-host/HKCU InstallRoot + ClientVersionToReport");
         // schtasks fallback: absent task is clean, present-after-delete warns.
-        check(installer.Contains("Maintenance task not present; nothing to remove by name.") &&
+        check(installer.Contains("Maintenance task absent; nothing to remove.") &&
+              installer.Contains("MaintenanceTaskKeptForOtherInstall then\n  begin\n    if not RunBoundedTool") &&
               installer.Contains("still present after schtasks delete"),
             "lane-installer: schtasks fallback query-verified, no false residue");
         // Upgrade stops a running maintenance instance, keeps registration.
@@ -376,12 +377,17 @@ internal static class LaneInstallerTests
         // registration stays disabled. Manifest first, LoadBehavior last,
         // in both writers.
         int issManifest = installer.IndexOf(
-            "RegWriteStringValue(HKCU, Key, 'Manifest', Manifest);",
+            "if not RegWriteStringValue(HKCU, Key, 'Manifest', Manifest)",
             StringComparison.Ordinal);
         int issLoad = installer.IndexOf(
-            "RegWriteDWordValue(HKCU, Key, 'LoadBehavior', 3);",
+            "if not RegWriteDWordValue(HKCU, Key, 'LoadBehavior', 3)",
             StringComparison.Ordinal);
-        check(issManifest >= 0 && issLoad > issManifest,
+        int issOldManifest = installer.IndexOf(
+            "'Manifest', OldManifest);", StringComparison.Ordinal);
+        int issOldLoad = installer.IndexOf(
+            "'LoadBehavior', OldLoad);", StringComparison.Ordinal);
+        check(issManifest >= 0 && issLoad > issManifest &&
+              issOldManifest >= 0 && issOldLoad > issOldManifest,
             "bughunt-install: installer writes Manifest before LoadBehavior=3");
         int psManifest = maintenance.IndexOf(
             "-Name 'Manifest' -Value $Manifest", StringComparison.Ordinal);

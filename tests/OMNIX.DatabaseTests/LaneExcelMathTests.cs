@@ -573,21 +573,21 @@ internal static class LaneExcelMathTests
 
         // Literal criteria starting with an operator character.
         Check(FormulaCatalog.CountIf("S", "A", 5, 204, ">30 days")
-                .Contains("\"=>30 days\""),
+                .Contains("=\">30 days\""),
             "formula2107 criteria: >-leading label is literal");
         Check(FormulaCatalog.CountIf("S", "A", 5, 204, "<>")
-                .Contains("\"=<>\""),
+                .Contains("=\"<>\""),
             "formula2107 criteria: <> label is literal in CountIf");
         Check(FormulaCatalog.CountIf("S", "A", 5, 204, "=x")
-                .Contains("\"==x\""),
+                .Contains("=\"=x\""),
             "formula2107 criteria: =-leading label is literal");
         string sumIfs = FormulaCatalog.SumIfs("S", "B", 5, 204,
             new List<KeyValuePair<string, string>>
             {
                 new KeyValuePair<string, string>("A", ">=5"),
-                new KeyValuePair<string, string>("C", "<>لغو")
+                new KeyValuePair<string, string>("C", FormulaCatalog.Exclude("لغو"))
             });
-        Check(sumIfs.Contains("\"=>=5\"") && sumIfs.Contains("\"<>لغو\""),
+        Check(sumIfs.Contains("SUMPRODUCT") && sumIfs.Contains("=\">=5\"") && sumIfs.Contains("<>\"لغو\""),
             "formula2107 criteria: SumIfs literal vs exclusion", sumIfs);
 
         // Empty criteria would emit =COUNTIFS() / =SUMIFS(range).

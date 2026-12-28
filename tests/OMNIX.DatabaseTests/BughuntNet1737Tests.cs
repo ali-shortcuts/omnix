@@ -94,7 +94,11 @@ public static class BughuntNet1737Tests
         anthropic.Observe(
             "{\"type\":\"message_delta\",\"delta\":" +
             "{\"stop_reason\":\"max_tokens\"}}", out chunk);
-        check(!anthropic.IsComplete &&
+        // Provenance (NET3): net0337/net1007 (later) made the
+        // message_delta stop_reason the terminal verdict, so
+        // the truncation is known AND complete before any
+        // message_stop; EOF must not relabel it (next check).
+        check(anthropic.IsComplete &&
               anthropic.FinishReason == ProviderProtocol.FinishLength,
             "net1737: message_delta max_tokens known before message_stop");
         string client = Source("src", "OMNIX.Core", "AiGateway", "Http",
@@ -190,5 +194,9 @@ public static class BughuntNet1737Tests
               spaced[0].Replace("\n", "") == "{\"a\":1}" &&
               spaced[1] == "[DONE]",
             "net1737: spaced event field recognized, no half dispatch");
+        var spacedFirst = ReadSse(
+            "event : message\ndata: {\"b\":2}\n\n");
+        check(spacedFirst.Count == 1 && spacedFirst[0] == "{\"b\":2}",
+            "net1737: spaced event field separates pending event");
     }
 }

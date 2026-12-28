@@ -60,7 +60,7 @@ internal static class BughuntUi1237Tests
         // page plus a stray literal ')', and [x](url "title")
         // never became a link at all.
         check(Has(md, @"(?:\([^()\s]{0,512}\)") &&
-              Has(md, "\\s+\"\"[^\"\""),
+              Has(md, "\\s+(?:\"\"[^\"\""),
             "ui1237: markdown links keep balanced parens and title");
 
         // Any second pipe line containing "--" was eaten as the

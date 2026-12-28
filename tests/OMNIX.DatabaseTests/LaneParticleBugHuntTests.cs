@@ -354,9 +354,9 @@ public static class LaneParticleBugHuntTests
               gateway.Contains("could not be verified by a subsequent Office read"),
             "particle: gateway enforces read-back for applied-but-unverified writes");
         check(gateway.Contains(
-                  "liveSystemPrompt += \"\\n\" + toolExecutor.Execution.NextAction();") &&
+                  "liveSystemPrompt += \"\\n\" + NextActionOrEmpty(toolExecutor);") &&
               gateway.Contains(
-                  "? \"\\n\" + toolExecutor.Execution.NextAction() : \"\")"),
+                  "? \"\\n\" + NextActionOrEmpty(toolExecutor) : \"\")"),
             "particle: next action pinned at system tail + tool result");
         string acceptance = Read("build",
             "workspace-startup-acceptance.ps1");

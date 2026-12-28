@@ -263,14 +263,22 @@ internal static class LaneMathTests
             Check(formulas.Any(f => f.Contains("SUMIFS(") && f.Contains("\"افغانی\"")) &&
                   formulas.Any(f => f.Contains("SUMIFS(") && f.Contains("\"دالر\"")),
                 "math currency: totals SUMIFS per currency");
-            // Balance totals: AFN row excludes the لغو 9999, USD separate.
+            // Balance totals: AFN row excludes the لغو 9999, USD
+            // separate, plus the blank-واحد پول row (db0107/DB2:
+            // blank-currency money must stay visible, never vanish
+            // from every total; here no sample row is blank, so its
+            // expected mirror is exactly 0). Summary above already
+            // splits into the same 3 metrics.
             var plan = DatabaseCompiler.Compile(spec);
             var balanceTotals = plan.Stages
                 .Where(s => s.Id.StartsWith("ds-totals-") && s.Id.Contains("balance"))
                 .SelectMany(s => s.Checks.OfType<JObject>())
                 .Where(c => (string)c["kind"] == "formula")
                 .Select(c => Convert.ToDouble(c["value"])).OrderBy(v => v).ToList();
-            Check(balanceTotals.Count == 2 && balanceTotals[0] == 30 && balanceTotals[1] == 600,
+            Check(balanceTotals.Count == 3 && balanceTotals[0] == 0 &&
+                  balanceTotals[1] == 30 && balanceTotals[2] == 600 &&
+                  plan.Stages.Any(s => s.Args != null &&
+                      s.Args.ToString().Contains("مجموع واحد پول خالی")),
                 "math currency: balance totals 600 AFN / 30 USD, لغو excluded",
                 string.Join(",", balanceTotals));
         }

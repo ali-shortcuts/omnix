@@ -42,15 +42,15 @@ internal static class BughuntOffice1637Tests
 
         // Criteria literals starting with an operator are exact-match text.
         string countIf = FormulaCatalog.CountIf("Data", "A", 5, 204, ">5");
-        check(countIf.Contains("\"=>5\""),
+        check(countIf.Contains("SUMPRODUCT") && countIf.Contains("=\">5\""),
             "bughunt1637: countif literal >5 is exact-match criteria");
         var criteria = new List<KeyValuePair<string, string>>
             { new KeyValuePair<string, string>("A", "=x") };
         string sumIfs = FormulaCatalog.SumIfsLocal("B", 5, 204, criteria);
-        check(sumIfs.Contains("\"==x\""),
+        check(sumIfs.Contains("SUMPRODUCT") && sumIfs.Contains("=\"=x\""),
             "bughunt1637: sumifs literal =x is exact-match criteria");
         var exclusion = new List<KeyValuePair<string, string>>
-            { new KeyValuePair<string, string>("A", "<>لغو") };
+            { new KeyValuePair<string, string>("A", FormulaCatalog.Exclude("لغو")) };
         check(FormulaCatalog.SumIfsLocal("B", 5, 204, exclusion)
                 .Contains("\"<>لغو\""),
             "bughunt1637: exclusion criteria unchanged");
@@ -72,6 +72,9 @@ internal static class BughuntOffice1637Tests
         check(!Throws(() => OfficeWriteSafety.ValidateValidationListSource(
                 "='O''Brien'!$B$5:$B$204")),
             "bughunt1637: validation source allows apostrophe sheet name");
+        check(!Throws(() => OfficeWriteSafety.ValidateValidationListSource(
+                "='Sales (2024)'!$B$5:$B$204")),
+            "bughunt1637: validation source allows paren sheet name");
 
         // Minutes signature placeholders are listed.
         var minutes = WordLane.PlanMinutes(JObject.Parse(

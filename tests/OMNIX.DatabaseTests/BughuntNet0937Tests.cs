@@ -1,3 +1,5 @@
+using Newtonsoft.Json.Linq;
+using OMNIX.Core.Tools;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -235,5 +237,179 @@ public static class BughuntNet0937Tests
                     "net0937-backlog7: recovered key survives reload");
         }
 
+    }
+}
+
+// ---- Lane-side counterpart (post-freeze net lane, same cycle name,
+// different checks): kept whole as BughuntNet0937LaneTests so neither side's
+// checks are lost in the merge. ----
+
+// Providers/modes/settings bug-hunt lane (2026-12-25 09:37): 09:07
+// backlog (PrivacyGate reset/stale-Kind, local probe double-list,
+// SettingsMerge pending pair, EndpointConfig getter mutation,
+// deterministic resend, Ask redirect sentence, chunk-array
+// terminal, Anthropic cache tokens).
+public static class BughuntNet0937LaneTests
+{
+    private static string Source(params string[] parts)
+    {
+        var dir = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);
+        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "OMNIX.sln")))
+            dir = dir.Parent;
+        string path = dir != null ? dir.FullName : Directory.GetCurrentDirectory();
+        foreach (string part in parts) path = Path.Combine(path, part);
+        return File.Exists(path) ? File.ReadAllText(path) : "";
+    }
+
+    public static void Run(Action<bool, string> check)
+    {
+        // G1 backlog: Anthropic input_tokens EXCLUDES cache read/
+        // creation tokens; prompt spend under-reported by the whole
+        // cached prefix. OpenAI cached_tokens is a subset of
+        // prompt_tokens and must NOT be added again (guard).
+        int? prompt, completion;
+        ProviderProtocol.ExtractUsage(JObject.Parse(
+            "{\"usage\":{\"input_tokens\":10," +
+            "\"cache_read_input_tokens\":900," +
+            "\"cache_creation_input_tokens\":100,\"output_tokens\":5}}"),
+            out prompt, out completion);
+        check(prompt == 1010 && completion == 5,
+            "net0937 usage: anthropic cache tokens counted in prompt");
+        ProviderProtocol.ExtractUsage(JObject.Parse(
+            "{\"message\":{\"usage\":{\"input_tokens\":10," +
+            "\"cache_read_input_tokens\":90}}}"),
+            out prompt, out completion);
+        check(prompt == 100,
+            "net0937 usage: message.usage cache tokens counted");
+        ProviderProtocol.ExtractUsage(JObject.Parse(
+            "{\"usage\":{\"prompt_tokens\":1000,\"completion_tokens\":5," +
+            "\"prompt_tokens_details\":{\"cached_tokens\":900}}}"),
+            out prompt, out completion);
+        check(prompt == 1000,
+            "net0937 usage: openai cached subset not double-counted (guard)");
+
+        // G2 backlog: a build imperative in its OWN sentence after a
+        // question sentence is a build request Ask must redirect;
+        // the question marker only suppresses its own sentence.
+        check(AgentModePolicy.AskBuildRedirect(
+                  "How do I sort a column? Build a database for sales.") != null,
+            "net0937 ask redirect: build sentence after question sentence");
+        check(AgentModePolicy.AskBuildRedirect(
+                  "How to build a database in Excel?") == null,
+            "net0937 ask redirect: same-sentence how-to stays question (guard)");
+        check(AgentModePolicy.AskBuildRedirect(
+                  "چطور مرتب کنم؟ یک دیتابیس بساز") != null,
+            "net0937 ask redirect: fa build after question sentence");
+
+        // G3 backlog: PendingProviderId/PendingModel merged per-field
+        // could splice one host's provider with the other host's
+        // model — a pair nobody chose, applied at next request.
+        var mergedPair = SettingsMerge.MergeSettings(
+            JObject.Parse("{\"PendingProviderId\":\"groq\"," +
+                          "\"PendingModel\":\"model-a\"}"),
+            JObject.Parse("{\"PendingProviderId\":\"mistral\"," +
+                          "\"PendingModel\":\"model-a\"}"),
+            JObject.Parse("{\"PendingProviderId\":\"groq\"," +
+                          "\"PendingModel\":\"model-b\"}"));
+        check((string)mergedPair["PendingProviderId"] == "mistral" &&
+              (string)mergedPair["PendingModel"] == "model-a",
+            "net0937 settings merge: pending pair never spliced across hosts");
+        var mergedRemotePair = SettingsMerge.MergeSettings(
+            JObject.Parse("{\"PendingProviderId\":\"groq\"," +
+                          "\"PendingModel\":\"model-a\",\"Language\":\"en\"}"),
+            JObject.Parse("{\"PendingProviderId\":\"groq\"," +
+                          "\"PendingModel\":\"model-a\",\"Language\":\"fa\"}"),
+            JObject.Parse("{\"PendingProviderId\":\"mistral\"," +
+                          "\"PendingModel\":\"model-b\",\"Language\":\"en\"}"));
+        check((string)mergedRemotePair["PendingProviderId"] == "mistral" &&
+              (string)mergedRemotePair["PendingModel"] == "model-b",
+            "net0937 settings merge: untouched local takes remote pair whole (guard)");
+
+        // G4 backlog: EndpointConfig getter MUTATED settings (null
+        // config silently became the default on any read, then a
+        // later save persisted an endpoint nobody entered), and an
+        // unknown id returned the Custom endpoint.
+        var settings = OmnixSettings.CreateDefaults();
+        settings.CustomProvider = null;
+        settings.AgentRouter = null;
+        var custom = settings.EndpointConfig("custom");
+        var router = settings.EndpointConfig("agentrouter");
+        check(custom != null && router != null &&
+              settings.CustomProvider == null &&
+              settings.AgentRouter == null,
+            "net0937 endpoint config: getter never mutates settings");
+        check(settings.EndpointConfig("groq") == null &&
+              settings.EndpointConfig(null) == null,
+            "net0937 endpoint config: unknown id has no endpoint, not Custom's");
+
+        // G5 backlog (source: PrivacyGate not compiled here): a
+        // ResetSession during the confirmation dialog (document/
+        // privacy change in another pane) was undone when the
+        // dialog's remember re-added the identity; and a stale
+        // Kind=Local on an endpoint-configured provider (endpoint
+        // since changed to cloud) skipped confirmation entirely.
+        string privacy = Source("src", "OMNIX.Core", "AiGateway",
+            "PrivacyGate.cs");
+        // Provenance (NET3): dialog generation local is
+        // epochAtDialog (pinned by net0837/net1207); remember
+        // still gated on _sessionGeneration == epochAtDialog.
+        check(privacy.Contains("_sessionGeneration") &&
+              privacy.Contains("epochAtDialog") &&
+              privacy.Contains("_sessionGeneration == epochAtDialog"),
+            "net0937 privacy: reset during dialog not undone by remember (source)");
+        check(privacy.Contains("IsVerifiedLocal") &&
+              privacy.Contains("EndpointClass.Loopback"),
+            "net0937 privacy: endpoint Kind=Local re-verified loopback (source)");
+
+        // G6 backlog (source): local probe listed models twice
+        // (hint refresh + TestConnection) inside one 2s budget;
+        // the second list could time out a healthy provider.
+        // Provenance (NET3): probe now lists once directly on
+        // its per-probe instance (net0137 pins this form) and
+        // reuses that list for hint + availability inside the
+        // same 2s CTS; no second list of either kind.
+        int listCalls = 0, scanAt = 0;
+        while ((scanAt = privacy.IndexOf(".ListModelsAsync(",
+                   scanAt, StringComparison.Ordinal)) >= 0)
+        { listCalls++; scanAt++; }
+        check(listCalls == 1 &&
+              privacy.Contains("p.ListModelsAsync(cts.Token)") &&
+              privacy.Contains("TimeSpan.FromSeconds(2)") &&
+              !privacy.Contains("TestConnectionAsync") &&
+              !privacy.Contains("RefreshLocalModelHintAsync"),
+            "net0937 local probe: one list inside the 2s budget (source)");
+
+        // G7 backlog: deterministic exceptions (bad argument, bad
+        // URI, parse failure) earned a generic resend of the heavy
+        // request although they can never heal on retry. Unknown/
+        // transport types keep their one defensive retry (guard).
+        check(ProviderProtocol.IsDeterministicExceptionType("ArgumentException") &&
+              ProviderProtocol.IsDeterministicExceptionType("UriFormatException") &&
+              ProviderProtocol.IsDeterministicExceptionType("JsonReaderException") &&
+              ProviderProtocol.IsDeterministicExceptionType("NotSupportedException"),
+            "net0937 retry: deterministic exception types named");
+        check(!ProviderProtocol.IsDeterministicExceptionType("HttpRequestException") &&
+              !ProviderProtocol.IsDeterministicExceptionType("SocketException") &&
+              !ProviderProtocol.IsDeterministicExceptionType(null),
+            "net0937 retry: transport types keep defensive retry (guard)");
+        string resilience = Source("src", "OMNIX.Core", "AiGateway",
+            "Resilience.cs");
+        check(resilience.Contains("IsDeterministicExceptionType"),
+            "net0937 retry: generic catch consults deterministic list (source)");
+
+        // G8 backlog: JSON chunk-array path had no terminal guard:
+        // elements after finish_reason spliced a second answer/
+        // tool call, unlike the SSE tracker. Usage-only trailer
+        // stays allowed (guard via payload predicate).
+        check(ProviderProtocol.ChunkHasPayload(JObject.Parse(
+                  "{\"choices\":[{\"delta\":{\"content\":\"extra\"}}]}")) &&
+              !ProviderProtocol.ChunkHasPayload(JObject.Parse(
+                  "{\"choices\":[],\"usage\":{\"prompt_tokens\":3}}")),
+            "net0937 chunk array: payload vs usage trailer distinguished");
+        string client = Source("src", "OMNIX.Core", "AiGateway", "Http",
+            "OpenAiCompatibleClient.cs");
+        check(client.Contains("arrayTerminal") &&
+              client.Contains("ChunkHasPayload(element)"),
+            "net0937 chunk array: post-terminal payload rejected (source)");
     }
 }

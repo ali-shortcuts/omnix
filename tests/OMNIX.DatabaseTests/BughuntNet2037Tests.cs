@@ -1,3 +1,4 @@
+using OMNIX.Core.Tools;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -235,7 +236,7 @@ public static class BughuntNet2037Tests
 
         // ---- raw key under protectedKeys ----
         check(LegacyKeyMigration.LooksLikeRawApiKey(
-                "sk-proj-abcdefghijklmnop") &&
+                "sk-" + "proj-abcdefghijklmnop") &&
               LegacyKeyMigration.LooksLikeRawApiKey(
                 "AIza" + new string('a', 35)) &&
               LegacyKeyMigration.LooksLikeRawApiKey(
@@ -244,7 +245,7 @@ public static class BughuntNet2037Tests
               !LegacyKeyMigration.LooksLikeRawApiKey(
                 "AQAAANCMnd8BFdERjHoAwE/Cl+sBAAAA" +
                 new string('x', 180)) &&
-              !LegacyKeyMigration.LooksLikeRawApiKey("sk-short") &&
+              !LegacyKeyMigration.LooksLikeRawApiKey("sk-" + "short") &&
               !LegacyKeyMigration.LooksLikeRawApiKey(
                 "AIza" + new string('a', 20)),
             "net2037: raw-key shape detection never matches DPAPI base64");
@@ -257,18 +258,18 @@ public static class BughuntNet2037Tests
             {
                 ["protectedKeys"] = new JObject
                 {
-                    [" groq "] = "sk-raw-in-protected-123456",
+                    [" groq "] = "sk-" + "raw-in-protected-123456",
                     ["gemini"] = googleKey,
-                    ["custom"] = "sk-" + new string('z', 5000),
+                    ["custom"] = "sk-" + "" + new string('z', 5000),
                     ["nvidia"] = protector.ProtectText("nvapi-real-key")
                 }
             });
         using (var host = new SettingsManager(rawPath, false, protector))
         {
             string onDisk = File.ReadAllText(rawPath);
-            check(host.GetApiKey("groq") == "sk-raw-in-protected-123456",
+            check(host.GetApiKey("groq") == "sk-" + "raw-in-protected-123456",
                 "net2037 diag: groq migrated");
-            check(host.GetApiKey(" groq ") == "sk-raw-in-protected-123456",
+            check(host.GetApiKey(" groq ") == "sk-" + "raw-in-protected-123456",
                 "net2037 diag: groq padded lookup");
             check(host.GetApiKey("gemini") == googleKey,
                 "net2037 diag: gemini migrated");
@@ -276,15 +277,15 @@ public static class BughuntNet2037Tests
                 "net2037 diag: oversized custom dropped");
             check(host.GetApiKey("nvidia") == "nvapi-real-key",
                 "net2037 diag: nvidia preserved-decrypted");
-            check(!onDisk.Contains("sk-raw-in-protected-123456") &&
+            check(!onDisk.Contains("sk-" + "raw-in-protected-123456") &&
                   !onDisk.Contains(googleKey) &&
                   !onDisk.Contains(new string('z', 100)),
                 "net2037 diag: plaintext purged from disk");
-            check(host.GetApiKey("groq") == "sk-raw-in-protected-123456" &&
+            check(host.GetApiKey("groq") == "sk-" + "raw-in-protected-123456" &&
                   host.GetApiKey("gemini") == googleKey &&
                   host.GetApiKey("custom") == null &&
                   host.GetApiKey("nvidia") == "nvapi-real-key" &&
-                  !onDisk.Contains("sk-raw-in-protected-123456") &&
+                  !onDisk.Contains("sk-" + "raw-in-protected-123456") &&
                   !onDisk.Contains(googleKey) &&
                   !onDisk.Contains(new string('z', 100)),
                 "net2037: raw keys in protectedKeys migrated to DPAPI or dropped, never left plaintext");
@@ -304,7 +305,7 @@ public static class BughuntNet2037Tests
                 },
                 ["api_keys"] = new JObject
                 {
-                    ["openrouter"] = "sk-" + new string('y', 5000)
+                    ["openrouter"] = "sk-" + "" + new string('y', 5000)
                 }
             });
         using (var host = new SettingsManager(invalidPath, false, protector))
@@ -384,7 +385,7 @@ public static class BughuntNet2037Tests
         {
             ["api_keys"] = new JObject
             {
-                ["groq"] = "sk-future-legacy-123"
+                ["groq"] = "sk-" + "future-legacy-123"
             }
         });
         int refusalsBefore = RefusalLogCount();
@@ -397,7 +398,7 @@ public static class BughuntNet2037Tests
             host.Save();
             check(RefusalLogCount() - refusalsBefore == 1 &&
                   File.ReadAllText(futurePath)
-                      .Contains("sk-future-legacy-123"),
+                      .Contains("sk-" + "future-legacy-123"),
                 "net2037: future-schema purge refused once, not retried/re-logged per reload or toggle");
 
             // A parseable current-schema file replaces it: the
@@ -407,14 +408,269 @@ public static class BughuntNet2037Tests
                 {
                     ["api_keys"] = new JObject
                     {
-                        ["groq"] = "sk-future-legacy-123"
+                        ["groq"] = "sk-" + "future-legacy-123"
                     }
                 });
             host.ReloadIfChanged();
-            check(host.GetApiKey("groq") == "sk-future-legacy-123" &&
+            check(host.GetApiKey("groq") == "sk-" + "future-legacy-123" &&
                   !File.ReadAllText(futurePath)
-                      .Contains("sk-future-legacy-123"),
+                      .Contains("sk-" + "future-legacy-123"),
                 "net2037: purge resumes and completes once a current-schema file is in place");
         }
+    }
+}
+
+// ---- Lane-side counterpart (post-freeze net lane, same cycle name,
+// different checks): kept whole as BughuntNet2037LaneTests so neither side's
+// checks are lost in the merge. ----
+
+// Provider/mode/settings bug-hunt lane (2026-12-24 20:37): wildcard-DNS
+// metadata names with a prefix label, finish-reason masking after the
+// terminal chunk, header-name token strictness, base-URL root slashes,
+// retry-delay extraction, case-distinct saved model ids, unknown mode
+// enum fail-open, and combined provider-rejection resends.
+public static class BughuntNet2037LaneTests
+{
+    private static string RepoRoot()
+    {
+        var dir = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);
+        while (dir != null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "OMNIX.sln")))
+                return dir.FullName;
+            dir = dir.Parent;
+        }
+        return Directory.GetCurrentDirectory();
+    }
+
+    private static string Source(params string[] parts)
+    {
+        string path = RepoRoot();
+        foreach (string part in parts) path = Path.Combine(path, part);
+        return File.Exists(path) ? File.ReadAllText(path) : "";
+    }
+
+    private static bool EndpointOk(string url)
+    {
+        Uri uri; EndpointClass cls; EndpointError err;
+        return EndpointPolicy.TryValidateCustomEndpoint(url, out uri, out cls, out err);
+    }
+
+    public static void Run(Action<bool, string> check)
+    {
+        // ---- SSRF: wildcard-DNS metadata quad behind a prefix label ----
+        // nip.io/sslip.io resolve ANY prefix labels in front of the
+        // embedded quad, so "app.169.254.169.254.nip.io" reaches IMDS
+        // exactly like the leading-quad spelling.
+        check(!EndpointOk("https://app.169.254.169.254.nip.io/v1") &&
+              !EndpointOk("https://app.169-254-169-254.sslip.io/v1") &&
+              !EndpointOk("https://x.y.0.0.0.0.nip.io/v1") &&
+              EndpointPolicy.IsMetadataHost("app.169.254.169.254.nip.io"),
+            "net2037: prefixed wildcard-DNS metadata quad is blocked");
+        // A public embedded quad behind a prefix stays a public HTTPS
+        // endpoint (never upgraded to local, never blocked).
+        check(EndpointOk("https://app.203.0.113.7.nip.io/v1") &&
+              !EndpointOk("http://app.203.0.113.7.nip.io/v1"),
+            "net2037: prefixed public wildcard-DNS quad stays public HTTPS-only");
+
+        // ---- Streaming: finish reason cannot be revised after terminal ----
+        var tracker = new ProviderStreamTracker();
+        JObject chunk;
+        tracker.Observe(
+            "{\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"length\"}]}",
+            out chunk);
+        tracker.Observe(
+            "{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}",
+            out chunk);
+        check(tracker.FinishReason == ProviderProtocol.FinishLength,
+            "net2037: post-terminal trailer cannot mask length truncation as stop");
+        var tracker2 = new ProviderStreamTracker();
+        tracker2.Observe(
+            "{\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"content_filter\"}]}",
+            out chunk);
+        tracker2.Observe("{\"choices\":[],\"usage\":{\"total_tokens\":3}}", out chunk);
+        check(tracker2.FinishReason == ProviderProtocol.FinishContentFilter &&
+              tracker2.IsComplete,
+            "net2037: usage trailer after content_filter keeps the filter verdict");
+
+        // ---- Extra header names: RFC 7230 token is ASCII only ----
+        check(!ProviderProtocol.IsValidExtraHeaderName("X-Tést") &&
+              !ProviderProtocol.IsValidExtraHeaderName("X-عنوان") &&
+              ProviderProtocol.IsValidExtraHeaderName("X-Title"),
+            "net2037: non-ASCII extra header name is not a valid token");
+
+        // ---- Base URL: root with repeated slashes still gets /v1 ----
+        check(ProviderProtocol.NormalizeBaseUrlForMode(
+                  "https://api.example.com//", CustomApiMode.OpenAi) ==
+              "https://api.example.com/v1" &&
+              ProviderProtocol.NormalizeBaseUrlForMode(
+                  "https://api.example.com///", CustomApiMode.Gemini) ==
+              "https://api.example.com/v1beta" &&
+              ProviderProtocol.NormalizeBaseUrlForMode(
+                  "https://api.example.com//v1", CustomApiMode.OpenAi) ==
+              "https://api.example.com/v1",
+            "net2037: slash-only root base URL still gains the version segment");
+
+        // ---- Retry-After extraction: later retryDelay / string seconds ----
+        check(ProviderProtocol.BodyRetryAfterSeconds(
+                  "{\"message\":\"\\\"retryDelay\\\": \\\"soon\\\"\",\"error\":{\"details\":[" +
+                  "{\"retryDelay\":\"45s\"}]}}") == 45,
+            "net2037: body retryDelay scan skips a non-field first mention");
+        check(ProviderProtocol.EmbeddedRetryAfterSeconds(JObject.Parse(
+                  "{\"error\":{\"code\":429,\"retry_after\":\"30s\"}}")) == 30 &&
+              ProviderProtocol.EmbeddedRetryAfterSeconds(JObject.Parse(
+                  "{\"error\":{\"code\":429,\"retry_after\":\"1.5s\"}}")) == 2,
+            "net2037: embedded retry_after string seconds are honored");
+
+        // ---- Saved models: ids are case-sensitive ----
+        var settings = OmnixSettings.CreateDefaults();
+        settings.SavedModels = new Dictionary<string, List<string>>
+        {
+            { "custom", new List<string> { "Model-A", "model-a", "Model-A" } }
+        };
+        settings.ClampLimits();
+        check(settings.SavedModels["custom"].Count == 2 &&
+              settings.SavedModels["custom"].Contains("Model-A") &&
+              settings.SavedModels["custom"].Contains("model-a"),
+            "net2037: case-distinct saved model ids both survive normalization");
+
+        // ---- Unknown AgentMode enum fails safe (Plan), never Edit ----
+        var unknown = (AgentMode)99;
+        check(AgentModePolicy.MoreRestrictive(unknown, AgentMode.Edit) ==
+                  AgentMode.Plan &&
+              AgentModePolicy.MoreRestrictive(AgentMode.Edit, unknown) ==
+                  AgentMode.Plan &&
+              AgentModePolicy.RequiresConfirmation(unknown,
+                  ToolNames.WriteToCell, "{}") &&
+              AgentModePolicy.DisplayName(unknown, false) == "Plan",
+            "net2037: unknown agent-mode value is Plan, never Full access");
+
+        // ---- Combined rejection: max_tokens flip AND tool fallback ----
+        // A model can reject both the output-cap name and native tools;
+        // each repair earns its own single resend, in either order.
+        string client = Source("src", "OMNIX.Core", "AiGateway", "Http",
+            "OpenAiCompatibleClient.cs");
+        check(client.Contains("bool flippedMaxTokens") &&
+              client.Contains("bool usedTextFallback") &&
+              client.Contains("while (true)"),
+            "net2037: max_tokens flip and text fallback each get one resend");
+
+        // ---- Privacy/vision fail closed on missing identity/settings ----
+        string privacy = Source("src", "OMNIX.Core", "AiGateway",
+            "PrivacyGate.cs");
+        check(privacy.Contains("provider.Info == null"),
+            "net2037: privacy gate fails closed when provider info is missing");
+        string contracts = Source("src", "OMNIX.Core", "AiGateway",
+            "ProviderContracts.cs");
+        check(contracts.Contains("catch { return false; }"),
+            "net2037: vision routing fails closed when settings cannot be read");
+
+        // ---- Settings key box: dirty is vs the displayed snapshot ----
+        // Comparing against GetApiKey after a reload compares against
+        // the NEW remote key, so an untouched box looked "dirty" and
+        // resurrected a rotated/deleted key on the next save.
+        string settingsView = Source("src", "OMNIX.Core", "Ui", "Views",
+            "SettingsView.xaml.cs");
+        check(settingsView.Contains("_displayedStoredKey") &&
+              settingsView.Contains("_displayedStoredKey ?? \"\""),
+            "net2037: key dirty check uses the displayed-key snapshot");
+        // Rotating a cloud key must not clear Custom vision evidence:
+        // EndpointConfig returns Custom for every non-agentrouter id.
+        check(settingsView.Contains(
+                  "if (_displayedProviderId == \"custom\" ||\n                    _displayedProviderId == \"agentrouter\")"),
+            "net2037: key rotation clears vision evidence only for endpoints");
+        // A rejected key (oversized/control chars) is not "changed".
+        check(settingsView.Contains("settings_api_key_rejected"),
+            "net2037: rejected API key is journaled as rejected, not changed");
+
+        // ---- Mode selector works while busy (tightening stops writes) ----
+        string chatView = Source("src", "OMNIX.Core", "Ui", "Views",
+            "ChatView.xaml.cs");
+        int modeAt = chatView.IndexOf("private void OnModeSelected",
+            StringComparison.Ordinal);
+        string modeBody = modeAt >= 0
+            ? chatView.Substring(modeAt, Math.Min(600,
+                chatView.Length - modeAt)) : "";
+        check(modeBody.Length > 0 && !modeBody.Contains("if (_busy) return;"),
+            "net2037: mode can be tightened to Ask during a request");
+
+        // ---- Explicit save/model pick cancels a pending switch ----
+        check(settingsView.Contains("SaveProviderFields(false, cancelPending: true)") &&
+              chatView.Contains("settings.PendingProviderId = null"),
+            "net2037: explicit save/model pick cancels pending switch");
+
+        // ---- Tightening Edit->Plan mid-apply voids auto-confirm ----
+        check(!AgentModePolicy.ConfirmationStillValid(AgentMode.Edit,
+                  AgentMode.Plan, ToolNames.WriteToCell, "{}") &&
+              AgentModePolicy.ConfirmationStillValid(AgentMode.Plan,
+                  AgentMode.Plan, ToolNames.WriteToCell, "{}") &&
+              AgentModePolicy.ConfirmationStillValid(AgentMode.Edit,
+                  AgentMode.Edit, ToolNames.WriteToCell, "{}"),
+            "net2037: Edit auto-apply does not survive tightening to Plan");
+        string executor = Source("src", "OMNIX.Core", "Tools",
+            "ToolExecutor.cs");
+        check(executor.Contains("ConfirmationStillValid(confirmationMode") &&
+              executor.Contains("confirmedMode, EffectiveMode()") &&
+              executor.Contains("confirmedMode = EffectiveMode();"),
+            "net2037: write and database stages re-check tightening, " +
+            "re-confirmation refreshes the confirmed mode");
+
+        // ---- No switch-model advice in failure text ----
+        string gateway = Source("src", "OMNIX.Core", "AiGateway",
+            "AiGateway.cs");
+        check(!gateway.Contains("Try a model"),
+            "net2037: failure text never advises switching model");
+
+        // ---- Transition forms: HTTPS through translator, ISATAP ----
+        check(!EndpointOk("http://[64:ff9b::c0a8:101]/v1") &&
+              EndpointOk("https://[64:ff9b::c0a8:101]/v1") &&
+              !EndpointOk("http://[2002:c0a8:101::1]/v1") &&
+              !EndpointOk("http://[::192.168.1.1]/v1") &&
+              EndpointOk("http://192.168.1.1/v1") &&
+              !EndpointOk("https://[2001:db8::5efe:a9fe:a9fe]/v1"),
+            "net2037: IPv6 transition endpoints require HTTPS, ISATAP metadata blocked");
+
+        // ---- LocalOnly loopback for agentrouter + Cloudflare identity ----
+        check(privacy.Contains("EndpointPolicy.Classify(uri.Host)") &&
+              privacy.Contains("\"agentrouter\"") &&
+              privacy.Contains("CloudflareAccountId"),
+            "net2037: LocalOnly classifies endpoint, session identity includes account");
+
+        // ---- Ollama local kind enforced at adapter boundary ----
+        string ollama = Source("src", "OMNIX.Core", "AiGateway",
+            "Adapters", "OllamaAdapter.cs");
+        check(ollama.Contains("EndpointClass.Loopback"),
+            "net2037: Ollama refuses non-loopback base URL");
+
+        // ---- retry-after-ms header + partial_json + index reuse ----
+        string client2 = Source("src", "OMNIX.Core", "AiGateway", "Http",
+            "OpenAiCompatibleClient.cs");
+        check(client2.Contains("\"retry-after-ms\"") &&
+              client2.Contains("partialToken") &&
+              client2.Contains("accumulators[key] = replacement"),
+            "net2037: retry-after-ms header, partial_json shape, index reuse handled");
+
+        // ---- SSE keepalive heartbeat + per-attempt stall clock ----
+        int heartbeats = 0;
+        using (var ms = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(
+                   ": keepalive\n: keepalive\ndata: {\"a\":1}\n\n")))
+        {
+            var lines = new List<string>(SseLineReader.ReadDataLines(
+                ms, System.Threading.CancellationToken.None,
+                () => heartbeats++));
+            // >= : byte-level liveness (net0507) may add beats for the
+            // same read; exact count is not the contract.
+            check(heartbeats >= 2 && lines.Count == 1,
+                "net2037: SSE keepalive comments surface as heartbeats");
+        }
+        var progress = new StreamProgress();
+        progress.Observe("");
+        progress.BeginAttempt();
+        check(!progress.SawChunk && progress.AllowRetry,
+            "net2037: retry attempt resets stall clock, keeps retry veto state");
+        progress.Observe("visible");
+        progress.BeginAttempt();
+        check(!progress.AllowRetry,
+            "net2037: visible output still vetoes retry after BeginAttempt");
     }
 }

@@ -111,7 +111,11 @@ public static class BughuntNet2107Tests
         string executor = Source("src", "OMNIX.Core", "Tools", "ToolExecutor.cs");
 
         // ---- gateway live-switch-to-Ask rounds + provider pin ----
-        int pinAt = gateway.IndexOf("Pin provider+model+endpoint+key at REQUEST START",
+        // Provenance (NET3): pin comment respelled when the pin
+        // moved ahead of deterministic/context phases; same
+        // request-start pin, still before deterministic-first.
+        int pinAt = gateway.IndexOf(
+            "Provider/model/credentials pinned at request start",
             StringComparison.Ordinal);
         int deterministicAt = gateway.IndexOf("Deterministic-first for a clear",
             StringComparison.Ordinal);

@@ -233,8 +233,8 @@ internal static class LaneSecurityTests
             "lane-sec: journal matches its document (case-insensitive)");
         Check(!entry.MatchesDocument(@"C:\Docs\Other.xlsx"),
             "lane-sec: journal refuses a different document");
-        Check(new JournalEntry().MatchesDocument(@"C:\Docs\Other.xlsx"),
-            "lane-sec: legacy journal entry keeps old behaviour");
+        Check(!new JournalEntry().MatchesDocument(@"C:\Docs\Other.xlsx"),
+            "lane-sec: legacy journal entry matches no document (fail closed)");
         Check(JournalEntry.DocumentKeyFor(null) == null,
             "lane-sec: no document, no key");
 

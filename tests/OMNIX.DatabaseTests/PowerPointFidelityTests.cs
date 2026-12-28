@@ -137,8 +137,11 @@ internal static class PowerPointFidelityTests
         Eq(PowerPointFidelity.SnapshotNeed.DeletedShape,
             PowerPointFidelity.Classify("shape.delete"),
             "ppt-snapshot: deleted shape is evidence only");
+        Eq(PowerPointFidelity.SnapshotNeed.DeletedSlide,
+            PowerPointFidelity.Classify("slide.delete"),
+            "ppt-snapshot: deleted slide is evidence only");
         foreach (string id in new[]
-            { "slide.delete", "animation.fade", "transition.set",
+            { "animation.fade", "transition.set",
               "section.add", "shape.text", "notes.set", "" })
             Eq(PowerPointFidelity.SnapshotNeed.None,
                 PowerPointFidelity.Classify(id),
@@ -313,6 +316,7 @@ internal static class PowerPointFidelityTests
             "ppt-partial: unstamped created shape not deletable");
         createdSnap.ShapeId = 9;
         createdSnap.SlideId = 42; // shape ids are slide-local
+        createdSnap.PptCreatedContentHash = "abc"; // db0507
         Check(!createdSnap.ForPartialFailure().Truncated,
             "ppt-partial: stamped created shape stays reversible");
         var tableSnap = new JournalSnapshot
