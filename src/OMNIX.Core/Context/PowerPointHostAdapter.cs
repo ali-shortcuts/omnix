@@ -1090,7 +1090,7 @@ namespace OMNIX.Core.Context
                         (int)font.Underline + "|" +
                         (int)font.Superscript + "|" +
                         (int)font.Subscript + "|" +
-                        (font.NameEastAsian ?? "") + "|" +
+                        (font.NameFarEast ?? "") + "|" +
                         (font.NameOther ?? "") + "|" +
                         font.BaselineOffset.ToString("F3", invF) +
                         "|" + (int)font.Emboss + "|" +
@@ -1104,7 +1104,7 @@ namespace OMNIX.Core.Context
                     // flattened it. Unreadable Font2 throws
                     // into the fail-closed catch.
                     var font2 = shape.TextFrame2.TextRange
-                        .Characters(run.Start, runText.Length)
+                        .Characters[run.Start, runText.Length]
                         .Font;
                     sig += "|" + (int)font2.Allcaps + "|" +
                         (int)font2.Smallcaps + "|" +
@@ -1129,18 +1129,18 @@ namespace OMNIX.Core.Context
                             .ToString("F2", invF) +
                         "|" + font2.Reflection.Blur
                             .ToString("F2", invF) +
-                        "|" + font2.SoftEdge.Radius
+                        "|" + ((int)font2.SoftEdgeFormat)
                             .ToString("F2", invF) + "|" +
-                        (int)font2.WordArtFormat + "|" +
+                        (int)font2.WordArtformat + "|" +
                         (int)font2.Equalize + "|" +
                         // LanguageID (db0807d27) was captured/
                         // restored/fingerprinted but never
                         // probed: mixed-language runs probed
                         // uniform and Reject flattened them.
-                        (int)font2.LanguageID + "|" +
+                        (int)((dynamic)font2).LanguageID + "|" +
                         (font2.NameAscii ?? "") + "|" +
                         (font2.NameComplexScript ?? "") + "|" +
-                        (font2.NameEastAsian ?? "") + "|" +
+                        (font2.NameFarEast ?? "") + "|" +
                         (font2.NameOther ?? "") + "|" +
                         Font2FillLineShadowSignature(font2, invF);
                     // Paragraph alignment/bullet/indent/spacing
@@ -1230,7 +1230,7 @@ namespace OMNIX.Core.Context
                 {
                     var type = placeholder.PlaceholderFormat.Type;
                     if (type == Ppt.PpPlaceholderType
-                            .ppPlaceholderDateAndTime ||
+                            .ppPlaceholderDate ||
                         type == Ppt.PpPlaceholderType
                             .ppPlaceholderFooter ||
                         type == Ppt.PpPlaceholderType
@@ -1325,7 +1325,7 @@ namespace OMNIX.Core.Context
             var inv = System.Globalization.CultureInfo
                 .InvariantCulture;
             var pf2 = shape.TextFrame2.TextRange
-                .Characters(start, length).ParagraphFormat;
+                .Characters[start, length].ParagraphFormat;
             var sb = new StringBuilder();
             sb.Append(pf2.FirstLineIndent.ToString("F2", inv))
               .Append('|')
@@ -1333,7 +1333,7 @@ namespace OMNIX.Core.Context
               .Append('|')
               .Append(pf2.RightIndent.ToString("F2", inv))
               .Append('|')
-              .Append(pf2.DefaultTabStop.ToString("F2", inv))
+              .Append(pf2.TabStops.DefaultSpacing.ToString("F2", inv))
               .Append('|')
               .Append(((int)pf2.Bullet.UseTextColor)
                   .ToString(inv)).Append('|')
@@ -1343,9 +1343,9 @@ namespace OMNIX.Core.Context
                 throw new InvalidOperationException(
                     "Too many tab stops to sign faithfully.");
             for (int i = 1; i <= pf2.TabStops.Count; i++)
-                sb.Append(pf2.TabStops[i].Position
+                sb.Append(pf2.TabStops.Item(i).Position
                         .ToString("F2", inv)).Append(':')
-                  .Append(((int)pf2.TabStops[i].Alignment)
+                  .Append(((int)pf2.TabStops.Item(i).Type)
                       .ToString(inv)).Append(';');
             return sb.ToString();
         }
@@ -1405,12 +1405,12 @@ namespace OMNIX.Core.Context
                 for (int i = 1; i <= pf2.TabStops.Count; i++)
                 {
                     if (i > 1) tabs.Append(';');
-                    tabs.Append(pf2.TabStops[i].Position
+                    tabs.Append(pf2.TabStops.Item(i).Position
                             .ToString("F2", inv)).Append(':')
-                        .Append(((int)pf2.TabStops[i].Alignment)
+                        .Append(((int)pf2.TabStops.Item(i).Type)
                             .ToString(inv));
                 }
-                var particles = new[]
+                var particles = new string[]
                 {
                     ((int)font2.Allcaps).ToString(inv),
                     ((int)font2.Smallcaps).ToString(inv),
@@ -1425,14 +1425,14 @@ namespace OMNIX.Core.Context
                     font2.Glow.Radius.ToString("F2", inv),
                     font2.Glow.Color.RGB.ToString(inv),
                     ((int)font2.Reflection.Type).ToString(inv),
-                    ((int)font2.WordArtFormat).ToString(inv),
+                    ((int)font2.WordArtformat).ToString(inv),
                     ((int)font2.Equalize).ToString(inv),
-                    ((int)font2.LanguageID).ToString(inv),
-                    font2.SoftEdge.Radius.ToString("F2", inv),
+                    ((int)((dynamic)font2).LanguageID).ToString(inv),
+                    ((int)font2.SoftEdgeFormat).ToString(inv),
                     pf2.FirstLineIndent.ToString("F2", inv),
                     pf2.LeftIndent.ToString("F2", inv),
                     pf2.RightIndent.ToString("F2", inv),
-                    pf2.DefaultTabStop.ToString("F2", inv),
+                    pf2.TabStops.DefaultSpacing.ToString("F2", inv),
                     tabs.ToString(),
                     ((int)pf.BaseLineAlignment).ToString(inv),
                     ((int)pf.HangingPunctuation).ToString(inv),
@@ -1517,12 +1517,12 @@ namespace OMNIX.Core.Context
             // reset those particles to the preset, so the
             // preset lands first and every captured particle
             // below overrides it. Read-back proves the result.
-            font2.WordArtFormat = (Office.MsoPresetTextEffect)
+            font2.WordArtformat = (Office.MsoPresetTextEffect)
                 int.Parse(p[13], inv);
             font2.Allcaps = tri(0);
             font2.Smallcaps = tri(1);
             font2.Caps = (Office.MsoTextCaps)int.Parse(p[2], inv);
-            font2.Strike = tri(3);
+            font2.Strike = (Office.MsoTextStrike)int.Parse(p[3], inv);
             font2.DoubleStrikeThrough = tri(4);
             font2.Kerning = num(5);
             font2.Spacing = num(6);
@@ -1571,25 +1571,25 @@ namespace OMNIX.Core.Context
             font2.Reflection.Type = (Office.MsoReflectionType)
                 int.Parse(p[12], inv);
             font2.Equalize = tri(14);
-            font2.LanguageID = (Office.MsoLanguageID)
+            ((dynamic)font2).LanguageID = (Office.MsoLanguageID)
                 int.Parse(p[15], inv);
             // SoftEdge Radius is its sole particle and its
             // activation (0 = none): always written so a
             // mutated active soft edge is undone (db0737d27).
-            font2.SoftEdge.Radius = num(16);
+            font2.SoftEdgeFormat = (Office.MsoSoftEdgeType)(int)num(16);
             pf2.FirstLineIndent = num(17);
             pf2.LeftIndent = num(18);
             pf2.RightIndent = num(19);
-            pf2.DefaultTabStop = num(20);
+            pf2.TabStops.DefaultSpacing = num(20);
             int guard = 0;
             while (pf2.TabStops.Count > 0 && guard++ < 64)
-                pf2.TabStops[1].Clear();
+                pf2.TabStops.Item(1).Clear();
             if (p[21].Length > 0)
                 foreach (string stop in p[21].Split(';'))
                 {
                     string[] pair = stop.Split(':');
                     pf2.TabStops.Add(
-                        (Office.MsoTabStopAlignment)
+                        (Office.MsoTabStopType)
                             int.Parse(pair[1], inv),
                         float.Parse(pair[0], inv));
                 }
@@ -1794,8 +1794,8 @@ namespace OMNIX.Core.Context
             try { state.ThreeDRotationZ = shape.ThreeD.RotationZ; } catch { }
             // Line cap/join + glow/reflection/soft-edge
             // (db0937d27), each isolated.
-            try { state.LineCap = (int)shape.Line.Cap; } catch { }
-            try { state.LineJoin = (int)shape.Line.Join; } catch { }
+            try { state.LineCap = (int)((dynamic)shape.Line).Cap; } catch { }
+            try { state.LineJoin = (int)((dynamic)shape.Line).Join; } catch { }
             try { state.GlowRadius = shape.Glow.Radius; } catch { }
             try { state.GlowColorOle = OleText(shape.Glow.Color.RGB); } catch { }
             try { state.GlowTransparency = shape.Glow.Transparency; } catch { }
@@ -1826,10 +1826,10 @@ namespace OMNIX.Core.Context
             try { state.ThreeDProjectText = TriState(shape.ThreeD.ProjectText); } catch { }
             try { state.ThreeDPerspective = TriState(shape.ThreeD.Perspective); } catch { }
             try { state.ThreeDFieldOfView = shape.ThreeD.FieldOfView; } catch { }
-            try { state.ThreeDLightingAngle = shape.ThreeD.LightingAngle; } catch { }
+            try { state.ThreeDLightingAngle = shape.ThreeD.LightAngle; } catch { }
             try { state.ThreeDZ = shape.ThreeD.Z; } catch { }
-            try { state.ShapeTitle = TriState(shape.Title); } catch { }
-            try { state.ShapeDecorative = TriState(shape.Decorative); } catch { }
+            try { state.ShapeTitle = shape.Title; } catch { }
+            try { state.ShapeDecorative = TriState((Office.MsoTriState)((dynamic)shape).Decorative); } catch { }
             try
             {
                 if (shape.HasTextFrame == Office.MsoTriState.msoTrue)
@@ -1852,7 +1852,7 @@ namespace OMNIX.Core.Context
                     try { state.TextOrientation = (int)shape.TextFrame.Orientation; } catch { }
                     try { state.TextVerticalAnchor = (int)shape.TextFrame.VerticalAnchor; } catch { }
                     try { state.TextWordWrap = TriState(shape.TextFrame.WordWrap); } catch { }
-                    try { state.TextColumnCount = shape.TextFrame2.Column.Count; } catch { }
+                    try { state.TextColumnCount = shape.TextFrame2.Column.Number; } catch { }
                     try { state.TextColumnSpacing = shape.TextFrame2.Column.Spacing; } catch { }
                     try { state.Alignment = (int)range.ParagraphFormat.Alignment; } catch { }
                     try
@@ -2667,7 +2667,7 @@ namespace OMNIX.Core.Context
                         ok = IsFinite(before.TextColumnSpacing) &&
                             before.TextColumnSpacing >= 0; break;
                     case "ShapeTitle":
-                        ok = IsTri(before.ShapeTitle); break;
+                        ok = before.ShapeTitle != null; break;
                     case "ShapeDecorative":
                         ok = IsTri(before.ShapeDecorative); break;
                     case "ThreeDProjectText":
@@ -2707,152 +2707,6 @@ namespace OMNIX.Core.Context
                     case "ThreeDZ":
                         ok = before.ThreeDZ.HasValue &&
                             IsFinite(before.ThreeDZ.Value);
-                        break;
-                    case "LineForeThemeColor":
-                        if (before.LineForeThemeColor > 0)
-                            shape.Line.ForeColor.ObjectThemeColor =
-                                (Office.MsoThemeColorIndex)
-                                    before.LineForeThemeColor;
-                        break;
-                    case "LineForeTintAndShade":
-                        if (before.LineForeThemeColor > 0 &&
-                            before.LineForeTintAndShade.HasValue)
-                            shape.Line.ForeColor.TintAndShade = (float)before
-                                .LineForeTintAndShade.Value;
-                        break;
-                    case "LineForeBrightness":
-                        if (before.LineForeThemeColor > 0 &&
-                            before.LineForeBrightness.HasValue)
-                            shape.Line.ForeColor.Brightness = (float)before
-                                .LineForeBrightness.Value;
-                        break;
-                    case "LineBackThemeColor":
-                        if (before.LineBackThemeColor > 0)
-                            shape.Line.BackColor.ObjectThemeColor =
-                                (Office.MsoThemeColorIndex)
-                                    before.LineBackThemeColor;
-                        break;
-                    case "LineBackTintAndShade":
-                        if (before.LineBackThemeColor > 0 &&
-                            before.LineBackTintAndShade.HasValue)
-                            shape.Line.BackColor.TintAndShade = (float)before
-                                .LineBackTintAndShade.Value;
-                        break;
-                    case "LineBackBrightness":
-                        if (before.LineBackThemeColor > 0 &&
-                            before.LineBackBrightness.HasValue)
-                            shape.Line.BackColor.Brightness = (float)before
-                                .LineBackBrightness.Value;
-                        break;
-                    case "FontThemeColor":
-                        if (before.FontThemeColor > 0)
-                            shape.TextFrame.TextRange.Font.Color
-                                .ObjectThemeColor =
-                                (Office.MsoThemeColorIndex)
-                                    before.FontThemeColor;
-                        break;
-                    case "FontTintAndShade":
-                        if (before.FontThemeColor > 0 &&
-                            before.FontTintAndShade.HasValue)
-                            shape.TextFrame.TextRange.Font.Color
-                                .TintAndShade = (float)before
-                                .FontTintAndShade.Value;
-                        break;
-                    case "FontBrightness":
-                        if (before.FontThemeColor > 0 &&
-                            before.FontBrightness.HasValue)
-                            shape.TextFrame.TextRange.Font.Color
-                                .Brightness = (float)before
-                                .FontBrightness.Value;
-                        break;
-                    case "TextOrientation":
-                        shape.TextFrame.Orientation =
-                            (Office.MsoTextOrientation)
-                                before.TextOrientation;
-                        break;
-                    case "TextVerticalAnchor":
-                        shape.TextFrame.VerticalAnchor =
-                            (Office.MsoVerticalAnchor)
-                                before.TextVerticalAnchor;
-                        break;
-                    case "TextWordWrap":
-                        shape.TextFrame.WordWrap =
-                            TriStateOf(before.TextWordWrap);
-                        break;
-                    case "TextColumnCount":
-                        shape.TextFrame2.Column.Count =
-                            before.TextColumnCount;
-                        break;
-                    case "TextColumnSpacing":
-                        shape.TextFrame2.Column.Spacing =
-                            (float)before.TextColumnSpacing;
-                        break;
-                    case "ShapeTitle":
-                        shape.Title = TriStateOf(before.ShapeTitle);
-                        break;
-                    case "ShapeDecorative":
-                        shape.Decorative =
-                            TriStateOf(before.ShapeDecorative);
-                        break;
-                    case "ThreeDBevelTopDepth":
-                        shape.ThreeD.BevelTopDepth =
-                            (float)before.ThreeDBevelTopDepth.Value;
-                        break;
-                    case "ThreeDBevelTopInset":
-                        shape.ThreeD.BevelTopInset =
-                            (float)before.ThreeDBevelTopInset.Value;
-                        break;
-                    case "ThreeDBevelBottomDepth":
-                        shape.ThreeD.BevelBottomDepth =
-                            (float)before.ThreeDBevelBottomDepth.Value;
-                        break;
-                    case "ThreeDBevelBottomInset":
-                        shape.ThreeD.BevelBottomInset =
-                            (float)before.ThreeDBevelBottomInset.Value;
-                        break;
-                    case "ThreeDContourWidth":
-                        shape.ThreeD.ContourWidth =
-                            (float)before.ThreeDContourWidth.Value;
-                        break;
-                    case "ThreeDFieldOfView":
-                        shape.ThreeD.FieldOfView =
-                            (float)before.ThreeDFieldOfView.Value;
-                        break;
-                    case "ThreeDLightingAngle":
-                        shape.ThreeD.LightingAngle =
-                            (float)before.ThreeDLightingAngle.Value;
-                        break;
-                    case "ThreeDZ":
-                        shape.ThreeD.Z =
-                            (float)before.ThreeDZ.Value;
-                        break;
-                    case "ThreeDExtrusionColorType":
-                        shape.ThreeD.ExtrusionColorType =
-                            (Office.MsoExtrusionColorType)before.ThreeDExtrusionColorType;
-                        break;
-                    case "ThreeDPresetCamera":
-                        shape.ThreeD.PresetCamera =
-                            (Office.MsoPresetCamera)before.ThreeDPresetCamera;
-                        break;
-                    case "ThreeDPresetLighting":
-                        shape.ThreeD.PresetLighting =
-                            (Office.MsoPresetLighting)before.ThreeDPresetLighting;
-                        break;
-                    case "ThreeDPresetLightingDirection":
-                        shape.ThreeD.PresetLightingDirection =
-                            (Office.MsoPresetLightingDirection)before.ThreeDPresetLightingDirection;
-                        break;
-                    case "ThreeDPresetExtrusionDirection":
-                        shape.ThreeD.PresetExtrusionDirection =
-                            (Office.MsoPresetExtrusionDirection)before.ThreeDPresetExtrusionDirection;
-                        break;
-                    case "ThreeDProjectText":
-                        shape.ThreeD.ProjectText =
-                            TriStateOf(before.ThreeDProjectText);
-                        break;
-                    case "ThreeDPerspective":
-                        shape.ThreeD.Perspective =
-                            TriStateOf(before.ThreeDPerspective);
                         break;
                     case "HorizontalFlip":
                         ok = IsTri(before.HorizontalFlip); break;
@@ -3329,11 +3183,11 @@ namespace OMNIX.Core.Context
                             (float)before.ThreeDRotationZ.Value;
                         break;
                     case "LineCap":
-                        shape.Line.Cap =
+                        ((dynamic)shape.Line).Cap =
                             (Office.MsoLineCapStyle)before.LineCap;
                         break;
                     case "LineJoin":
-                        shape.Line.Join =
+                        ((dynamic)shape.Line).Join =
                             (Office.MsoLineJoinStyle)before.LineJoin;
                         break;
                     case "GlowRadius":
@@ -3374,6 +3228,152 @@ namespace OMNIX.Core.Context
                     case "SoftEdgeRadius":
                         shape.SoftEdge.Radius =
                             (float)before.SoftEdgeRadius;
+                        break;
+                    case "LineForeThemeColor":
+                        if (before.LineForeThemeColor > 0)
+                            shape.Line.ForeColor.ObjectThemeColor =
+                                (Office.MsoThemeColorIndex)
+                                    before.LineForeThemeColor;
+                        break;
+                    case "LineForeTintAndShade":
+                        if (before.LineForeThemeColor > 0 &&
+                            before.LineForeTintAndShade.HasValue)
+                            shape.Line.ForeColor.TintAndShade = (float)before
+                                .LineForeTintAndShade.Value;
+                        break;
+                    case "LineForeBrightness":
+                        if (before.LineForeThemeColor > 0 &&
+                            before.LineForeBrightness.HasValue)
+                            shape.Line.ForeColor.Brightness = (float)before
+                                .LineForeBrightness.Value;
+                        break;
+                    case "LineBackThemeColor":
+                        if (before.LineBackThemeColor > 0)
+                            shape.Line.BackColor.ObjectThemeColor =
+                                (Office.MsoThemeColorIndex)
+                                    before.LineBackThemeColor;
+                        break;
+                    case "LineBackTintAndShade":
+                        if (before.LineBackThemeColor > 0 &&
+                            before.LineBackTintAndShade.HasValue)
+                            shape.Line.BackColor.TintAndShade = (float)before
+                                .LineBackTintAndShade.Value;
+                        break;
+                    case "LineBackBrightness":
+                        if (before.LineBackThemeColor > 0 &&
+                            before.LineBackBrightness.HasValue)
+                            shape.Line.BackColor.Brightness = (float)before
+                                .LineBackBrightness.Value;
+                        break;
+                    case "FontThemeColor":
+                        if (before.FontThemeColor > 0)
+                            shape.TextFrame.TextRange.Font.Color
+                                .ObjectThemeColor =
+                                (Office.MsoThemeColorIndex)
+                                    before.FontThemeColor;
+                        break;
+                    case "FontTintAndShade":
+                        if (before.FontThemeColor > 0 &&
+                            before.FontTintAndShade.HasValue)
+                            shape.TextFrame.TextRange.Font.Color
+                                .TintAndShade = (float)before
+                                .FontTintAndShade.Value;
+                        break;
+                    case "FontBrightness":
+                        if (before.FontThemeColor > 0 &&
+                            before.FontBrightness.HasValue)
+                            shape.TextFrame.TextRange.Font.Color
+                                .Brightness = (float)before
+                                .FontBrightness.Value;
+                        break;
+                    case "TextOrientation":
+                        shape.TextFrame.Orientation =
+                            (Office.MsoTextOrientation)
+                                before.TextOrientation;
+                        break;
+                    case "TextVerticalAnchor":
+                        shape.TextFrame.VerticalAnchor =
+                            (Office.MsoVerticalAnchor)
+                                before.TextVerticalAnchor;
+                        break;
+                    case "TextWordWrap":
+                        shape.TextFrame.WordWrap =
+                            TriStateOf(before.TextWordWrap);
+                        break;
+                    case "TextColumnCount":
+                        shape.TextFrame2.Column.Number =
+                            before.TextColumnCount;
+                        break;
+                    case "TextColumnSpacing":
+                        shape.TextFrame2.Column.Spacing =
+                            (float)before.TextColumnSpacing;
+                        break;
+                    case "ShapeTitle":
+                        shape.Title = before.ShapeTitle ?? "";
+                        break;
+                    case "ShapeDecorative":
+                        ((dynamic)shape).Decorative =
+                            TriStateOf(before.ShapeDecorative);
+                        break;
+                    case "ThreeDBevelTopDepth":
+                        shape.ThreeD.BevelTopDepth =
+                            (float)before.ThreeDBevelTopDepth.Value;
+                        break;
+                    case "ThreeDBevelTopInset":
+                        shape.ThreeD.BevelTopInset =
+                            (float)before.ThreeDBevelTopInset.Value;
+                        break;
+                    case "ThreeDBevelBottomDepth":
+                        shape.ThreeD.BevelBottomDepth =
+                            (float)before.ThreeDBevelBottomDepth.Value;
+                        break;
+                    case "ThreeDBevelBottomInset":
+                        shape.ThreeD.BevelBottomInset =
+                            (float)before.ThreeDBevelBottomInset.Value;
+                        break;
+                    case "ThreeDContourWidth":
+                        shape.ThreeD.ContourWidth =
+                            (float)before.ThreeDContourWidth.Value;
+                        break;
+                    case "ThreeDFieldOfView":
+                        shape.ThreeD.FieldOfView =
+                            (float)before.ThreeDFieldOfView.Value;
+                        break;
+                    case "ThreeDLightingAngle":
+                        shape.ThreeD.LightAngle =
+                            (float)before.ThreeDLightingAngle.Value;
+                        break;
+                    case "ThreeDZ":
+                        shape.ThreeD.Z =
+                            (float)before.ThreeDZ.Value;
+                        break;
+                    case "ThreeDExtrusionColorType":
+                        shape.ThreeD.ExtrusionColorType =
+                            (Office.MsoExtrusionColorType)before.ThreeDExtrusionColorType;
+                        break;
+                    case "ThreeDPresetCamera":
+                        shape.ThreeD.SetPresetCamera(
+                            (Office.MsoPresetCamera)before.ThreeDPresetCamera);
+                        break;
+                    case "ThreeDPresetLighting":
+                        shape.ThreeD.PresetLighting =
+                            (Office.MsoLightRigType)before.ThreeDPresetLighting;
+                        break;
+                    case "ThreeDPresetLightingDirection":
+                        shape.ThreeD.PresetLightingDirection =
+                            (Office.MsoPresetLightingDirection)before.ThreeDPresetLightingDirection;
+                        break;
+                    case "ThreeDPresetExtrusionDirection":
+                        shape.ThreeD.SetExtrusionDirection(
+                            (Office.MsoPresetExtrusionDirection)before.ThreeDPresetExtrusionDirection);
+                        break;
+                    case "ThreeDProjectText":
+                        shape.ThreeD.ProjectText =
+                            TriStateOf(before.ThreeDProjectText);
+                        break;
+                    case "ThreeDPerspective":
+                        shape.ThreeD.Perspective =
+                            TriStateOf(before.ThreeDPerspective);
                         break;
                     case "HorizontalFlip":
                         if (TriState(shape.HorizontalFlip) != before.HorizontalFlip)
@@ -4934,7 +4934,7 @@ namespace OMNIX.Core.Context
                             "Speaker-notes placeholder is unavailable on this slide.", toolName,
                             "Use a presentation/slide layout with a standard notes body placeholder.");
                     noteShape.TextFrame.TextRange.Text = notes;
-                    ApplyScriptTextDesign(noteShape, notes);
+                    PowerPointMasterCom.ApplyScriptTextDesign(noteShape, notes);
                     if (!PowerPointFidelity.SameText(
                             noteShape.TextFrame.TextRange.Text, notes))
                         throw new InvalidOperationException(
@@ -5195,7 +5195,7 @@ namespace OMNIX.Core.Context
                             slideImage = noteShape
                                 .PlaceholderFormat.Type ==
                                 Ppt.PpPlaceholderType
-                                    .ppPlaceholderSlideImage;
+                                    .ppPlaceholderPicture;
                         }
                         catch { }
                         if (slideImage) continue;
@@ -5335,8 +5335,8 @@ namespace OMNIX.Core.Context
                 {
                     int captured = slot;
                     sb.Append(SlideHashText(() =>
-                        slide.ColorScheme.Colors(
-                            (Ppt.PpColorSchemeIndex)captured)
+                        slide.ColorScheme[
+                            (Ppt.PpColorSchemeIndex)captured]
                             .RGB.ToString(inv))).Append(',');
                 }
                 sb.Append('\n');
@@ -5350,7 +5350,7 @@ namespace OMNIX.Core.Context
                     sb.Append("comment|")
                       .Append(comment.Author ?? "").Append('|')
                       .Append(SlideHashText(
-                          () => comment.Initials)).Append('|')
+                          () => comment.AuthorInitials)).Append('|')
                       .Append(SlideHashText(() =>
                           comment.DateTime.ToString(inv)))
                       .Append('|')
@@ -5377,17 +5377,19 @@ namespace OMNIX.Core.Context
                 sb.Append("design|")
                   .Append(SlideHashText(() =>
                       slide.Design.SlideMaster.Theme
-                          .ThemeColorScheme.Name)).Append('|')
+                          .ThemeColorScheme.Count.ToString(inv))).Append('|')
                   .Append(SlideHashText(() =>
                       slide.Design.SlideMaster.Theme
-                          .ThemeFontScheme.Name)).Append('|');
+                          .ThemeFontScheme.MajorFont.Item(
+                              Office.MsoFontLanguageIndex
+                                  .msoThemeLatin).Name)).Append('|');
                 for (int slot = 1; slot <= 12; slot++)
                 {
                     int captured = slot;
                     sb.Append(SlideHashText(() =>
                         slide.Design.SlideMaster.Theme
                             .ThemeColorScheme.Colors(
-                                (Office.MsoThemeColorIndex)captured)
+                                (Office.MsoThemeColorSchemeIndex)captured)
                             .RGB.ToString(inv))).Append(',');
                 }
                 sb.Append('|');
@@ -5515,7 +5517,7 @@ namespace OMNIX.Core.Context
               .Append(SlideHashText(() => shape.Title))
               .Append('|')
               .Append(SlideHashText(() =>
-                  ((int)shape.Decorative).ToString(inv)))
+                  ((int)((dynamic)shape).Decorative).ToString(inv)))
               .Append('|')
               .Append(SlideHashText(() =>
                   ((int)shape.LockAspectRatio).ToString(inv)))
@@ -5693,10 +5695,10 @@ namespace OMNIX.Core.Context
                       line.BackColor.RGB.ToString(inv)))
                   .Append('|')
                   .Append(SlideHashText(() =>
-                      ((int)line.Cap).ToString(inv)))
+                      ((int)((dynamic)line).Cap).ToString(inv)))
                   .Append('|')
                   .Append(SlideHashText(() =>
-                      ((int)line.Join).ToString(inv)));
+                      ((int)((dynamic)line).Join).ToString(inv)));
                 if (line.Visible == Office.MsoTriState.msoTrue)
                     sb.Append('|')
                       .Append(line.ForeColor.RGB.ToString(inv))
@@ -5715,10 +5717,10 @@ namespace OMNIX.Core.Context
                       // were unhashed (db0407d27).
                       .Append('|')
                       .Append(SlideHashText(() =>
-                          ((int)line.Cap).ToString(inv)))
+                          ((int)((dynamic)line).Cap).ToString(inv)))
                       .Append('|')
                       .Append(SlideHashText(() =>
-                          ((int)line.Join).ToString(inv)))
+                          ((int)((dynamic)line).Join).ToString(inv)))
                       .Append('|')
                       .Append(SlideHashText(() =>
                           ((int)line.BeginArrowheadLength)
@@ -5794,7 +5796,7 @@ namespace OMNIX.Core.Context
             // table/group shapes record "na" on both sides.
             sb.Append("textframe2|")
               .Append(SlideHashText(() =>
-                  shape.TextFrame2.Column.Count
+                  shape.TextFrame2.Column.Number
                       .ToString(inv))).Append('|')
               .Append(SlideHashText(() =>
                   shape.TextFrame2.Column.Spacing
@@ -5928,7 +5930,7 @@ namespace OMNIX.Core.Context
                       .ToString(inv)))
               .Append('|')
               .Append(SlideHashText(() =>
-                  shape.ThreeD.LightingAngle
+                  shape.ThreeD.LightAngle
                       .ToString("F2", inv)))
               .Append('|')
               .Append(SlideHashText(() =>
@@ -6024,7 +6026,7 @@ namespace OMNIX.Core.Context
                         for (int c = 1; c <= table.Columns; c++)
                         {
                             var cell = shape.Table.Cell(r, c);
-                            var cellFill = cell.Fill;
+                            var cellFill = cell.Shape.Fill;
                             sb.Append("cellfill|")
                               .Append(r.ToString(inv)).Append(',')
                               .Append(c.ToString(inv)).Append('|')
@@ -6153,11 +6155,11 @@ namespace OMNIX.Core.Context
                                           .ToString("F3", inv)))
                                   .Append(',')
                                   .Append(SlideHashText(() =>
-                                      ((int)border.Cap)
+                                      ((int)((dynamic)border).Cap)
                                           .ToString(inv)))
                                   .Append(',')
                                   .Append(SlideHashText(() =>
-                                      ((int)border.Join)
+                                      ((int)((dynamic)border).Join)
                                           .ToString(inv)));
                             }
                             // Cell run formatting: bolding/
@@ -6290,7 +6292,7 @@ namespace OMNIX.Core.Context
                   .Append('|')
                   .Append(SlideHashText(() =>
                       font.Color.RGB.ToString(inv))).Append('|')
-                  .Append(font.NameEastAsian ?? "").Append('|')
+                  .Append(font.NameFarEast ?? "").Append('|')
                   .Append(font.NameOther ?? "").Append('|')
                   .Append(SlideHashText(() =>
                       font.BaselineOffset.ToString("F3", inv)))
@@ -6365,8 +6367,8 @@ namespace OMNIX.Core.Context
                           .HangingPunctuation).ToString(inv)));
                 // Font2 particles over the same run span
                 // (db0437d27 shape runs; cells/notes now too).
-                var font2 = shape.TextFrame2.TextRange.Characters(
-                    run.Start, runText.Length).Font;
+                var font2 = shape.TextFrame2.TextRange.Characters[
+                    run.Start, runText.Length].Font;
                 sb.Append('|')
                   .Append(SlideHashText(() =>
                       ((int)font2.Allcaps).ToString(inv))).Append('|')
@@ -6422,7 +6424,7 @@ namespace OMNIX.Core.Context
                           .ToString("F2", inv)))
                   .Append('|')
                   .Append(SlideHashText(() =>
-                      ((int)font2.WordArtFormat).ToString(inv)))
+                      ((int)font2.WordArtformat).ToString(inv)))
                   .Append('|')
                   .Append(SlideHashText(() =>
                       ((int)font2.Equalize).ToString(inv)))
@@ -6431,15 +6433,15 @@ namespace OMNIX.Core.Context
                   .Append('|')
                   .Append(SlideHashText(() =>
                       font2.NameComplexScript)).Append('|')
-                  .Append(SlideHashText(() => font2.NameEastAsian))
+                  .Append(SlideHashText(() => font2.NameFarEast))
                   .Append('|')
                   .Append(SlideHashText(() => font2.NameOther))
                   .Append('|')
                   .Append(SlideHashText(() =>
-                      ((int)font2.LanguageID).ToString(inv)))
+                      ((int)((dynamic)font2).LanguageID).ToString(inv)))
                   .Append('|')
                   .Append(SlideHashText(() =>
-                      font2.SoftEdge.Radius.ToString("F2", inv)))
+                      ((int)font2.SoftEdgeFormat).ToString(inv)))
                   .Append('|')
                   // ParagraphFormat2 particles (db0537d27):
                   // indent/tab-stop-only edits kept the hash.

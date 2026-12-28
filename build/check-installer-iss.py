@@ -28,6 +28,18 @@ This gate simulates the two ISCC stages that produced those failures:
    unknown (typo'd) support functions, and use-before-declaration
    (Pascal Script has no forward declarations here).
 
+3. Prefixed Inno constants and CustomMessages: {code:Fn} must name a
+   declared function Fn(Param: String): String, {%ENV} must be on
+   the environment allowlist (a typo'd name expands to empty, the
+   round-12 {userprofile} failure one syntax over), {reg:...} must
+   have a sane hive\\subkey,value shape, {cm:Name,args} and every
+   CustomMessage('Name') / FmtMessage(CustomMessage('Name'), [...])
+   use must exist and pass exactly as many arguments as the message
+   has %1..%n placeholders (a bare CustomMessage of a placeholder
+   message would print %1 literally), unknown {prefix:...} forms
+   fail closed, and a defined-but-unused CustomMessage fails unless
+   it is on the reasoned allowlist below.
+
 What this can NOT prove (only ISCC on Windows can): the real ISPP/
 Pascal Script compiler accepting every construct, [Setup]/[Files]
 directive validity, payload/icon/language file presence, compression,
@@ -359,6 +371,54 @@ ROPS_SPECIALS = {"high", "low", "sizeof", "succ", "pred", "inc", "dec",
 ALLOWED_CONSTANTS = {"app", "tmp", "sys", "cmd", "localappdata",
                      "pf32", "pf64", "userappdata", "commonprograms",
                      "userprograms", "group", "uninstallexe", "userdesktop"}
+# {%ENV} names this script may expand (compared lower-cased; Windows
+# environment names are case-insensitive). Inno expands an unknown
+# or misspelled name to empty WITHOUT an error, so a typo such as
+# {%USERPROFLE} would silently produce a root-relative path -- the
+# same failure shape as the round-12 {userprofile} abort, one syntax
+# over. Keep this list to names actually used; adding a name is a
+# deliberate one-line checker change. {%CommonProgramFiles} and
+# {%CommonProgramFiles(x86)} locate the shared Office components;
+# the (x86) suffix is why the scan below matches [^}]+, not \w+.
+ALLOWED_ENV_CONSTANTS = {"userprofile", "username", "sessionname",
+                         "commonprogramfiles", "commonprogramfiles(x86)",
+                         "temp", "tmp"}
+# Registry hives Inno accepts in {reg:HIVE\Subkey,Value|Default}.
+REG_HIVES = {"hkcr", "hkcu", "hklm", "hku", "hkcc", "hka"}
+# Defined-but-unused [CustomMessages], grandfathered with reasons.
+# A NEW unused message fails the gate (dead bilingual copy drifts
+# out of sync with the flow that replaced it); an entry here that
+# becomes used, or whose message is deleted, also fails, so this
+# list can only shrink. PrepareDowngradeBlocked was the seventh
+# unused message and was deleted outright instead (nothing pinned
+# it; DowngradeBlocked is the live downgrade refusal).
+UNUSED_CUSTOM_MESSAGES = {
+    "officeopenretry":
+        "legacy Retry prompt; superseded by CloseOfficeToUpdate "
+        "(update flow) and PrepareOfficeOpenCancelled "
+        "(PrepareToInstall), neither of which offers Retry",
+    "verificationfailed":
+        "superseded by InstallVerifyFailed, which adds the "
+        "send-this-bug-file line",
+    "installedok":
+        "superseded by the InstalledFor + InstallReady composition "
+        "shown after a verified install",
+    "trustpending":
+        "superseded by InstallTrustPending, which states it is not "
+        "a failed install",
+    "uninstallresidue":
+        "superseded by UninstallResidueSaved / "
+        "UninstallResidueUnsaved, which name the report location",
+    "uninstallresiduefolders":
+        "superseded by UninstallLockedFolders; still pinned by "
+        "SecurityBughuntTests.cs (installer.Contains), so removal "
+        "needs that test updated first",
+}
+# Union of CustomMessage names used across the Lite and Offline
+# expansions checked in main() (branch-specific messages are used
+# in only one of them, so unused detection must not run per
+# scenario).
+USED_CUSTOM_MESSAGES = set()
 KEYWORDS = {"if", "then", "else", "while", "for", "to", "downto", "do",
             "and", "or", "not", "div", "mod", "shr", "shl", "begin",
             "end", "var", "const", "function", "procedure", "exit",
@@ -477,6 +537,85 @@ def split_args(text, open_paren):
         elif ch == "," and depth == 1:
             args.append(text[start:i].strip())
             start = i + 1
+        i += 1
+    return None, None
+
+
+def parse_custom_messages(lines, label):
+    """[CustomMessages] of an expanded (or raw) script:
+    lower-name -> (display name, placeholder arity, where).
+    Arity is the highest %<digit> placeholder; %n is a newline and
+    %% a literal percent, neither is an argument. The bilingual
+    messages repeat %1 in the Persian half, which FmtMessage fills
+    from the same argument, so arity is the max index, not a count
+    of occurrences."""
+    messages = {}
+    in_msgs = False
+    for where, text in lines:
+        if re.match(r"\s*\[.+\]\s*$", text):
+            in_msgs = text.strip().lower() == "[custommessages]"
+            continue
+        if not in_msgs:
+            continue
+        mm = re.match(r"\s*(?:[A-Za-z_]+\.)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$", text)
+        if not mm:
+            if text.strip() and not text.lstrip().startswith(";"):
+                fail("[%s] %s: unparsable [CustomMessages] line: %s"
+                     % (label, where, text.strip()[:80]))
+            continue
+        name, body = mm.group(1), mm.group(2)
+        placeholders = sorted({int(p) for p in
+                               re.findall(r"%(\d+)", body.replace("%%", ""))})
+        stray = re.sub(r"%%|%n|%\d+", "", body)
+        if "%" in stray:
+            fail("[%s] %s: CustomMessage %s contains a stray '%%' "
+                 "(only %%n, %%%% and %%<digit> placeholders are "
+                 "defined; a literal percent must be %%%%)"
+                 % (label, where, name))
+        arity = placeholders[-1] if placeholders else 0
+        if placeholders != list(range(1, arity + 1)):
+            fail("[%s] %s: CustomMessage %s placeholders %s are not "
+                 "contiguous from %%1" % (label, where, name, placeholders))
+        if name.lower() in messages:
+            fail("[%s] %s: duplicate CustomMessage %s" % (label, where, name))
+        messages[name.lower()] = (name, arity, where)
+    return messages
+
+
+def count_array_elements(text, open_bracket):
+    """Element count of a Pascal array literal text[open_bracket]=='[',
+    respecting string literals and nested ()/[]. Returns
+    (count, index_after_close) or (None, None)."""
+    depth = 0
+    commas = 0
+    has_content = False
+    i = open_bracket
+    while i < len(text):
+        ch = text[i]
+        if ch == "'":
+            has_content = True
+            i += 1
+            while i < len(text):
+                if text[i] == "'":
+                    if i + 1 < len(text) and text[i + 1] == "'":
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch in "([{":
+            depth += 1
+            if depth > 1:
+                has_content = True
+        elif ch in ")]}":
+            depth -= 1
+            if depth == 0:
+                return (commas + 1 if has_content else 0), i + 1
+        elif ch == "," and depth == 1:
+            commas += 1
+        elif not ch.isspace():
+            has_content = True
         i += 1
     return None, None
 
@@ -668,6 +807,12 @@ def check_code(lines, label):
     # [UninstallDelete] included, not only ExpandConstant in [Code])
     # must be a canonical Inno constant. This is the class that let
     # {appdata} reach ISCC on CI while local preflight stayed green.
+    # Prefixed forms ({code:}, {%ENV}, {reg:}, {cm:}) are validated
+    # too: they used to match no pattern here at all, so a typo'd
+    # {%USERPROFLE} or {code:NoSuchFunction} stayed green locally
+    # and failed (or silently expanded empty) only on Windows.
+    # [^}]+ (not \w+) so {%CommonProgramFiles(x86)} parses whole.
+    defined_msgs = parse_custom_messages(lines, label)
     for where, text in lines:
         if text.lstrip().startswith(";"):
             continue
@@ -675,22 +820,136 @@ def check_code(lines, label):
             if cm.group(1).lower() not in ALLOWED_CONSTANTS:
                 fail("[%s] %s: {%s} is not an allowed "
                      "canonical Inno constant" % (label, where, cm.group(1)))
-    # CustomMessage('Name') must exist in [CustomMessages].
-    defined_msgs = set()
-    in_msgs = False
-    for _, text in lines:
-        if re.match(r"\s*\[.+\]\s*$", text):
-            in_msgs = text.strip().lower() == "[custommessages]"
-            continue
-        if in_msgs:
-            mm = re.match(r"\s*(?:[A-Za-z_]+\.)?([A-Za-z_][A-Za-z0-9_]*)\s*=", text)
-            if mm:
-                defined_msgs.add(mm.group(1).lower())
-    for where, text in code:
-        for cm in re.finditer(r"CustomMessage\(\s*'([A-Za-z_][A-Za-z0-9_]*)'", text):
-            if cm.group(1).lower() not in defined_msgs:
-                fail("[%s] %s: CustomMessage('%s') has no [CustomMessages] entry"
+        for cm in re.finditer(r"\{([A-Za-z][A-Za-z0-9_]*):([^}]+)\}", text):
+            prefix, inner = cm.group(1).lower(), cm.group(2)
+            if prefix == "code":
+                fm = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)(\|.*)?", inner)
+                if not fm:
+                    fail("[%s] %s: malformed {code:%s} (want "
+                         "{code:FunctionName} or {code:FunctionName|param})"
+                         % (label, where, inner))
+                    continue
+                fn = functions.get(fm.group(1).lower())
+                if fn is None:
+                    fail("[%s] %s: {code:%s} names no function declared "
+                         "in [Code]" % (label, where, fm.group(1)))
+                elif (len(fn["params"]) != 1
+                        or fn["params"][0][1].lower() != "string"
+                        or fn["params"][0][2]
+                        or (fn["ret"] or "").lower() != "string"):
+                    fail("[%s] %s: {code:%s} target must be declared "
+                         "function %s(Param: String): String"
+                         % (label, where, fm.group(1), fm.group(1)))
+            elif prefix == "cm":
+                parts = inner.split(",")
+                name = parts[0].strip()
+                if name.lower() not in defined_msgs:
+                    fail("[%s] %s: {cm:%s} has no [CustomMessages] entry"
+                         % (label, where, name))
+                else:
+                    USED_CUSTOM_MESSAGES.add(name.lower())
+                    arity = defined_msgs[name.lower()][1]
+                    if len(parts) - 1 != arity:
+                        fail("[%s] %s: {cm:%s,...} passes %d argument(s) "
+                             "but the message has %d placeholder(s)"
+                             % (label, where, name, len(parts) - 1, arity))
+            elif prefix == "reg":
+                head = inner.split("|", 1)[0]
+                rm = re.fullmatch(r"([A-Za-z]+)\\([^,]+),([^,]*)", head)
+                if not rm or rm.group(1).lower() not in REG_HIVES:
+                    fail("[%s] %s: malformed {reg:%s} (want "
+                         "{reg:HIVE\\Subkey,ValueName|Default} with HIVE "
+                         "one of HKCR/HKCU/HKLM/HKU/HKCC/HKA)"
+                         % (label, where, inner))
+                elif rm.group(2).strip().strip("\\") != rm.group(2).strip() \
+                        or not rm.group(2).strip():
+                    fail("[%s] %s: {reg:%s} subkey must be non-empty "
+                         "without leading/trailing backslash"
+                         % (label, where, inner))
+            else:
+                fail("[%s] %s: {%s:...} is not a validated Inno "
+                     "constant prefix (code/cm/reg/{%%ENV} only); "
+                     "extend this checker deliberately before using it"
                      % (label, where, cm.group(1)))
+        for cm in re.finditer(r"\{%([^}]+)\}", text):
+            env_name = cm.group(1).split("|", 1)[0].strip()
+            if env_name.lower() not in ALLOWED_ENV_CONSTANTS:
+                fail("[%s] %s: {%%%s} is not on the environment "
+                     "allowlist (Inno expands an unknown name to "
+                     "empty silently; add it to ALLOWED_ENV_CONSTANTS "
+                     "deliberately if it is real)"
+                     % (label, where, env_name))
+    # CustomMessage('Name') must exist in [CustomMessages], and its
+    # placeholder arity must match the use: FmtMessage(CustomMessage
+    # ('Name'), [args]) passes len(args); a bare CustomMessage passes
+    # none, so a placeholder message used bare would show %1 raw.
+    code_text = "\n".join(t for _, t in code)
+    code_offsets = []
+    offset = 0
+    for where, text in code:
+        code_offsets.append((offset, where))
+        offset += len(text) + 1
+
+    def code_where(idx):
+        result = code_offsets[0][1] if code_offsets else "?"
+        for start, where in code_offsets:
+            if start <= idx:
+                result = where
+            else:
+                break
+        return result
+
+    fmt_spans = []
+    for fm in re.finditer(r"(?<![\w.])FmtMessage[ \t]*\(", code_text):
+        where = code_where(fm.start())
+        head = re.match(r"[ \t\r\n]*CustomMessage[ \t]*\([ \t]*"
+                        r"'([A-Za-z_][A-Za-z0-9_]*)'[ \t]*\)[ \t]*,[ \t]*\[",
+                        code_text[fm.end():])
+        if not head:
+            fail("[%s] %s: FmtMessage first argument is not a literal "
+                 "CustomMessage('Name'); placeholder arity cannot be "
+                 "verified" % (label, where))
+            continue
+        name = head.group(1)
+        bracket = fm.end() + head.end() - 1
+        argc, close = count_array_elements(code_text, bracket)
+        fmt_spans.append((fm.start(), close if close else bracket))
+        if name.lower() not in defined_msgs:
+            fail("[%s] %s: CustomMessage('%s') has no [CustomMessages] entry"
+                 % (label, where, name))
+            continue
+        USED_CUSTOM_MESSAGES.add(name.lower())
+        arity = defined_msgs[name.lower()][1]
+        if argc is None:
+            fail("[%s] %s: unbalanced FmtMessage argument array for %s"
+                 % (label, where, name))
+        elif argc != arity:
+            fail("[%s] %s: FmtMessage(CustomMessage('%s'), [...]) passes "
+                 "%d argument(s) but the message has %d placeholder(s)"
+                 % (label, where, name, argc, arity))
+    for cm in re.finditer(r"(?<![\w.])CustomMessage[ \t]*\(", code_text):
+        if any(start <= cm.start() < end for start, end in fmt_spans):
+            continue
+        where = code_where(cm.start())
+        nm = re.match(r"[ \t]*'([A-Za-z_][A-Za-z0-9_]*)'[ \t]*\)",
+                      code_text[cm.end():])
+        if not nm:
+            fail("[%s] %s: CustomMessage argument is not a literal "
+                 "message name; existence/arity cannot be verified"
+                 % (label, where))
+            continue
+        name = nm.group(1)
+        if name.lower() not in defined_msgs:
+            fail("[%s] %s: CustomMessage('%s') has no [CustomMessages] entry"
+                 % (label, where, name))
+            continue
+        USED_CUSTOM_MESSAGES.add(name.lower())
+        arity = defined_msgs[name.lower()][1]
+        if arity:
+            fail("[%s] %s: CustomMessage('%s') used bare but the "
+                 "message has %d placeholder(s); wrap it in "
+                 "FmtMessage(..., [...]) or %%1 prints literally"
+                 % (label, where, name, arity))
 
     # Every call site.
     call_re = re.compile(r"(?<![\w.])([A-Za-z_][A-Za-z0-9_]*)[ \t]*\(")
@@ -856,6 +1115,33 @@ def check_uninstall_completeness():
                      "(v0.2 form, optional -smoke)" % (where, value))
 
 
+def check_unused_custom_messages():
+    """Defined-but-unused [CustomMessages] (union over the Lite and
+    Offline expansions in USED_CUSTOM_MESSAGES): dead bilingual copy
+    drifts from the flow that replaced it, so a new unused message
+    fails unless allowlisted with a reason in
+    UNUSED_CUSTOM_MESSAGES; a stale allowlist entry (message deleted
+    or now used) fails too, so the list only shrinks."""
+    raw = [("installer.iss:%d" % n, line) for n, line in enumerate(
+        INSTALLER.read_text(encoding="utf-8-sig").splitlines(), 1)]
+    defined = parse_custom_messages(raw, "raw")
+    for lower, (name, _arity, where) in sorted(defined.items()):
+        if lower not in USED_CUSTOM_MESSAGES \
+                and lower not in UNUSED_CUSTOM_MESSAGES:
+            fail("%s: CustomMessage %s is defined but never used; "
+                 "delete it or allowlist it with a reason in "
+                 "UNUSED_CUSTOM_MESSAGES" % (where, name))
+    for lower in sorted(UNUSED_CUSTOM_MESSAGES):
+        if lower not in defined:
+            fail("UNUSED_CUSTOM_MESSAGES entry %s is stale: no such "
+                 "[CustomMessages] entry; remove the allowlist entry"
+                 % lower)
+        elif lower in USED_CUSTOM_MESSAGES:
+            fail("UNUSED_CUSTOM_MESSAGES entry %s is stale: the "
+                 "message is used now; remove the allowlist entry"
+                 % defined[lower][0])
+
+
 def main():
     if not INSTALLER.exists() or not RUNTIME.exists():
         print("FAIL: installer.iss / runtime-policy.iss not found under %s" % ROOT)
@@ -867,6 +1153,7 @@ def main():
     # (the #ifdef branches differ; both must compile-shape cleanly).
     check_code(expanded["lite-smoke"], "lite-smoke")
     check_code(expanded["offline-release"], "offline-release")
+    check_unused_custom_messages()
     check_uninstall_completeness()
     if FAILURES:
         print("FAIL: installer.iss preflight (%d problem(s))" % len(FAILURES))
@@ -874,7 +1161,9 @@ def main():
             print(" -", problem)
         return 1
     print("OK: installer.iss ISPP expansion (Lite/Offline x 0.2/0.2-smoke, "
-          "quoted-caller, defaults) + Pascal Script signature/type shape")
+          "quoted-caller, defaults) + Pascal Script signature/type shape "
+          "+ prefixed constants ({code:}/{%ENV}/{reg:}/{cm:}) and "
+          "CustomMessage existence/arity/unused checks")
     return 0
 
 

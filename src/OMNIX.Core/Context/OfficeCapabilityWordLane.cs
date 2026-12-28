@@ -43,7 +43,7 @@ namespace OMNIX.Core.Context
             }
             catch { }
             string initials = "";
-            try { initials = comment.Initials ?? ""; }
+            try { initials = comment.Initial ?? ""; }
             catch { }
             string date = "";
             try
@@ -1026,7 +1026,7 @@ namespace OMNIX.Core.Context
             // Latin, other-script and complex-script proofing
             // languages all follow the direction plan.
             sel.Range.LanguageIDOther = (Word.WdLanguageID)plan.LanguageId;
-            sel.Range.LanguageIDBi = (Word.WdLanguageID)plan.LanguageId;
+            try { ((dynamic)sel.Range).LanguageIDBi = (Word.WdLanguageID)plan.LanguageId; } catch { /* pre-LanguageIDBi Word */ }
             if (plan.FontName != null)
             {
                 sel.Font.Name = plan.FontName;

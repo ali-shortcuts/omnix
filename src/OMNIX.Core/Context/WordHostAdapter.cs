@@ -1355,7 +1355,7 @@ namespace OMNIX.Core.Context
                     range.Font.ItalicBi.ToString(inv),
                     ((int)range.Font.Underline).ToString(inv),
                     ((int)range.HighlightColorIndex).ToString(inv),
-                    range.Font.Strikethrough.ToString(inv),
+                    range.Font.StrikeThrough.ToString(inv),
                     para.Format.SpaceBefore.ToString("F2", inv),
                     para.Format.LeftIndent.ToString("F2", inv),
                     para.Format.RightIndent.ToString("F2", inv),
@@ -1418,7 +1418,7 @@ namespace OMNIX.Core.Context
                     WordSafeText(() => para.Format.SpaceAfterAuto
                         .ToString(inv)),
                     WordSafeText(() =>
-                        para.Format.ContextualSpacing
+                        ((dynamic)para.Format).ContextualSpacing
                             .ToString(inv)),
                     WordSafeText(() => para.Format.MirrorIndents
                         .ToString(inv)),
@@ -1479,7 +1479,7 @@ namespace OMNIX.Core.Context
                     // (db0807d27) was unsigned: changing only
                     // LanguageIDBi kept the guard signature.
                     WordSafeText(() =>
-                        ((int)range.LanguageIDBi).ToString(inv)),
+                        ((int)((dynamic)range).LanguageIDBi).ToString(inv)),
                     WordSafeText(() =>
                         range.NoProofing.ToString(inv))
                 });
@@ -1610,7 +1610,7 @@ namespace OMNIX.Core.Context
                         WordSafeText(() =>
                             font.Subscript.ToString(inv)),
                         WordSafeText(() =>
-                            font.Strikethrough.ToString(inv)),
+                            font.StrikeThrough.ToString(inv)),
                         WordSafeText(() =>
                             font.AllCaps.ToString(inv)),
                         WordSafeText(() =>
@@ -1658,7 +1658,7 @@ namespace OMNIX.Core.Context
                             ((int)character.LanguageID)
                                 .ToString(inv)),
                         WordSafeText(() =>
-                            ((int)character.LanguageIDBi)
+                            ((int)((dynamic)character).LanguageIDBi)
                                 .ToString(inv)),
                         WordSafeText(() =>
                             character.NoProofing.ToString(inv))

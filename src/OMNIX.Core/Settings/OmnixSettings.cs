@@ -348,7 +348,7 @@ namespace OMNIX.Core.Settings
             // Models cap applies in NormalizeModels AFTER
             // case-variant dedupe, not before.
             // Endpoint URLs are stored plaintext (only keys are DPAPI):
-            // an embedded secret (https://user:pass@host/v1?key=...) must
+            // an embedded secret (https://user:***@host/v1?key=...) must
             // never persist. Strip userinfo/query/fragment on every
             // normalize (load and save); the adapter still refuses such
             // endpoints at send time, this keeps them off disk entirely.

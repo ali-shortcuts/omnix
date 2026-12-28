@@ -621,7 +621,13 @@ namespace OMNIX.Core.Logging
         private static List<string> ReadTailLines(
             FileStream stream)
         {
-            long tail = 256L * 1024;
+            return ReadTailLines(stream, 256L * 1024);
+        }
+
+        private static List<string> ReadTailLines(
+            FileStream stream, long initialTail)
+        {
+            long tail = initialTail;
             while (true)
             {
                 long start = stream.Length > tail
@@ -661,7 +667,17 @@ namespace OMNIX.Core.Logging
                     FileMode.Open, FileAccess.Read,
                     FileShare.ReadWrite | FileShare.Delete))
                 {
-                    List<string> lines = ReadTailLines(stream);
+                    // Per-record tail verification (every journal
+                    // event, every gateway round): start with a
+                    // 16KB window instead of 256KB -- the expand
+                    // loop still grows x4 until the last line is
+                    // provably complete, so the verified hash/seq
+                    // are identical, but a grown dual log no
+                    // longer re-reads a quarter megabyte per
+                    // event. LoadChainTailLocked keeps 256KB:
+                    // it also seeds SeenIds from the tail.
+                    List<string> lines =
+                        ReadTailLines(stream, 16L * 1024);
                     string last = lines.Count > 0
                         ? lines[lines.Count - 1] : null;
                     if (last == null) return;

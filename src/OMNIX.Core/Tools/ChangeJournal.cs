@@ -326,7 +326,7 @@ namespace OMNIX.Core.Tools
         public double? ThreeDFieldOfView;
         public double? ThreeDLightingAngle;
         public double? ThreeDZ;
-        public int ShapeTitle = -1;
+        public string ShapeTitle; // alt-text title (string in PIA 15, not tri-state)
         public int ShapeDecorative = -1;
     }
 

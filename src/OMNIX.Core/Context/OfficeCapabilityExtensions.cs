@@ -442,7 +442,7 @@ namespace OMNIX.Core.Context
             switch(id)
             {
                 case "selection.case": { string v=CapabilityArgs.S(a,"case","").Trim().ToLowerInvariant(); if(v!="upper"&&v!="lower"&&v!="title"&&v!="sentence") throw new ArgumentException("case must be upper, lower, title or sentence."); sel.Range.Case=v=="lower"?Word.WdCharacterCase.wdLowerCase:v=="title"?Word.WdCharacterCase.wdTitleWord:v=="sentence"?Word.WdCharacterCase.wdTitleSentence:Word.WdCharacterCase.wdUpperCase;return true; }
-                case "selection.language": { var lid=(Word.WdLanguageID)CapabilityArgs.I(a,"languageId",1033,0,99999); sel.Range.LanguageID=lid; sel.Range.LanguageIDOther=lid; sel.Range.LanguageIDBi=lid; return true; }
+                case "selection.language": { var lid=(Word.WdLanguageID)CapabilityArgs.I(a,"languageId",1033,0,99999); sel.Range.LanguageID=lid; sel.Range.LanguageIDOther=lid; try{ ((dynamic)sel.Range).LanguageIDBi=lid; }catch{} return true; }
                 case "paragraph.indent": { float? li=CapabilityArgs.Has(a,"left")?(float)CapabilityArgs.D(a,"left",0,-1000,1000):(float?)null; float? ri=CapabilityArgs.Has(a,"right")?(float)CapabilityArgs.D(a,"right",0,-1000,1000):(float?)null; float? fi=CapabilityArgs.Has(a,"firstLine")?(float)CapabilityArgs.D(a,"firstLine",0,-1000,1000):(float?)null; var p=sel.ParagraphFormat; if(li!=null)p.LeftIndent=li.Value; if(ri!=null)p.RightIndent=ri.Value; if(fi!=null)p.FirstLineIndent=fi.Value; return true; }
                 case "paragraph.pagination": { var p=sel.ParagraphFormat; if(CapabilityArgs.Has(a,"keepTogether"))p.KeepTogether=CapabilityArgs.B(a,"keepTogether",false)?-1:0; if(CapabilityArgs.Has(a,"keepWithNext"))p.KeepWithNext=CapabilityArgs.B(a,"keepWithNext",false)?-1:0; if(CapabilityArgs.Has(a,"pageBreakBefore"))p.PageBreakBefore=CapabilityArgs.B(a,"pageBreakBefore",false)?-1:0; return true; }
                 case "selection.shading": sel.Range.Shading.BackgroundPatternColor=(Word.WdColor)CapabilityArgs.ColorOle(CapabilityArgs.S(a,"color",""));return true;
@@ -572,13 +572,13 @@ namespace OMNIX.Core.Context
                                 numbers.RestartNumberingAtSection=restart;
                                 if(numbers.RestartNumberingAtSection!=restart) throw new InvalidOperationException("page.numbers restart read-back verification failed.");
                             }
-                            // ShowFirstPage lives on the primary
+                            // ShowFirstPageNumber lives on the primary
                             // footer collection; the first/even
                             // stories are handled by inclusion /
                             // PAGE-field removal above.
                             if(firstPage!=null&&kind=="primary") {
-                                numbers.ShowFirstPage=firstPage.Value;
-                                if(numbers.ShowFirstPage!=firstPage.Value) throw new InvalidOperationException("page.numbers firstPage read-back verification failed.");
+                                numbers.ShowFirstPageNumber=firstPage.Value;
+                                if(numbers.ShowFirstPageNumber!=firstPage.Value) throw new InvalidOperationException("page.numbers firstPage read-back verification failed.");
                             }
                             if(CapabilityArgs.Has(a,"format")) {
                                 var style=(Word.WdPageNumberStyle)ExcelCapabilityPlan.PageNumberStyleId(CapabilityArgs.S(a,"format",""));

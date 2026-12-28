@@ -1879,7 +1879,7 @@ namespace OMNIX.Core.Context
                     return TriEquals(a.ThreeDPerspective,
                         b.ThreeDPerspective);
                 case "ShapeTitle":
-                    return TriEquals(a.ShapeTitle, b.ShapeTitle);
+                    return string.Equals(a.ShapeTitle, b.ShapeTitle, StringComparison.Ordinal);
                 case "ShapeDecorative":
                     return TriEquals(a.ShapeDecorative,
                         b.ShapeDecorative);

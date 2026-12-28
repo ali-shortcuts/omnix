@@ -1,18 +1,20 @@
 # Training modes — OMNIX trains itself
 
-OMNIX's own parameters are trained on the bundled 4,072-record corpus
-(existing 1,851 + dedicated collector 2,221, embedded and searchable);
+OMNIX's own parameters are trained on the bundled 19,557-record corpus
+(existing 1,851 + dedicated collector 17,706, embedded and searchable);
 the external model is never retrained. Forty parametric modes plus
-twenty trainer exercise modes, each measured on a deterministic
-held-out split (3,264 train / 808 test, 165 skill labels) unless the
-mode defines its own protocol. IDF-weighted fa/en features with
+43 trainer exercise modes (839,364 exercises). The measurements below
+are the historical snapshot taken on the earlier 4,072-record corpus
+(deterministic held-out split: 3,264 train / 808 test, 165 skill
+labels) unless the mode defines its own protocol; they have not been
+re-measured on the current corpus. IDF-weighted fa/en features with
 Arabic-script folding (ي/ك/ZWNJ/digits). Training data is labels/counts
 only — never document values, names, amounts, or API keys. A trained
 hint never grants tools; governed execution is unchanged.
 
 ## Modes 1-9 (`TrainingModes.cs`)
 
-| # | Mode | Measured on 4,072 records |
+| # | Mode | Measured on 4,072 records (historical snapshot) |
 |---|------|---------------------------|
 | 1 | Supervised (multinomial Naive Bayes) | 72.3% held-out accuracy |
 | 2 | Contrastive margin perceptron (interleaved epochs) | 81.6% |
@@ -74,7 +76,7 @@ run outcomes.
 
 ## Trainer exercise modes (`TrainerExercises.cs`)
 
-Twenty-six exercise modes over all 4,072 records — 104,512 deterministic
+43 exercise modes over all 19,557 records — 839,364 deterministic
 exercises, curriculum-ordered, 5 folds, error weighting, spaced
 repetition and reward/UCB mode selection: recall, reverse,
 hard-negative, host-routing, version-gate, safety, composition,
@@ -85,5 +87,6 @@ multi-intent-split, tool-choice, error-recovery,
 rare-skill-routing, numeric-calibration, agent-mode, exact-context, full-excel-access. Hard negatives now
 come from the same skill (truly confusable), not random peers.
 
-Not yet proven: Windows CI and real Excel/Word/PowerPoint for this
-wave; publication waits for Ali's approval. No push was made.
+Not yet proven: real Excel/Word/PowerPoint behaviour (issue #53);
+the measurements above predate the current corpus and are kept as a
+labelled historical snapshot, not current-corpus results.

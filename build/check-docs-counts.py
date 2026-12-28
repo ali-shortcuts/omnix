@@ -20,6 +20,10 @@ claims (Latin and Persian digits):
   LaneCoverageTests does (engine/extensions/media descriptors plus
   the host-implicit Excel/Word/PowerPoint catalogs), per host, plus
   the high-risk/confirm-in-Edit subset from Tools.cs;
+- corpus records: counted from knowledge/excel-training-corpus.jsonl;
+- trainer exercises / exercise modes: not statically derivable, so
+  every claim must be one single value across all docs (a stale
+  second copy fails instead of blending in);
 - test total: with --test-log, parsed from the suite's own
   "== N passed, 0 failed ==" line; without it, all current mentions
   must still be one single value across fa+en (preflight mode).
@@ -57,6 +61,12 @@ def actual_keys():
     if counts["en"] != counts["fa"]:
         errors.append(f"localization dictionaries disagree: {counts}")
     return counts["en"]
+
+
+def actual_corpus():
+    path = ROOT / "knowledge/excel-training-corpus.jsonl"
+    return sum(1 for line in path.read_text(encoding="utf-8").splitlines()
+               if line.strip())
 
 
 def actual_capabilities():
@@ -166,6 +176,19 @@ PATTERNS = {
         rf"capabilities \({NUM}/{NUM}/{NUM}\)",
         r"Excel \u200f?([0-9\u06F0-\u06F9]+)\u060c Word \u200f?([0-9\u06F0-\u06F9]+)\u060c PowerPoint \u200f?([0-9\u06F0-\u06F9]+)",
     ],
+    "corpus": [
+        rf"(?<![0-9,])({GROUPED})-record corpus\b",
+        rf"(?<![0-9,])({GROUPED})[ \t]+records\b",
+        rf"\*\*({GROUPED}) records\*\*",
+    ],
+    "exercises": [
+        rf"(?<![0-9,])({GROUPED})\s+(?:deterministic\s+)?exercises\b",
+        rf"\(({GROUPED}) exercises\)",
+    ],
+    "exercise_modes": [
+        r"([0-9]+)[ \t]+(?:trainer[ \t]+)?exercise modes\b",
+        r"exercises in ([0-9]+) modes\b",
+    ],
     "keys": [
         rf"(?<![0-9,+≤]){NUM}[ \t]+"
         r"(?:localization keys|fa/en keys|keys fa\+en|fa\+en keys)\b",
@@ -204,6 +227,9 @@ HISTORICAL = {
     ("docs/REQUIREMENTS-TRACEABILITY.md", "keys", 228): 1,
     ("docs/REQUIREMENTS-TRACEABILITY.md", "keys", 311): 1,
     ("docs/REQUIREMENTS-TRACEABILITY.md", "keys", 328): 3,
+    # training-mode measurements are a labelled snapshot on the
+    # earlier corpus; current-corpus claims must use the actual
+    ("docs/TRAINING-MODES.md", "corpus", 4072): 2,
 }
 
 # Current claims that must exist (file, class) -> minimum occurrences,
@@ -229,6 +255,12 @@ REQUIRED = {
     ("docs/COMPETITOR-RESEARCH.md", "keys"): 2,
     ("docs/REQUIREMENTS-TRACEABILITY.md", "keys"): 1,
     ("docs/CAPABILITY-COVERAGE.md", "keys"): 1,
+    ("docs/CAPABILITY-10X.md", "corpus"): 1,
+    ("docs/CAPABILITY-10X.md", "exercises"): 1,
+    ("docs/CAPABILITY-10X.md", "exercise_modes"): 1,
+    ("docs/TRAINING-MODES.md", "corpus"): 1,
+    ("docs/TRAINING-MODES.md", "exercises"): 1,
+    ("docs/TRAINING-MODES.md", "exercise_modes"): 1,
 }
 
 
@@ -299,6 +331,7 @@ def main():
         "host_split": caps["per_host"],
         "hr_split": caps["hr_per_host"],
         "keys": keys,
+        "corpus": actual_corpus(),
     }
 
     actual_tests = None
@@ -318,6 +351,8 @@ def main():
     historical_seen = collections.Counter()
     current_counts = collections.Counter()
     test_values = collections.Counter()
+    agreed_values = {"exercises": collections.Counter(),
+                     "exercise_modes": collections.Counter()}
 
     for relative, cls, value, raw in claims:
         key = (relative, cls, value)
@@ -331,6 +366,10 @@ def main():
             if count != want:
                 errors.append(f"{relative}: {raw!r} but registry has "
                               f"{want} {host} capabilities")
+            continue
+        if cls in agreed_values:
+            agreed_values[cls][value] += 1
+            current_counts[(relative, cls)] += 1
             continue
         if cls == "tests":
             test_values[value] += 1
@@ -346,6 +385,14 @@ def main():
         else:
             current_counts[(relative, cls)] += 1
 
+    for cls, values in agreed_values.items():
+        if len(values) > 1:
+            errors.append(f"docs {cls} claims disagree with each other "
+                          "(stale copy drift): " +
+                          ", ".join(f"{v:,} x{n}" for v, n in
+                                    sorted(values.items())))
+        if not values:
+            errors.append(f"no current {cls} claim found in any doc")
     if len(test_values) > 1:
         errors.append("docs test totals disagree with each other "
                       "(fa/en or file drift): " +
@@ -409,7 +456,11 @@ def main():
                   "no suite log given)")
     print(f"Docs counts OK: {tests_note}, {caps['total']} capabilities "
           f"{caps['per_host']}, high-risk {caps['high_risk']} "
-          f"{caps['hr_per_host']}, {keys} localization keys fa+en.")
+          f"{caps['hr_per_host']}, {keys} localization keys fa+en, "
+          f"{expected['corpus']:,} corpus records, "
+          f"{next(iter(agreed_values['exercises'])):,} exercises / "
+          f"{next(iter(agreed_values['exercise_modes']))} exercise modes "
+          "(docs agree).")
     return 0
 
 

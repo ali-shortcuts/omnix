@@ -10867,18 +10867,40 @@ namespace OMNIX.Core.Logging
         private static void AppendCanonical(JToken token,
             StringBuilder sb)
         {
+            AppendCanonical(token, sb, false);
+        }
+
+        // skipChainKeys drops chainPrev/chainHash at the ROOT
+        // object only (ChainHashOf): the old form DeepCloned the
+        // whole event per hash, and verify+seal hash every event
+        // on every synchronous persist, so a growing bug document
+        // paid two full clones per event per gateway round.
+        // Canonical output is byte-identical (names are sorted
+        // either way; nested chainPrev/chainHash keys, if any,
+        // are kept exactly as the clone form kept them).
+        private static void AppendCanonical(JToken token,
+            StringBuilder sb, bool skipChainKeys)
+        {
             var obj = token as JObject;
             if (obj != null)
             {
-                var names = new List<string>();
+                var props = new List<JProperty>();
                 foreach (JProperty prop in obj.Properties())
-                    names.Add(prop.Name);
-                names.Sort(StringComparer.Ordinal);
-                sb.Append('{');
-                foreach (string name in names)
                 {
-                    sb.Append(JsonConvert.ToString(name)).Append(':');
-                    AppendCanonical(obj[name], sb);
+                    if (skipChainKeys &&
+                        (prop.Name == "chainPrev" ||
+                         prop.Name == "chainHash"))
+                        continue;
+                    props.Add(prop);
+                }
+                props.Sort((a, b) => string.CompareOrdinal(
+                    a.Name, b.Name));
+                sb.Append('{');
+                foreach (JProperty prop in props)
+                {
+                    sb.Append(JsonConvert.ToString(prop.Name))
+                        .Append(':');
+                    AppendCanonical(prop.Value, sb, false);
                     sb.Append(',');
                 }
                 sb.Append('}');
@@ -10936,12 +10958,9 @@ namespace OMNIX.Core.Logging
 
         private static string ChainHashOf(JObject ev, string prev)
         {
-            var clone = (JObject)ev.DeepClone();
-            clone.Remove("chainPrev");
-            clone.Remove("chainHash");
             var sb = new StringBuilder();
             sb.Append(prev).Append('\n');
-            AppendCanonical(clone, sb);
+            AppendCanonical(ev, sb, true);
             return Sha256Hex(sb.ToString());
         }
 

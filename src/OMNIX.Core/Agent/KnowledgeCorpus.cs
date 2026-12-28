@@ -149,6 +149,44 @@ namespace OMNIX.Core.Agent
                     (string)r["source"] ?? ""
                 }))).ToList());
 
+        // Ranking inputs per record, cached on first use: Search
+        // re-tokenized the name and re-normalized both prompts
+        // for EVERY match on EVERY query (a "SUM" query matches
+        // ~2,700 records; Prelude runs three such searches
+        // before any gateway phase). On-demand per record, not
+        // built for all 19,557 up front -- a narrow first query
+        // (DSUM, 2 matches) must not pay for the whole corpus.
+        // Concurrent searches may compute the same slot twice;
+        // the value is identical and the reference write atomic.
+        private static string[] _rankNames;
+        private static string[] _rankPrompts;
+        private static string RankName(int i)
+        {
+            if (_rankNames == null)
+                _rankNames = new string[Records.Value.Count];
+            string value = _rankNames[i];
+            if (value == null)
+                _rankNames[i] = value = string.Join(" ",
+                    TrainingModes.Tokenize(
+                        (string)Records.Value[i]["name"] ?? ""));
+            return value;
+        }
+        private static string RankPrompt(int i)
+        {
+            if (_rankPrompts == null)
+                _rankPrompts = new string[Records.Value.Count];
+            string value = _rankPrompts[i];
+            if (value == null)
+                _rankPrompts[i] = value = TrainingModes.Normalize(
+                    ((string)Records.Value[i]["prompt_en"] ?? "") +
+                    " " +
+                    ((string)Records.Value[i]["prompt_fa"] ?? ""));
+            return value;
+        }
+        private static readonly Lazy<List<string>> Hosts =
+            new Lazy<List<string>>(() => Records.Value.Select(r =>
+                (string)r["host"] ?? "any").ToList());
+
         /// <summary>Bounded host-filtered search. Query tokens must all
         /// appear (case-insensitive) in the record text; empty query
         /// returns the first page. Offset pages deterministically by id
@@ -164,21 +202,26 @@ namespace OMNIX.Core.Agent
                 .Distinct(StringComparer.Ordinal).ToArray();
             string wantHost = CanonicalHost(host);
             var texts = SearchText.Value;
-            var matches = Records.Value
-                .Select((r, i) => new { r, text = texts[i] })
-                .Where(x =>
-                {
-                    string h = (string)x.r["host"] ?? "any";
-                    if (!string.IsNullOrWhiteSpace(host) &&
-                        !string.Equals(h, "any",
-                            StringComparison.OrdinalIgnoreCase) &&
-                        !string.Equals(h, wantHost,
-                            StringComparison.OrdinalIgnoreCase))
-                        return false;
-                    return tokens.All(t => x.text.IndexOf(t,
-                        StringComparison.Ordinal) >= 0);
-                })
-                .Select(x => x.r).ToList();
+            var hosts = Hosts.Value;
+            var matchIndexes = new List<int>();
+            for (int i = 0; i < texts.Count; i++)
+            {
+                string h = hosts[i];
+                if (!string.IsNullOrWhiteSpace(host) &&
+                    !string.Equals(h, "any",
+                        StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(h, wantHost,
+                        StringComparison.OrdinalIgnoreCase))
+                    continue;
+                bool all = true;
+                foreach (string t in tokens)
+                    if (texts[i].IndexOf(t,
+                            StringComparison.Ordinal) < 0)
+                    { all = false; break; }
+                if (all) matchIndexes.Add(i);
+            }
+            var matches = matchIndexes
+                .Select(i => Records.Value[i]).ToList();
 
             // Retrieval ranking (training mode 5): TF-IDF-style token
             // rarity + exact name boost, deterministic id tie-break.
@@ -190,14 +233,11 @@ namespace OMNIX.Core.Agent
                 foreach (string t in tokens)
                     df[t] = texts.Count(text => text.IndexOf(t,
                         StringComparison.Ordinal) >= 0);
-                matches = matches
-                    .OrderByDescending(r =>
+                matches = matchIndexes
+                    .OrderByDescending(i =>
                     {
-                        string name = string.Join(" ",
-                            TrainingModes.Tokenize((string)r["name"] ?? ""));
-                        string prompt = TrainingModes.Normalize(
-                            ((string)r["prompt_en"] ?? "") + " " +
-                            ((string)r["prompt_fa"] ?? ""));
+                        string name = RankName(i);
+                        string prompt = RankPrompt(i);
                         double score = 0;
                         foreach (string t in tokens)
                         {
@@ -221,8 +261,9 @@ namespace OMNIX.Core.Agent
                             score += 10;
                         return score;
                     })
-                    .ThenBy(r => (string)r["id"] ?? "",
+                    .ThenBy(i => (string)Records.Value[i]["id"] ?? "",
                         StringComparer.Ordinal)
+                    .Select(i => Records.Value[i])
                     .ToList();
             }
 

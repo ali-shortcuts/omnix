@@ -386,6 +386,133 @@ def xaml_duplicate_resource_errors():
                 seen[ident] = True
     return errors
 
+# --- Duplicate switch-case scan ---------------------------------------
+# CS0152 splice class: the v0.2 integration spliced 31 restore-apply
+# cases into PowerPointHostAdapter.ValidateRestoreShapeFields, which
+# already had the same 31 labels (and RestoreShapeFields lost them).
+# Reference-free csc never emits CS0152 (no constant folding without
+# references), and the COM files never compile on Linux, so only a
+# textual scan catches this before Windows CI. String/char literals
+# are hashed to placeholders (duplicate string cases still detected,
+# braces inside literals cannot break block matching); only simple
+# constant labels at the switch body's top level count, so nested
+# switches and pattern cases are ignored. Zero false positives on
+# the tree (223 switches) when added.
+_CASE_CONST = re.compile(
+    r'^(?:"S[0-9a-f]+"|\'C[0-9a-f]+\'|-?\d[\w.]*'
+    r'|[\w]+(?:\.[\w]+)*)$')
+
+
+def _hash_literals(text):
+    import hashlib
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        two = text[i:i + 2]
+        if two == "//":
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            out.append(" " * (j - i))
+            i = j
+        elif two == "/*":
+            j = text.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            out.append("".join(
+                "\n" if c == "\n" else " " for c in text[i:j]))
+            i = j
+        elif text[i] == "@" and text[i + 1:i + 2] == '"':
+            j = i + 2
+            while j < n:
+                if text[j] == '"':
+                    if text[j + 1:j + 2] == '"':
+                        j += 2
+                        continue
+                    j += 1
+                    break
+                j += 1
+            h = hashlib.md5(text[i:j].encode()).hexdigest()[:10]
+            out.append('"S%s"' % h + " " * max(0, j - i - 13))
+            i = j
+        elif text[i] == '"' or (text[i] == "$"
+                                and text[i + 1:i + 2] == '"'):
+            j = i + 1 if text[i] == '"' else i + 2
+            while j < n and text[j] not in '"\n':
+                if text[j] == "\\":
+                    j += 1
+                j += 1
+            j = min(j + 1, n)
+            h = hashlib.md5(text[i:j].encode()).hexdigest()[:10]
+            out.append('"S%s"' % h + " " * max(0, j - i - 13))
+            i = j
+        elif text[i] == "'":
+            j = i + 1
+            while j < n and text[j] not in "'\n":
+                if text[j] == "\\":
+                    j += 1
+                j += 1
+            if j < n and text[j] == "'":
+                j += 1
+                h = hashlib.md5(text[i:j].encode()).hexdigest()[:8]
+                out.append("'C%s'" % h + " " * max(0, j - i - 11))
+                i = j
+            else:
+                out.append(text[i])
+                i += 1
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
+def duplicate_switch_case_errors(files):
+    errors = []
+    for rel in files:
+        raw = (ROOT / rel).read_text(encoding="utf-8", errors="replace")
+        if "switch" not in raw:
+            continue
+        text = _hash_literals(raw)
+        for m in re.finditer(r"\bswitch\s*\(", text):
+            paren = text.find("(", m.start())
+            close = _match_delim(text, paren, "(", ")")
+            if close < 0:
+                continue
+            brace = text.find("{", close)
+            if brace < 0 or text[close + 1:brace].strip():
+                continue
+            end = _match_delim(text, brace, "{", "}")
+            if end < 0:
+                continue
+            body = text[brace + 1:end]
+            seen = set()
+            depth = 0
+            for cm in re.finditer(
+                    r"[{}]|\bcase\s+([^:;{}]+):|\bdefault\s*:", body):
+                tok = cm.group(0)
+                if tok == "{":
+                    depth += 1
+                    continue
+                if tok == "}":
+                    depth -= 1
+                    continue
+                if depth != 0:
+                    continue
+                if tok.startswith("default"):
+                    label = "default"
+                else:
+                    label = re.sub(r"\s+", "", cm.group(1))
+                    if not _CASE_CONST.match(label):
+                        continue
+                if label in seen:
+                    line = text.count(
+                        "\n", 0, brace + 1 + cm.start()) + 1
+                    errors.append(
+                        "%s(%d): duplicate switch case label %s "
+                        "(CS0152 splice class; reference-free csc "
+                        "cannot see it)" % (rel, line, label))
+                seen.add(label)
+    return errors
+
+
 def main():
     files = sorted(
         str(p.relative_to(ROOT))
@@ -418,6 +545,7 @@ def main():
                     tag = define or "plain"
                     errors.append("[%s] %s" % (tag, line.strip()))
     errors.extend(static_self_recursion_errors(files))
+    errors.extend(duplicate_switch_case_errors(files))
     errors.extend(missing_using_errors(files))
     errors.extend(logredactor_replace_errors())
     errors.extend(xaml_duplicate_resource_errors())
@@ -430,7 +558,8 @@ def main():
     print("check-csharp-syntax: OK (%d .cs files parsed, plain + "
           "OMNIX_PURE_TEST, LangVersion 7.3; missing-using scan clean; "
           "CS0501/CS0136 splice scan clean; static self-recursion scan "
-          "clean; LogRedactor Replace ban clean; "
+          "clean; duplicate switch-case scan clean; "
+          "LogRedactor Replace ban clean; "
           "XAML duplicate-resource scan clean)"
           % len(files))
     return 0

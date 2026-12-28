@@ -825,6 +825,15 @@ for _gate in sorted((ROOT / "build").glob("*contract*.ps1")):
 check(_sim_total >= 600,
       "contract needles: %d simulated across build/*contract*.ps1"
       % _sim_total)
+# The playbook states the simulated-needle count; it drifted once
+# (1,036 claimed vs 1,068 simulated) with no gate watching it.
+_playbook = (ROOT / "docs/ENGINEERING-PLAYBOOK.md").read_text(
+    encoding="utf-8")
+_needle_claims = [int(m.replace(",", "")) for m in re.findall(
+    r"([0-9],[0-9]{3}) (?:contract )?needles", _playbook)]
+check(_needle_claims == [_sim_total, _sim_total],
+      "contract needles: playbook claims %s, simulated %d"
+      % (_needle_claims, _sim_total))
 check(not _sim_fail,
       "contract needles: every needle matches its target literally %s"
       % _sim_fail[:8])

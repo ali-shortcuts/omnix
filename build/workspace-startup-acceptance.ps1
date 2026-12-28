@@ -1233,6 +1233,24 @@ class WorkspaceStartupRegression {
             Check(background.IsCompleted && WaitPumped(background,10000,"background pane callback"),"Background callback missed pane dispatcher");
         }
     }
+    // Loopback fixture server with bind retry: picking a free port
+    // with TcpListener, closing it, then binding HttpListener is a
+    // TOCTOU race -- on a loaded runner another process can take
+    // the port in between and Start() throws (or the fixture
+    // silently serves someone else's traffic) 13 times per run.
+    // Retry on a fresh ephemeral port instead of failing the phase.
+    static HttpListener StartFixtureServer(out string origin) {
+        for(int attempt=0;attempt<8;attempt++) {
+            var picker=new TcpListener(IPAddress.Loopback,0); picker.Start();
+            int port=((IPEndPoint)picker.LocalEndpoint).Port; picker.Stop();
+            var server=new HttpListener();
+            origin="http://127.0.0.1:"+port;
+            server.Prefixes.Add(origin+"/");
+            try { server.Start(); return server; }
+            catch(HttpListenerException) { try{server.Close();}catch{} if(attempt==7) throw; }
+        }
+        origin=null; return null;
+    }
     static void FixtureServerError(HttpListenerContext context,Exception ex) {
         // A fixture assertion must fail fast with its real message, not
         // leave the client hanging until its timeout cancels the request.
@@ -1251,10 +1269,8 @@ class WorkspaceStartupRegression {
         foreach(bool anthropic in new[]{false,true}) foreach(int responseMode in new[]{0,1,2}) {
             bool streaming=responseMode != 0;
             bool serverStreams=responseMode == 1;
-            var portPicker=new TcpListener(IPAddress.Loopback,0); portPicker.Start();
-            int port=((IPEndPoint)portPicker.LocalEndpoint).Port; portPicker.Stop();
-            using(var server=new HttpListener()) using(var timeout=new CancellationTokenSource(30000)) {
-                string origin="http://127.0.0.1:"+port; server.Prefixes.Add(origin+"/"); server.Start();
+            string origin; var fixtureServer=StartFixtureServer(out origin);
+            using(var server=fixtureServer) using(var timeout=new CancellationTokenSource(30000)) {
                 var serving=Task.Run(async ()=> {
                     HttpListenerContext context=null;
                     try {
@@ -1273,12 +1289,18 @@ class WorkspaceStartupRegression {
                 });
                 Console.WriteLine("TransportRegression plain anthropic="+anthropic+" mode="+responseMode);
                 var client=new CustomOpenAiCompatibleAdapter();
+                string priorApiType=SettingsManager.Instance.Settings.EndpointConfig("custom").ApiType;
                 SettingsManager.Instance.Settings.EndpointConfig("custom").ApiType=anthropic?"OpenAI":"Anthropic";
                 client.Configure(new ProviderCredentials {BaseUrl=origin+"/v1",ApiKey="fixture-key",Model="fixture-model",ApiType=anthropic?"Anthropic":"OpenAI"});
                 var text=new StringBuilder(); Action<string> delta=streaming ? new Action<string>(x=>text.Append(x)) : null;
                 var answer=WaitPumped(client.SendAsync(new ChatRequest{UserTurn=new ChatTurn{Role=ChatRole.User,Text="Reply with OK."}},delta,timeout.Token),35000,"transport send");
                 WaitPumpedTask(serving,10000,"transport fixture server");
                 Check(answer.Text=="OK" && (!streaming || text.ToString()=="OK"),"Protocol response parsing failed");
+                // Restore: leaving the inverted ApiType in settings
+                // leaked into every later phase (and the persisted
+                // settings file) -- the last iteration left
+                // "OpenAI" regardless of the original value.
+                SettingsManager.Instance.Settings.EndpointConfig("custom").ApiType=priorApiType;
             }
         }
 
@@ -1287,10 +1309,8 @@ class WorkspaceStartupRegression {
         foreach(bool anthropic in new[]{false,true}) foreach(int responseMode in new[]{0,1,2}) {
             bool streaming=responseMode != 0;
             bool serverStreams=responseMode == 1;
-            var portPicker=new TcpListener(IPAddress.Loopback,0); portPicker.Start();
-            int port=((IPEndPoint)portPicker.LocalEndpoint).Port; portPicker.Stop();
-            using(var server=new HttpListener()) using(var timeout=new CancellationTokenSource(30000)) {
-                string origin="http://127.0.0.1:"+port; server.Prefixes.Add(origin+"/"); server.Start();
+            string origin; var fixtureServer=StartFixtureServer(out origin);
+            using(var server=fixtureServer) using(var timeout=new CancellationTokenSource(30000)) {
                 var serving=Task.Run(async ()=> {
                     HttpListenerContext context=null;
                     try {
@@ -1425,10 +1445,8 @@ class WorkspaceStartupRegression {
         } finally {heartbeat.Stop(); settings.SelectedProviderId=old; settings.Privacy=privacy;}
     }
     static void CatalogRoutesRegression() {
-        var portListener=new TcpListener(IPAddress.Loopback,0); portListener.Start();
-        int port=((IPEndPoint)portListener.LocalEndpoint).Port; portListener.Stop();
-        using(var server=new HttpListener()) using(var timeout=new CancellationTokenSource(30000)) {
-            string origin="http://127.0.0.1:"+port; server.Prefixes.Add(origin+"/"); server.Start();
+        string origin; var fixtureServer=StartFixtureServer(out origin);
+        using(var server=fixtureServer) using(var timeout=new CancellationTokenSource(30000)) {
             var serving=Task.Run(async ()=> {
                 var context=await server.GetContextAsync();
                 Check(context.Request.Url.AbsolutePath=="/accounts/test/ai/models/search","Cloudflare discovery used wrong route");
@@ -1522,7 +1540,9 @@ class WorkspaceStartupRegression {
                 filterType.GetMethod("Complete").Invoke(filter, new object[] { false, protocol });
                 Check(visible.ToString() == "Visible prefix ", "Split tool protocol leaked into chat");
             }
+            Console.WriteLine("PHASE Prelude parsers-done"); Console.Out.Flush();
             Check(OMNIX.Core.Reference.OfficeReference.Search("Excel", "DSUM").Contains("functions/dsum-function"), "Reference catalog missing DSUM");
+            Console.WriteLine("PHASE Prelude reference-dsum-done"); Console.Out.Flush();
             string faReference = OMNIX.Core.Reference.OfficeReference.Search("Excel", "SUM", 0, "fa");
             string enReference = OMNIX.Core.Reference.OfficeReference.Search("Excel", "SUM", 0, "en");
             Check(!string.IsNullOrWhiteSpace(faReference) && faReference != enReference && faReference.Contains("Excel") && faReference.Contains("Microsoft"), "Persian reference mode missing");
@@ -1532,6 +1552,7 @@ class WorkspaceStartupRegression {
             Check(typeof(OMNIX.Core.Ui.Dialogs.OmnixDialogs).GetMethod("ConfirmFailover")==null,"Switch-provider dialog returned");
             Check(typeof(AiGateway).GetEvent("SuggestFailover")==null,"Switch-provider event returned");
             Check(typeof(AiGateway).Assembly.GetType("OMNIX.Core.AiGateway.FailoverPolicy")==null,"FailoverPolicy returned");
+            Console.WriteLine("PHASE Prelude reference-sum-done"); Console.Out.Flush();
             Check(DeterministicFallback.ShouldBuildFirst("سلام میشه برم یک بار یک دیتابیس دوکان بسازی",null),"Deterministic shop build not eligible");
             Check(!DeterministicFallback.ShouldBuildFirst("برای دکانم دیتابیس بساز با ستون‌های خاص و فیلدهای من",null),"Custom request must go to the model");
             var titled=ExcelTableBuilder.ValidatePlan("{\"sheet\":\"Gold\",\"title\":\"Shop\",\"headers\":[\"Weight\",\"Total\"],\"rows\":[[5,{\"formula\":\"=A5*2\"}]]}");
@@ -1553,9 +1574,14 @@ class WorkspaceStartupRegression {
             string fixtureOldKey=SettingsManager.Instance.GetApiKey("custom");
             var fixtureOldMode=SettingsManager.Instance.Settings.AgentMode;
             bool fixtureOldLocal=SettingsManager.Instance.Settings.PreferLocalWhenAvailable;
+            string fixtureOldProvider=SettingsManager.Instance.Settings.SelectedProviderId;
+            var fixtureOldPrivacy=SettingsManager.Instance.Settings.Privacy;
+            string fixtureOldModel; bool fixtureHadModel=SettingsManager.Instance.Settings.Models.TryGetValue("custom",out fixtureOldModel);
+            string fixtureOldApiType=SettingsManager.Instance.Settings.EndpointConfig("custom").ApiType;
             SettingsManager.Instance.SetApiKey("custom","fixture-key");
             SettingsManager.Instance.Settings.AgentMode=AgentMode.Plan;
             SettingsManager.Instance.Settings.PreferLocalWhenAvailable=false;
+            try {
             PhaseBounded("TransportRegression",180000,TransportRegression);
             PhaseBounded("AsyncContextRegression",90000,AsyncContextRegression);
             PhaseBounded("ResponsiveGatewayRegression",90000,ResponsiveGatewayRegression);
@@ -1573,9 +1599,24 @@ class WorkspaceStartupRegression {
             PhaseBounded("AccessRecoveryRegression",150000,AccessRecoveryRegression);
             PhaseBounded("NativeGatewayRegression",90000,NativeGatewayRegression);
             PhaseBounded("VerificationEnforcementRegression",90000,VerificationEnforcementRegression);
-            SettingsManager.Instance.SetApiKey("custom",fixtureOldKey);
-            SettingsManager.Instance.Settings.AgentMode=fixtureOldMode;
-            SettingsManager.Instance.Settings.PreferLocalWhenAvailable=fixtureOldLocal;
+            } finally {
+                // Restore in finally, not after the block: a phase
+                // failure used to skip the restore and leave the
+                // fixture key/mode persisted in the runner settings
+                // file for every later acceptance step. Phases set
+                // Models["custom"]="fixture-model" and never restore
+                // it, so the model/ApiType/provider/privacy snapshot
+                // is restored here too -- Settings UI phases must
+                // see the original state, not fixture leftovers.
+                SettingsManager.Instance.SetApiKey("custom",fixtureOldKey);
+                SettingsManager.Instance.Settings.AgentMode=fixtureOldMode;
+                SettingsManager.Instance.Settings.PreferLocalWhenAvailable=fixtureOldLocal;
+                SettingsManager.Instance.Settings.SelectedProviderId=fixtureOldProvider;
+                SettingsManager.Instance.Settings.Privacy=fixtureOldPrivacy;
+                if(fixtureHadModel) SettingsManager.Instance.Settings.Models["custom"]=fixtureOldModel;
+                else SettingsManager.Instance.Settings.Models.Remove("custom");
+                SettingsManager.Instance.Settings.EndpointConfig("custom").ApiType=fixtureOldApiType;
+            }
             // Tail: every step phased + watchdog-bounded. This tail used to
             // run un-phased after VerificationEnforcementRegression, so a
             // hang here (first compiled-WPF construction, ElementHost,

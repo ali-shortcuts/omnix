@@ -2655,12 +2655,16 @@ namespace OMNIX.Core.Agent
             for (int i = 0; i + 1 < toks.Count; i++)
                 feats.Add(toks[i] + "␣" + toks[i + 1]); // bigram
             lock (FeatureCache)
-                // Cap covers corpus + augmentation + mono copies
-                // (~45k distinct texts at 14,249 records); the old
-                // 20k cap re-tokenized every later text on each
-                // Predict/Accuracy pass. Cache-only change:
-                // identical features, identical scores.
-                if (FeatureCache.Count < 45000 &&
+                // Cap covers corpus + augmentation + mono copies.
+                // At 19,557 records production alone tokenizes
+                // 19,557 combined + 39,114 mono texts before
+                // Augment variants, so the old 45k cap (sized at
+                // 14,249 records) re-tokenized every later text on
+                // each of the 6 training epochs. 120k covers
+                // combined + mono + augment yield with headroom.
+                // Cache-only change: identical features, identical
+                // scores.
+                if (FeatureCache.Count < 120000 &&
                     (text == null || text.Length <= 2000))
                     FeatureCache[text ?? ""] = feats;
             return feats;
@@ -2675,16 +2679,29 @@ namespace OMNIX.Core.Agent
             {
                 var df = new Dictionary<string, int>();
                 var docs = KnowledgeCorpus.Snapshot();
-                foreach (var r in docs)
-                {
-                    string text = ((string)r["prompt_fa"] ?? "") + " " +
-                                  ((string)r["prompt_en"] ?? "") + " " +
-                                  ((string)r["name"] ?? "");
-                    foreach (string f in Features(text).Distinct())
+                // Parallel feature extraction, sequential integer
+                // df merge in doc order: identical idf table.
+                var docFeatures = new List<string>[docs.Count];
+                Parallel.For(0, docs.Count,
+                    new ParallelOptions
+                    {
+                        MaxDegreeOfParallelism =
+                            Math.Min(4, Environment.ProcessorCount)
+                    },
+                    i =>
+                    {
+                        var r = docs[i];
+                        string text = ((string)r["prompt_fa"] ?? "") +
+                            " " + ((string)r["prompt_en"] ?? "") +
+                            " " + ((string)r["name"] ?? "");
+                        docFeatures[i] =
+                            Features(text).Distinct().ToList();
+                    });
+                foreach (var features in docFeatures)
+                    foreach (string f in features)
                     {
                         int n; df.TryGetValue(f, out n); df[f] = n + 1;
                     }
-                }
                 return df.ToDictionary(kv => kv.Key,
                     kv => Math.Log(1.0 + docs.Count / (double)kv.Value));
             });
@@ -2733,10 +2750,23 @@ namespace OMNIX.Core.Agent
             // Difficulty: rarer skill + longer prompt = harder.
             var freq = list.GroupBy(e => e.Skill)
                            .ToDictionary(g => g.Key, g => g.Count());
-            foreach (var e in list)
-                e.Difficulty = Math.Log(1.0 + list.Count /
-                    (double)freq[e.Skill]) +
-                    Tokenize(e.Text).Count / 40.0;
+            // Parallel tokenize (Tokenize is pure, each slot
+            // written once; difficulty values bit-identical).
+            // Sequentially this was 19,557 bilingual tokenizations
+            // on the first routing search (Prelude phase).
+            var tokenCounts = new int[list.Count];
+            Parallel.For(0, list.Count,
+                new ParallelOptions
+                {
+                    MaxDegreeOfParallelism =
+                        Math.Min(4, Environment.ProcessorCount)
+                },
+                i => tokenCounts[i] =
+                    Tokenize(list[i].Text).Count);
+            for (int i = 0; i < list.Count; i++)
+                list[i].Difficulty = Math.Log(1.0 + list.Count /
+                    (double)freq[list[i].Skill]) +
+                    tokenCounts[i] / 40.0;
             return list;
         }
 
@@ -2798,8 +2828,23 @@ namespace OMNIX.Core.Agent
             var materialized = (source ??
                 Enumerable.Empty<Example>())
                 .Where(e => e != null).ToList();
+            // Source group keys once, reused below: the seed pass
+            // and the per-source pass each tokenized every source
+            // text (19,557 bilingual prompts at production scale),
+            // and repeated variants across sources re-tokenized
+            // too. Local caches only; identical keys, identical
+            // dedupe, identical output order.
+            var sourceKeys = new Dictionary<string, string>(
+                StringComparer.Ordinal);
             foreach (var e in materialized)
-                seen.Add(e.Skill + "|" + GroupKey(e.Text));
+            {
+                string key;
+                if (!sourceKeys.TryGetValue(e.Text ?? "", out key))
+                    sourceKeys[e.Text ?? ""] = key = GroupKey(e.Text);
+                seen.Add(e.Skill + "|" + key);
+            }
+            var variantKeys = new Dictionary<string, string>(
+                StringComparer.Ordinal);
             foreach (var e in materialized)
             {
                 var variants = new List<string>();
@@ -2815,9 +2860,12 @@ namespace OMNIX.Core.Agent
                 if (toks.Length > 6)
                     variants.Add(string.Join(" ",
                         toks.Where((_, i) => i % 4 != 3).ToArray()));
-                variants.Add(t.Replace('ی', 'ي').Replace('ک', 'ك')
-                              .Replace('‌', ' '));
-                string sourceKey = GroupKey(t);
+                // The script variant (ی->ي, ک->ك, ZWNJ->space)
+                // always normalized back to the source group key
+                // (Tokenize folds ي/ك and treats ZWNJ and space
+                // alike as separators), so it was generated and
+                // tokenized 19,557 times only to dedupe out.
+                string sourceKey = sourceKeys[e.Text ?? ""];
                 foreach (string v in variants)
                 {
                     // Dedupe by normalized text+skill, not id: the
@@ -2828,7 +2876,9 @@ namespace OMNIX.Core.Agent
                     // Each GroupKey is computed once (it tokenizes):
                     // the old form re-tokenized v twice and t once
                     // per variant.
-                    string variantKey = GroupKey(v);
+                    string variantKey;
+                    if (!variantKeys.TryGetValue(v, out variantKey))
+                        variantKeys[v] = variantKey = GroupKey(v);
                     string key = e.Skill + "|" + variantKey;
                     if (variantKey == sourceKey || !seen.Add(key))
                         continue;
@@ -3131,16 +3181,6 @@ namespace OMNIX.Core.Agent
                 return id;
             }
 
-            // Feature ids for training (interns new features).
-            private int[] TrainFeatureIds(string text)
-            {
-                var feats = Features(text);
-                var ids = new int[feats.Count];
-                for (int i = 0; i < feats.Count; i++)
-                    ids[i] = FeatureId(feats[i]);
-                return ids;
-            }
-
             // Feature ids for scoring: lookup only, never
             // mutates the model, so concurrent Predict calls on
             // the production model stay safe. An unknown feature
@@ -3333,9 +3373,26 @@ namespace OMNIX.Core.Agent
                 var featureIds = new int[n][];
                 var labelIds = new int[n];
                 var idHash = new uint[n];
+                // Parallel tokenize (~100k production rows: corpus
+                // + augmentation + mono copies), then intern
+                // sequentially in row order so feature/label ids
+                // and every weight stay bit-identical. Features
+                // is lock-guarded and Tokenize is pure.
+                var rowFeatures = new List<string>[n];
+                Parallel.For(0, n,
+                    new ParallelOptions
+                    {
+                        MaxDegreeOfParallelism =
+                            Math.Min(4, Environment.ProcessorCount)
+                    },
+                    i => rowFeatures[i] = Features(data[i].Text));
                 for (int i = 0; i < n; i++)
                 {
-                    featureIds[i] = TrainFeatureIds(data[i].Text);
+                    var feats = rowFeatures[i];
+                    var ids = new int[feats.Count];
+                    for (int j = 0; j < feats.Count; j++)
+                        ids[j] = FeatureId(feats[j]);
+                    featureIds[i] = ids;
                     labelIds[i] = LabelId(data[i].Skill);
                     uint h = 2166136261u;
                     foreach (char c in data[i].Id ?? "")

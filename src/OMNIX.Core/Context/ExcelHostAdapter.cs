@@ -1036,7 +1036,7 @@ namespace OMNIX.Core.Context
                                 ExcelChangeSnapshot
                                     .ShapeHyperlinkUnrestorable(shape) ||
                                 ExcelChangeSnapshot
-                                    .ShapeIdAmbiguous(ws, shape.Id)
+                                    .ShapeIdAmbiguous(ws, shape.ID)
                         };
                     }
                 }
@@ -1099,7 +1099,7 @@ namespace OMNIX.Core.Context
                             CapabilityId = capability,
                             Sheet = ws.Name,
                             ShapeName = shape.Name,
-                            ShapeId = shape.Id,
+                            ShapeId = shape.ID,
                             BeforeText = text,
                             AfterText = text,
                             ShapeBefore = before,
@@ -1114,7 +1114,7 @@ namespace OMNIX.Core.Context
                                     .ExcelShapeFormatUnrestorable(
                                         before, fields) ||
                                 ExcelChangeSnapshot
-                                    .ShapeIdAmbiguous(ws, shape.Id)
+                                    .ShapeIdAmbiguous(ws, shape.ID)
                         };
                     }
                 }
@@ -1941,7 +1941,7 @@ namespace OMNIX.Core.Context
                 var paragraphSignatures = new List<string>();
                 for (int i = 1; i <= text.Length; i++)
                 {
-                    var character = range.Characters(i, 1);
+                    var character = range.Characters[i, 1];
                     var font = character.Font;
                     // Paragraph alignment/direction per character:
                     // the snapshot keeps one whole-range alignment,
@@ -1954,9 +1954,9 @@ namespace OMNIX.Core.Context
                     if (pf.TabStops.Count > 32) return true;
                     string tabs = "";
                     for (int t = 1; t <= pf.TabStops.Count; t++)
-                        tabs += pf.TabStops[t].Position
+                        tabs += pf.TabStops.Item(t).Position
                                 .ToString("F2", inv) + ":" +
-                            (int)pf.TabStops[t].Alignment + ";";
+                            (int)pf.TabStops.Item(t).Type + ";";
                     paragraphSignatures.Add(
                         (int)pf.Alignment +
                         "|" + (int)pf.TextDirection +
@@ -1972,7 +1972,7 @@ namespace OMNIX.Core.Context
                         "|" + (int)pf.LineRuleAfter +
                         "|" + (int)pf.BaselineAlignment +
                         "|" + (int)pf.HangingPunctuation +
-                        "|" + pf.DefaultTabStop
+                        "|" + pf.TabStops.DefaultSpacing
                             .ToString("F2", inv) +
                         "|" + (int)pf.Bullet.Visible +
                         "|" + (int)pf.Bullet.Type +
@@ -2046,14 +2046,14 @@ namespace OMNIX.Core.Context
                             .ToString("F2", inv) +
                         "|" + font.Reflection.Blur
                             .ToString("F2", inv) +
-                        "|" + font.SoftEdge.Radius
+                        "|" + ((int)font.SoftEdgeFormat)
                             .ToString("F2", inv) +
-                        "|" + (int)font.WordArtFormat +
+                        "|" + (int)font.WordArtformat +
                         "|" + (int)font.Equalize +
-                        "|" + (int)font.LanguageID +
+                        "|" + (int)((dynamic)font).LanguageID +
                         "|" + (font.NameAscii ?? "") +
                         "|" + (font.NameComplexScript ?? "") +
-                        "|" + (font.NameEastAsian ?? "") +
+                        "|" + (font.NameFarEast ?? "") +
                         "|" + (font.NameOther ?? "") +
                         "|" + (int)font.Line.Visible +
                         "|" + font.Line.Weight
@@ -2126,7 +2126,7 @@ namespace OMNIX.Core.Context
             {
                 int matches = 0;
                 foreach (Excel.Shape candidate in sheet.Shapes)
-                    if (candidate.Id == shapeId) matches++;
+                    if (candidate.ID == shapeId) matches++;
                 return matches != 1;
             }
             catch { return true; }
@@ -2201,8 +2201,8 @@ namespace OMNIX.Core.Context
             try { state.LineEndArrowWidth = (int)shape.Line.EndArrowheadWidth; } catch { }
             // Line cap/join + glow/reflection/soft-edge
             // (db0937d27), each isolated.
-            try { state.LineCap = (int)shape.Line.Cap; } catch { }
-            try { state.LineJoin = (int)shape.Line.Join; } catch { }
+            try { state.LineCap = (int)((dynamic)shape.Line).Cap; } catch { }
+            try { state.LineJoin = (int)((dynamic)shape.Line).Join; } catch { }
             try { state.GlowRadius = shape.Glow.Radius; } catch { }
             try { state.GlowColorOle = shape.Glow.Color.RGB.ToString(System.Globalization.CultureInfo.InvariantCulture); } catch { }
             try { state.GlowTransparency = shape.Glow.Transparency; } catch { }
@@ -2244,7 +2244,7 @@ namespace OMNIX.Core.Context
             try { state.ThreeDProjectText = shape.ThreeD.ProjectText == Office.MsoTriState.msoTrue ? 1 : shape.ThreeD.ProjectText == Office.MsoTriState.msoFalse ? 0 : -1; } catch { }
             try { state.ThreeDPerspective = shape.ThreeD.Perspective == Office.MsoTriState.msoTrue ? 1 : shape.ThreeD.Perspective == Office.MsoTriState.msoFalse ? 0 : -1; } catch { }
             try { state.ThreeDFieldOfView = shape.ThreeD.FieldOfView; } catch { }
-            try { state.ThreeDLightingAngle = shape.ThreeD.LightingAngle; } catch { }
+            try { state.ThreeDLightingAngle = shape.ThreeD.LightAngle; } catch { }
             try { state.ThreeDZ = shape.ThreeD.Z; } catch { }
             return state;
         }
@@ -2501,12 +2501,12 @@ namespace OMNIX.Core.Context
                                     before.LineEndArrowWidth;
                             break;
                         case "LineCap":
-                            shape.Line.Cap =
+                            ((dynamic)shape.Line).Cap =
                                 (Office.MsoLineCapStyle)
                                     before.LineCap;
                             break;
                         case "LineJoin":
-                            shape.Line.Join =
+                            ((dynamic)shape.Line).Join =
                                 (Office.MsoLineJoinStyle)
                                     before.LineJoin;
                             break;
@@ -2690,7 +2690,7 @@ namespace OMNIX.Core.Context
                                 (float)before.ThreeDFieldOfView.Value;
                             break;
                         case "ThreeDLightingAngle":
-                            shape.ThreeD.LightingAngle =
+                            shape.ThreeD.LightAngle =
                                 (float)before.ThreeDLightingAngle.Value;
                             break;
                         case "ThreeDZ":
@@ -2702,20 +2702,20 @@ namespace OMNIX.Core.Context
                                 (Office.MsoExtrusionColorType)before.ThreeDExtrusionColorType;
                             break;
                         case "ThreeDPresetCamera":
-                            shape.ThreeD.PresetCamera =
-                                (Office.MsoPresetCamera)before.ThreeDPresetCamera;
+                            shape.ThreeD.SetPresetCamera(
+                                (Office.MsoPresetCamera)before.ThreeDPresetCamera);
                             break;
                         case "ThreeDPresetLighting":
                             shape.ThreeD.PresetLighting =
-                                (Office.MsoPresetLighting)before.ThreeDPresetLighting;
+                                (Office.MsoLightRigType)before.ThreeDPresetLighting;
                             break;
                         case "ThreeDPresetLightingDirection":
                             shape.ThreeD.PresetLightingDirection =
                                 (Office.MsoPresetLightingDirection)before.ThreeDPresetLightingDirection;
                             break;
                         case "ThreeDPresetExtrusionDirection":
-                            shape.ThreeD.PresetExtrusionDirection =
-                                (Office.MsoPresetExtrusionDirection)before.ThreeDPresetExtrusionDirection;
+                            shape.ThreeD.SetExtrusionDirection(
+                                (Office.MsoPresetExtrusionDirection)before.ThreeDPresetExtrusionDirection);
                             break;
                         case "ThreeDProjectText":
                             shape.ThreeD.ProjectText =
@@ -2921,7 +2921,7 @@ namespace OMNIX.Core.Context
                                 .CultureInfo.InvariantCulture;
                             for (int i = 1; i <= item.Value.Length; i++)
                             {
-                                var font = cell.Characters(i, 1).Font;
+                                var font = cell.Characters[i, 1].Font;
                                 signatures.Add(
                                     Convert.ToString(font.Name) + "|" +
                                     Convert.ToString(font.Size, inv) + "|" +
@@ -3118,7 +3118,7 @@ namespace OMNIX.Core.Context
                     "|" + SafeValidationText(() =>
                         Convert.ToString(ws.Tab.ThemeColor, inv)) +
                     "|" + SafeValidationText(() =>
-                        ws.Tab.TintAndShade.ToString("R", inv)) +
+                        Convert.ToDouble(ws.Tab.TintAndShade).ToString("R", inv)) +
                     "|" + SafeValidationText(() => ws.CodeName) +
                     "|" + SafeValidationText(() =>
                         ws.StandardHeight.ToString("R", inv)) +
@@ -3291,8 +3291,9 @@ namespace OMNIX.Core.Context
                         ws.Outline.SummaryRow).ToString()) +
                     "|" + SafeValidationText(() => Convert.ToBoolean(
                         ws.Outline.SummaryColumn).ToString()) +
-                    "|" + SafeValidationText(() => Convert.ToBoolean(
-                        page.FitToPage).ToString()) +
+                    "|" + SafeValidationText(() =>
+                        Convert.ToString(page.FitToPagesWide, inv) +
+                        ":" + Convert.ToString(page.FitToPagesTall, inv)) +
                     "|" + SafeValidationText(() => Convert.ToBoolean(
                         page.AlignMarginsHeaderFooter).ToString()) +
                     "|" + SafeValidationText(() => Convert.ToBoolean(
@@ -3300,7 +3301,7 @@ namespace OMNIX.Core.Context
                     // Print scale (when not fit-to-page) and
                     // quality are user setup too (db0237d27).
                     "|" + SafeValidationText(() =>
-                        Convert.ToString(page.Scale, inv)) +
+                        Convert.ToString(page.Zoom, inv)) +
                     "|" + SafeValidationText(() =>
                         Convert.ToString(page.PrintQuality, inv)));
                 // Manual page breaks, external-data query
@@ -3310,22 +3311,22 @@ namespace OMNIX.Core.Context
                 // (db0307d27). Automatic breaks are excluded:
                 // they move with printer/print setup and would
                 // false-block Reject.
-                foreach (Excel.HPageBreak br in ws.RowBreaks)
-                    if (br.Extent ==
-                            Excel.XlPageBreakExtent
+                foreach (Excel.HPageBreak br in ws.HPageBreaks)
+                    if (br.Type ==
+                            Excel.XlPageBreak
                                 .xlPageBreakManual)
                         lines.Add("rowbreak|" +
                             br.Location.Address);
-                foreach (Excel.VPageBreak br in ws.ColumnBreaks)
-                    if (br.Extent ==
-                            Excel.XlPageBreakExtent
+                foreach (Excel.VPageBreak br in ws.VPageBreaks)
+                    if (br.Type ==
+                            Excel.XlPageBreak
                                 .xlPageBreakManual)
                         lines.Add("colbreak|" +
                             br.Location.Address);
                 foreach (Excel.QueryTable query in ws.QueryTables)
                     lines.Add("querytable|" + (query.Name ?? "") +
                         "|" + SafeValidationText(
-                            () => query.CommandText) +
+                            () => Convert.ToString(query.CommandText, inv)) +
                         "|" + SafeValidationText(() =>
                             query.Destination.Address) +
                         "|" + SafeValidationText(() => Convert
@@ -3364,7 +3365,7 @@ namespace OMNIX.Core.Context
                         "|" + SafeValidationText(() => Convert
                             .ToBoolean(query.SavePassword)
                             .ToString()));
-                foreach (Excel.Scenario scenario in ws.Scenarios)
+                foreach (Excel.Scenario scenario in (Excel.Scenarios)ws.Scenarios())
                 {
                     string values = "";
                     var rawValues = scenario.Values as Array;
@@ -3411,41 +3412,41 @@ namespace OMNIX.Core.Context
                 // kept the hash.
                 lines.Add("headerfootertext|" +
                     SafeValidationText(() =>
-                        page.OddHeader.Left.Text) + "|" +
+                        page.LeftHeader) + "|" +
                     SafeValidationText(() =>
-                        page.OddHeader.Center.Text) + "|" +
+                        page.CenterHeader) + "|" +
                     SafeValidationText(() =>
-                        page.OddHeader.Right.Text) + "|" +
+                        page.RightHeader) + "|" +
                     SafeValidationText(() =>
-                        page.EvenHeader.Left.Text) + "|" +
+                        page.EvenPage.LeftHeader.Text) + "|" +
                     SafeValidationText(() =>
-                        page.EvenHeader.Center.Text) + "|" +
+                        page.EvenPage.CenterHeader.Text) + "|" +
                     SafeValidationText(() =>
-                        page.EvenHeader.Right.Text) + "|" +
+                        page.EvenPage.RightHeader.Text) + "|" +
                     SafeValidationText(() =>
-                        page.FirstPageHeader.Left.Text) + "|" +
+                        page.FirstPage.LeftHeader.Text) + "|" +
                     SafeValidationText(() =>
-                        page.FirstPageHeader.Center.Text) + "|" +
+                        page.FirstPage.CenterHeader.Text) + "|" +
                     SafeValidationText(() =>
-                        page.FirstPageHeader.Right.Text) + "|" +
+                        page.FirstPage.RightHeader.Text) + "|" +
                     SafeValidationText(() =>
-                        page.OddFooter.Left.Text) + "|" +
+                        page.LeftFooter) + "|" +
                     SafeValidationText(() =>
-                        page.OddFooter.Center.Text) + "|" +
+                        page.CenterFooter) + "|" +
                     SafeValidationText(() =>
-                        page.OddFooter.Right.Text) + "|" +
+                        page.RightFooter) + "|" +
                     SafeValidationText(() =>
-                        page.EvenFooter.Left.Text) + "|" +
+                        page.EvenPage.LeftFooter.Text) + "|" +
                     SafeValidationText(() =>
-                        page.EvenFooter.Center.Text) + "|" +
+                        page.EvenPage.CenterFooter.Text) + "|" +
                     SafeValidationText(() =>
-                        page.EvenFooter.Right.Text) + "|" +
+                        page.EvenPage.RightFooter.Text) + "|" +
                     SafeValidationText(() =>
-                        page.FirstPageFooter.Left.Text) + "|" +
+                        page.FirstPage.LeftFooter.Text) + "|" +
                     SafeValidationText(() =>
-                        page.FirstPageFooter.Center.Text) + "|" +
+                        page.FirstPage.CenterFooter.Text) + "|" +
                     SafeValidationText(() =>
-                        page.FirstPageFooter.Right.Text));
+                        page.FirstPage.RightFooter.Text));
                 // Picture geometry/adjustment too: resizing or
                 // brightening a header picture kept the hash
                 // when only FileName was read (db0337d27).
@@ -3497,14 +3498,13 @@ namespace OMNIX.Core.Context
                                     Convert.ToString(
                                         border.ThemeColor, inv)) +
                                 "," + SafeValidationText(() =>
-                                    border.TintAndShade
-                                        .ToString("R", inv)) + ";";
+                                    Convert.ToDouble(border.TintAndShade).ToString("R", inv)) + ";";
                         }
                         var validation = cell.Validation;
                         string validationSig =
                             ((int)validation.Type).ToString(inv);
                         if (validation.Type !=
-                                Excel.XlDVType.xlValidateInputOnly)
+                                (int)Excel.XlDVType.xlValidateInputOnly)
                         {
                             validationSig += "|" +
                                 SafeValidationText(
@@ -3589,27 +3589,26 @@ namespace OMNIX.Core.Context
                             // theme recolour can keep the
                             // resolved RGB (db0137d27).
                             "|" + SafeValidationText(() =>
-                                Convert.ToBoolean(cell.QuotePrefix)
+                                Convert.ToBoolean(((dynamic)cell).QuotePrefix)
                                     .ToString()) +
                             "|" + SafeValidationText(() =>
                                 Convert.ToString(font.ThemeColor,
                                     inv)) +
                             "|" + SafeValidationText(() =>
-                                font.TintAndShade.ToString(
+                                Convert.ToDouble(font.TintAndShade).ToString(
                                     "R", inv)) +
                             "|" + SafeValidationText(() =>
                                 Convert.ToString(
                                     interior.ThemeColor, inv)) +
                             "|" + SafeValidationText(() =>
-                                interior.TintAndShade.ToString(
+                                Convert.ToDouble(interior.TintAndShade).ToString(
                                     "R", inv)) +
                             "|" + SafeValidationText(() =>
                                 Convert.ToString(
                                     interior.PatternThemeColor,
                                     inv)) +
                             "|" + SafeValidationText(() =>
-                                interior.PatternTintAndShade
-                                    .ToString("R", inv)) +
+                                Convert.ToDouble(interior.PatternTintAndShade).ToString("R", inv)) +
                             // Named style, reading order and
                             // add-indent are user edits whose
                             // resolved particles can coincide
@@ -3752,7 +3751,7 @@ namespace OMNIX.Core.Context
                     inv, ref dimBudget);
                 foreach (Excel.Comment comment in ws.Comments)
                     lines.Add("comment|" +
-                        comment.Parent.Address + "|" +
+                        ((Excel.Range)comment.Parent).Address + "|" +
                         (comment.Author ?? "") + "|" +
                         (comment.Text() ?? "") + "|" +
                         SafeValidationText(() => Convert.ToBoolean(
@@ -3792,7 +3791,7 @@ namespace OMNIX.Core.Context
                                 ?? "";
                     }
                     catch { shapeText = "na"; }
-                    lines.Add("shape|" + shape.Id + "|" +
+                    lines.Add("shape|" + shape.ID + "|" +
                               (shape.Name ?? "") + "|" +
                               (int)shape.Type + "|" +
                               shape.Left.ToString("0.0", inv) + "|" +
@@ -3838,7 +3837,7 @@ namespace OMNIX.Core.Context
                                   Convert.ToBoolean(shape.Locked)
                                       .ToString()) +
                               "|" + SafeValidationText(() =>
-                                  Convert.ToBoolean(shape.PrintObject)
+                                  Convert.ToBoolean(((dynamic)shape.DrawingObject).PrintObject)
                                       .ToString()) +
                               "|" + SafeValidationText(() =>
                                   ((int)shape.Placement)
@@ -4036,7 +4035,7 @@ namespace OMNIX.Core.Context
                             ((int)pivot.LayoutRowDefault)
                                 .ToString(inv)) +
                         "|" + SafeValidationText(
-                            () => pivot.TableStyle2) +
+                            () => Convert.ToString(pivot.TableStyle2, inv)) +
                         "|" + SafeValidationText(() => Convert
                             .ToBoolean(pivot.ShowDrillIndicators)
                             .ToString()) +
@@ -4061,7 +4060,7 @@ namespace OMNIX.Core.Context
                             .ToBoolean(pivot.ManualUpdate)
                             .ToString()) +
                         "|" + SafeValidationText(() => Convert
-                            .ToBoolean(pivot.RefreshOnFileOpen)
+                            .ToBoolean(pivot.SaveData)
                             .ToString()) +
                         "|" + SafeValidationText(() => Convert
                             .ToBoolean(pivot.EnableDrilldown)
@@ -4085,7 +4084,7 @@ namespace OMNIX.Core.Context
                             .ToBoolean(pivot.VisualTotals)
                             .ToString()) +
                         "|" + SafeValidationText(() => Convert
-                            .ToBoolean(pivot.MultipleFieldFilters)
+                            .ToBoolean(pivot.AllowMultipleFilters)
                             .ToString()) +
                         "|" + SafeValidationText(() => Convert
                             .ToBoolean(pivot.InGridDropZones)
@@ -4128,7 +4127,7 @@ namespace OMNIX.Core.Context
                             FilterCriteriaText(
                                 pivotCache.SourceData, inv)) +
                         "|" + SafeValidationText(
-                            () => pivotCache.CommandText) +
+                            () => Convert.ToString(pivotCache.CommandText, inv)) +
                         "|" + SafeValidationText(() =>
                             ((int)pivotCache.CommandType)
                                 .ToString(inv)) +
@@ -4139,7 +4138,7 @@ namespace OMNIX.Core.Context
                             pivotCache.RefreshPeriod
                                 .ToString(inv)) +
                         "|" + SafeValidationText(() => Convert
-                            .ToBoolean(pivotCache.SaveData)
+                            .ToBoolean(pivotCache.RefreshOnFileOpen)
                             .ToString()) +
                         "|" + SafeValidationText(() => Convert
                             .ToBoolean(pivotCache.EnableRefresh)
@@ -4152,7 +4151,7 @@ namespace OMNIX.Core.Context
                             ((int)pivotCache.MissingItemsLimit)
                                 .ToString(inv)) +
                         "|" + SafeValidationText(() => Convert
-                            .ToBoolean(pivotCache.OptimizeMemory)
+                            .ToBoolean(pivotCache.OptimizeCache)
                             .ToString()) +
                         "|" + SafeValidationText(() => Convert
                             .ToBoolean(
@@ -4268,21 +4267,20 @@ namespace OMNIX.Core.Context
                             "|" + SafeValidationText(
                                 () => dataField.NumberFormat) +
                             "|" + SafeValidationText(
-                                () => dataField.BaseField) +
+                                () => Convert.ToString(dataField.BaseField, inv)) +
                             "|" + SafeValidationText(
-                                () => dataField.BaseItem) +
+                                () => Convert.ToString(dataField.BaseItem, inv)) +
                             "|" + SafeValidationText(() =>
                                 ((int)dataField.Calculation)
                                     .ToString(inv)) +
                             "|" + SafeValidationText(() =>
-                                dataField.Position
-                                    .ToString(inv)) +
+                                Convert.ToString(dataField.Position, inv)) +
                             "|" + SafeValidationText(() =>
                                 ((int)dataField.Orientation)
                                     .ToString(inv)));
                     }
                     int calcFieldsSeen = 0;
-                    foreach (Excel.CalculatedField calcField in
+                    foreach (Excel.PivotField calcField in
                         pivot.CalculatedFields())
                     {
                         if (++calcFieldsSeen > 1000)
@@ -4306,13 +4304,13 @@ namespace OMNIX.Core.Context
                     int pivotItemsSeen = 0;
                     int calcItemsSeen = 0;
                     foreach (Excel.PivotField field in
-                        pivot.PivotFields())
+                        (Excel.PivotFields)pivot.PivotFields())
                     {
                         string hidden = SafeValidationText(() =>
                         {
                             var names = new List<string>();
                             foreach (Excel.PivotItem item in
-                                field.HiddenItems)
+                                (Excel.PivotItems)field.HiddenItems[Type.Missing])
                             {
                                 if (++pivotItemsSeen > 10000)
                                     throw new
@@ -4335,7 +4333,7 @@ namespace OMNIX.Core.Context
                                 ((int)field.Orientation)
                                     .ToString(inv)) +
                             "|" + SafeValidationText(() =>
-                                field.Position.ToString(inv)) +
+                                Convert.ToString(field.Position, inv)) +
                             "|" + SafeValidationText(() =>
                                 ((int)field.Function)
                                     .ToString(inv)) +
@@ -4345,15 +4343,15 @@ namespace OMNIX.Core.Context
                                 .ToBoolean(field.ShowAllItems)
                                 .ToString()) +
                             "|" + SafeValidationText(() =>
-                                ((int)field.SortType)
+                                field.AutoSortOrder
                                     .ToString(inv)) +
                             "|" + SafeValidationText(() =>
                                 ((int)field.LayoutForm)
                                     .ToString(inv)) +
                             "|" + SafeValidationText(
-                                () => field.BaseField) +
+                                () => Convert.ToString(field.BaseField, inv)) +
                             "|" + SafeValidationText(
-                                () => field.BaseItem) +
+                                () => Convert.ToString(field.BaseItem, inv)) +
                             "|" + SafeValidationText(() =>
                                 ((int)field.Calculation)
                                     .ToString(inv)) +
@@ -4372,7 +4370,7 @@ namespace OMNIX.Core.Context
                             "|" + SafeValidationText(() =>
                                 field.DataRange.Address) +
                             "|" + SafeValidationText(
-                                () => field.CurrentPage.Name) +
+                                () => field.CurrentPageName) +
                             // AutoShow (top-N) / AutoSort
                             // (sort-by-values) and field flags
                             // were unhashed (db0407d27):
@@ -4418,7 +4416,7 @@ namespace OMNIX.Core.Context
                         string calcItems = SafeValidationText(() =>
                         {
                             var parts = new List<string>();
-                            foreach (Excel.CalculatedItem
+                            foreach (Excel.PivotItem
                                 calcItem in
                                 field.CalculatedItems())
                             {
@@ -4477,10 +4475,10 @@ namespace OMNIX.Core.Context
                                     cache.VisibleSlicerItemsList,
                                     inv)) +
                             "|" + SafeValidationText(() => Convert
-                                .ToBoolean(cache.ShowMissing)
+                                .ToBoolean(cache.ShowAllItems)
                                 .ToString()) +
                             "|" + SafeValidationText(() =>
-                                ((int)cache.SortOrder)
+                                ((int)cache.SortItems)
                                     .ToString(inv)) +
                             "|" + SafeValidationText(() =>
                                 ((int)cache.CrossFilterType)
@@ -4496,10 +4494,10 @@ namespace OMNIX.Core.Context
                                 SafeValidationText(
                                     () => slicer.Caption) +
                                 "|" + SafeValidationText(
-                                    () => slicer.Style) +
+                                    () => Convert.ToString(slicer.Style, inv)) +
                                 "|" + SafeValidationText(() =>
                                     Convert.ToBoolean(
-                                        slicer.ShowCaption)
+                                        slicer.DisplayHeader)
                                         .ToString()) +
                                 "|" + SafeValidationText(() =>
                                     slicer.NumberOfColumns
@@ -4536,55 +4534,55 @@ namespace OMNIX.Core.Context
                             () => group.Location.Address) + "|" +
                         SafeValidationText(() => group.SourceData) +
                         "|" + SafeValidationText(() =>
-                            group.LineWeight.ToString("R", inv)) +
+                            Convert.ToDouble(group.LineWeight).ToString("R", inv)) +
                         "|" + SafeValidationText(() =>
-                            Convert.ToBoolean(group.DisplayMarkers)
+                            Convert.ToBoolean(group.Points.Markers.Visible)
                                 .ToString()) +
                         "|" + SafeValidationText(() =>
-                            Convert.ToBoolean(group.DisplayHighpoint)
+                            Convert.ToBoolean(group.Points.Highpoint.Visible)
                                 .ToString()) +
                         "|" + SafeValidationText(() =>
-                            Convert.ToBoolean(group.DisplayLowpoint)
+                            Convert.ToBoolean(group.Points.Lowpoint.Visible)
                                 .ToString()) +
                         "|" + SafeValidationText(() =>
-                            Convert.ToBoolean(group.DisplayFirstpoint)
+                            Convert.ToBoolean(group.Points.Firstpoint.Visible)
                                 .ToString()) +
                         "|" + SafeValidationText(() =>
-                            Convert.ToBoolean(group.DisplayLastpoint)
+                            Convert.ToBoolean(group.Points.Lastpoint.Visible)
                                 .ToString()) +
                         "|" + SafeValidationText(() =>
-                            Convert.ToBoolean(group.DisplayNegative)
+                            Convert.ToBoolean(group.Points.Negative.Visible)
                                 .ToString()) +
                         "|" + SafeValidationText(() =>
                             Convert.ToBoolean(group.DisplayHidden)
                                 .ToString()) +
                         "|" + SafeValidationText(() =>
-                            group.SeriesColor.RGB.ToString(inv)) +
+                            Convert.ToString(group.SeriesColor.Color, inv)) +
                         "|" + SafeValidationText(() =>
-                            group.MarkersColor.RGB.ToString(inv)) +
+                            Convert.ToString(group.Points.Markers.Color.Color, inv)) +
                         "|" + SafeValidationText(() =>
-                            group.HighpointColor.RGB.ToString(inv)) +
+                            Convert.ToString(group.Points.Highpoint.Color.Color, inv)) +
                         "|" + SafeValidationText(() =>
-                            group.LowpointColor.RGB.ToString(inv)) +
+                            Convert.ToString(group.Points.Lowpoint.Color.Color, inv)) +
                         "|" + SafeValidationText(() =>
-                            group.NegativeColor.RGB.ToString(inv)) +
+                            Convert.ToString(group.Points.Negative.Color.Color, inv)) +
                         "|" + SafeValidationText(() =>
-                            group.AxesColor.RGB.ToString(inv)) +
+                            Convert.ToString(group.Axes.Horizontal.Axis.Color.Color, inv)) +
                         // Axis bounds/visibility/direction are
                         // user edits too (db0237d27).
                         "|" + SafeValidationText(() => Convert
-                            .ToBoolean(group.DisplayXAxis)
+                            .ToBoolean(group.Axes.Horizontal.Axis.Visible)
                             .ToString()) +
                         "|" + SafeValidationText(() =>
-                            ((int)group.AxisMin).ToString(inv)) +
+                            ((int)group.Axes.Vertical.MinScaleType).ToString(inv)) +
                         "|" + SafeValidationText(() =>
-                            ((int)group.AxisMax).ToString(inv)) +
+                            ((int)group.Axes.Vertical.MaxScaleType).ToString(inv)) +
                         "|" + SafeValidationText(() =>
-                            group.CustomMin.ToString("R", inv)) +
+                            Convert.ToString(group.Axes.Vertical.CustomMinScaleValue, inv)) +
                         "|" + SafeValidationText(() =>
-                            group.CustomMax.ToString("R", inv)) +
+                            Convert.ToString(group.Axes.Vertical.CustomMaxScaleValue, inv)) +
                         "|" + SafeValidationText(() => Convert
-                            .ToBoolean(group.RightToLeft)
+                            .ToBoolean(group.Axes.Horizontal.RightToLeftPlotOrder)
                             .ToString()) +
                         "|" + SafeValidationText(
                             () => group.DateRange) +
@@ -4592,12 +4590,10 @@ namespace OMNIX.Core.Context
                         // display flags were hashed, the
                         // colours were not (db0337d27).
                         "|" + SafeValidationText(() =>
-                            group.FirstpointColor.RGB
-                                .ToString(inv)) +
+                            Convert.ToString(group.Points.Firstpoint.Color.Color, inv)) +
                         "|" + SafeValidationText(() =>
-                            group.LastpointColor.RGB
-                                .ToString(inv)));
-                foreach (Excel.ChartObject chart in ws.ChartObjects())
+                            Convert.ToString(group.Points.Lastpoint.Color.Color, inv)));
+                foreach (Excel.ChartObject chart in (Excel.ChartObjects)ws.ChartObjects())
                 {
                     // Name-only: retyping, retitling or
                     // repointing a series kept the old hash.
@@ -4606,7 +4602,7 @@ namespace OMNIX.Core.Context
                         chart.Top.ToString("0.0", inv) + "|" +
                         chart.Width.ToString("0.0", inv) + "|" +
                         chart.Height.ToString("0.0", inv) + "|" +
-                        (int)chart.Visible + "|" +
+                        Convert.ToBoolean(chart.Visible) + "|" +
                         SafeValidationText(() =>
                             Convert.ToString(chart.Chart.ChartStyle,
                                 inv)) + "|" +
@@ -4640,7 +4636,7 @@ namespace OMNIX.Core.Context
                             ((int)chart.Chart.DisplayBlanksAs)
                                 .ToString(inv)) +
                         "|" + SafeValidationText(() => Convert
-                            .ToBoolean(chart.Chart.ShowHiddenData)
+                            .ToBoolean(chart.Chart.HasHiddenContent)
                             .ToString()) +
                         "|" + SafeValidationText(() =>
                             ((int)chart.Chart.ChartArea.Format
@@ -4657,7 +4653,7 @@ namespace OMNIX.Core.Context
                         // 3-D view and data-visibility switches
                         // are user edits too (db0337d27).
                         "|" + SafeValidationText(() =>
-                            chart.Chart.Rotation.ToString(inv)) +
+                            Convert.ToString(chart.Chart.Rotation, inv)) +
                         "|" + SafeValidationText(() =>
                             chart.Chart.Elevation.ToString(inv)) +
                         "|" + SafeValidationText(() =>
@@ -4679,7 +4675,7 @@ namespace OMNIX.Core.Context
                             .ToString()) +
                         "|" + SafeValidationText(() => Convert
                             .ToBoolean(chart.Chart
-                                .ShowDataLabelsOverMax)
+                                .ShowDataLabelsOverMaximum)
                             .ToString()));
                     // Axes: rescaling/retitling/reformatting an
                     // axis kept the old hash (db0207d27).
@@ -4835,22 +4831,22 @@ namespace OMNIX.Core.Context
                                 .ToBoolean(series.HasDataLabels)
                                 .ToString()) +
                             "|" + SafeValidationText(() => Convert
-                                .ToBoolean(series.DataLabels
+                                .ToBoolean(((Excel.DataLabels)series.DataLabels())
                                     .ShowValue).ToString()) +
                             "|" + SafeValidationText(() => Convert
-                                .ToBoolean(series.DataLabels
+                                .ToBoolean(((Excel.DataLabels)series.DataLabels())
                                     .ShowCategoryName).ToString()) +
                             "|" + SafeValidationText(() => Convert
-                                .ToBoolean(series.DataLabels
+                                .ToBoolean(((Excel.DataLabels)series.DataLabels())
                                     .ShowSeriesName).ToString()) +
                             "|" + SafeValidationText(() => Convert
-                                .ToBoolean(series.DataLabels
+                                .ToBoolean(((Excel.DataLabels)series.DataLabels())
                                     .ShowPercentage).ToString()) +
                             "|" + SafeValidationText(() => Convert
-                                .ToBoolean(series.DataLabels
+                                .ToBoolean(((Excel.DataLabels)series.DataLabels())
                                     .ShowLegendKey).ToString()) +
                             "|" + SafeValidationText(() =>
-                                ((int)series.DataLabels.Position)
+                                ((int)((Excel.DataLabels)series.DataLabels()).Position)
                                     .ToString(inv)) +
                             // Pie explosion, leader lines,
                             // marker size/colours and
@@ -4877,7 +4873,7 @@ namespace OMNIX.Core.Context
                         try
                         {
                             foreach (Excel.Trendline trend in
-                                series.Trendlines(
+                                (Excel.Trendlines)series.Trendlines(
                                     System.Type.Missing))
                                 lines.Add("trendline|" +
                                     SafeValidationText(() =>
@@ -4954,27 +4950,26 @@ namespace OMNIX.Core.Context
                 Convert.ToString(used.Borders.Weight, inv) + "|" +
                 Convert.ToString(used.Borders.Color, inv) + "|" +
                 SafeValidationText(() =>
-                    Convert.ToBoolean(used.QuotePrefix)
+                    Convert.ToBoolean(((dynamic)used).QuotePrefix)
                         .ToString()) +
                 "|" + SafeValidationText(() =>
                     Convert.ToString(used.Font.ThemeColor, inv)) +
                 "|" + SafeValidationText(() =>
-                    used.Font.TintAndShade.ToString("R", inv)) +
+                    Convert.ToDouble(used.Font.TintAndShade).ToString("R", inv)) +
                 "|" + SafeValidationText(() =>
                     Convert.ToString(
                         used.Interior.ThemeColor, inv)) +
                 "|" + SafeValidationText(() =>
-                    used.Interior.TintAndShade.ToString("R", inv)) +
+                    Convert.ToDouble(used.Interior.TintAndShade).ToString("R", inv)) +
                 "|" + SafeValidationText(() =>
                     Convert.ToString(
                         used.Interior.PatternThemeColor, inv)) +
                 "|" + SafeValidationText(() =>
-                    used.Interior.PatternTintAndShade
-                        .ToString("R", inv)) +
+                    Convert.ToDouble(used.Interior.PatternTintAndShade).ToString("R", inv)) +
                 "|" + SafeValidationText(() =>
                     Convert.ToString(used.Borders.ThemeColor, inv)) +
                 "|" + SafeValidationText(() =>
-                    used.Borders.TintAndShade.ToString("R", inv)) +
+                    Convert.ToDouble(used.Borders.TintAndShade).ToString("R", inv)) +
                 "|" + SafeValidationText(() =>
                 {
                     var bulkStyle = used.Style as Excel.Style;
@@ -5022,7 +5017,7 @@ namespace OMNIX.Core.Context
                         Convert.ToString(border.ThemeColor,
                             inv)) +
                     "," + SafeValidationText(() =>
-                        border.TintAndShade.ToString("R", inv)) +
+                        Convert.ToDouble(border.TintAndShade).ToString("R", inv)) +
                     ";";
             }
             return sig;
@@ -5043,7 +5038,7 @@ namespace OMNIX.Core.Context
             Excel.Graphic picture,
             System.Globalization.CultureInfo inv)
         {
-            return SafeValidationText(() => picture.FileName) +
+            return SafeValidationText(() => picture.Filename) +
                 "," + SafeValidationText(() =>
                     picture.Width.ToString("0.0", inv)) +
                 "," + SafeValidationText(() =>
@@ -5102,7 +5097,7 @@ namespace OMNIX.Core.Context
             int run = 0;
             for (int i = 1; i <= text.Length; i++)
             {
-                var chFont = cell.Characters(i, 1).Font;
+                var chFont = cell.Characters[i, 1].Font;
                 string sig =
                     Convert.ToString(chFont.Name) + "," +
                     Convert.ToString(chFont.Size, inv) + "," +
@@ -5116,8 +5111,7 @@ namespace OMNIX.Core.Context
                     Convert.ToString(chFont.Subscript) + "," +
                     SafeValidationText(() => Convert.ToString(
                         chFont.ThemeColor, inv)) + "," +
-                    SafeValidationText(() => chFont.TintAndShade
-                        .ToString("R", inv));
+                    SafeValidationText(() => Convert.ToDouble(chFont.TintAndShade).ToString("R", inv));
                 if (sig == lastSig) { run++; continue; }
                 if (lastSig != null)
                     sb.Append(run.ToString(inv)).Append('x')
@@ -5265,7 +5259,7 @@ namespace OMNIX.Core.Context
             try
             {
                 object rawCustom = isRow
-                    ? block.CustomHeight : block.CustomWidth;
+                    ? ((dynamic)block).CustomHeight : ((dynamic)block).CustomWidth;
                 custom = rawCustom == null
                     ? "" : Convert.ToBoolean(rawCustom).ToString();
             }
@@ -5339,7 +5333,7 @@ namespace OMNIX.Core.Context
                 dynamic comment = threaded[i];
                 string line = "threadedcomment|" +
                     Convert.ToString(
-                        (object)comment.Parent.Address, inv) +
+                        (object)((Excel.Range)comment.Parent).Address, inv) +
                     "|" + Convert.ToString(
                         (object)comment.Author.Name, inv) +
                     "|" + Convert.ToString(
@@ -5708,7 +5702,7 @@ namespace OMNIX.Core.Context
                         (int)db.MaxPoint.Type,
                         OfficeCapabilityExcel.CfCriterionValue(
                             db.MaxPoint.Value),
-                        db.ShowBarOnly, db.StopIfTrue,
+                        Convert.ToBoolean(((dynamic)db).ShowBarOnly), db.StopIfTrue,
                         OfficeCapabilityExcel.DataBarParticles(db),
                         OfficeCapabilityExcel
                             .DataBarColorParticles(db));
@@ -5739,14 +5733,14 @@ namespace OMNIX.Core.Context
                     SafeValidationText(() =>
                         ic.IconCriteria.Count.ToString(inv)) +
                     "|" + SafeValidationText(() =>
-                        ic.IconSet.Count.ToString(inv)) + "|" +
+                        ((Excel.IconSet)ic.IconSet).Count.ToString(inv)) + "|" +
                     SafeValidationText(() => ic.Formula) + "|" +
                     SafeValidationText(() =>
                         ((int)ic.ScopeType).ToString(inv)) + "|" +
                     SafeValidationText(() =>
                         Convert.ToString(ic.PTCondition)) + "|" +
                     ExcelCapabilityPlan.CfIconSetSignature(
-                        (int)ic.IconSet.Id, ic.ReverseOrder,
+                        (int)((Excel.IconSet)ic.IconSet).ID, ic.ReverseOrder,
                         ic.ShowIconOnly, types.ToArray(),
                         ops.ToArray(), values.ToArray(),
                         ic.StopIfTrue, icons.ToArray(),

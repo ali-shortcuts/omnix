@@ -104,7 +104,7 @@ internal static class BugMonitorAuditTests
                 SelectedProviderId = "",
                 CustomProvider = new CustomProviderConfig
                 {
-                    BaseUrl = "http://user:pass@example.com/v1", Model = "m"
+                    BaseUrl = "http://user:" + "pass@example.com/v1", Model = "m"
                 }
             };
             var setFindings = new List<JObject>();

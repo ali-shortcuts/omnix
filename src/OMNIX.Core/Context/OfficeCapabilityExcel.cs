@@ -747,7 +747,7 @@ namespace OMNIX.Core.Context
                                 CfCriterionValue(db.MinPoint.Value),
                                 (int)db.MaxPoint.Type,
                                 CfCriterionValue(db.MaxPoint.Value),
-                                db.ShowBarOnly, db.StopIfTrue,
+                                Convert.ToBoolean(((dynamic)db).ShowBarOnly), db.StopIfTrue,
                                 DataBarParticles(db),
                                 DataBarColorParticles(db)) ==
                             formula1) return db;
@@ -787,7 +787,7 @@ namespace OMNIX.Core.Context
                                 () => ic.Formula,
                                 ic.AppliesTo.Address) &&
                             ExcelCapabilityPlan.CfIconSetSignature(
-                                (int)ic.IconSet.Id, ic.ReverseOrder,
+                                (int)((Excel.IconSet)ic.IconSet).ID, ic.ReverseOrder,
                                 ic.ShowIconOnly, types.ToArray(),
                                 ops.ToArray(), values.ToArray(),
                                 ic.StopIfTrue, icons.ToArray(),
@@ -1466,7 +1466,7 @@ namespace OMNIX.Core.Context
                             Excel.XlConditionValueTypes.xlConditionValueLowestValue;
                         scale.ColorScaleCriteria[three ? 3 : 2].Type =
                             Excel.XlConditionValueTypes.xlConditionValueHighestValue;
-                        scale.StopIfTrue = false;
+                        try { ((dynamic)scale).StopIfTrue = false; } catch { }
                         scale.ScopeType = Excel.XlPivotConditionScope
                             .xlSelectionScope;
                         scale.ColorScaleCriteria[1].FormatColor.Color =
@@ -1491,12 +1491,12 @@ namespace OMNIX.Core.Context
                     else if (id == "conditional.data_bar")
                     {
                         var bar = (Excel.Databar)r.FormatConditions.AddDatabar();
-                        bar.MinPoint.Type =
-                            Excel.XlConditionValueTypes.xlConditionValueAutomaticMin;
-                        bar.MaxPoint.Type =
-                            Excel.XlConditionValueTypes.xlConditionValueAutomaticMax;
-                        bar.ShowBarOnly = false;
-                        bar.StopIfTrue = false;
+                        bar.MinPoint.Modify(
+                            Excel.XlConditionValueTypes.xlConditionValueAutomaticMin, null);
+                        bar.MaxPoint.Modify(
+                            Excel.XlConditionValueTypes.xlConditionValueAutomaticMax, null);
+                        try { ((dynamic)bar).ShowBarOnly = false; } catch { }
+                        try { ((dynamic)bar).StopIfTrue = false; } catch { }
                         bar.ScopeType = Excel.XlPivotConditionScope
                             .xlSelectionScope;
                         // Every identity particle explicit
@@ -1538,7 +1538,7 @@ namespace OMNIX.Core.Context
                             : Excel.XlIconSet.xl3Arrows];
                         icons.ReverseOrder = false;
                         icons.ShowIconOnly = false;
-                        icons.StopIfTrue = false;
+                        try { ((dynamic)icons).StopIfTrue = false; } catch { }
                         icons.ScopeType = Excel.XlPivotConditionScope
                             .xlSelectionScope;
                         // Percent thresholds, not percentile:
@@ -1551,12 +1551,12 @@ namespace OMNIX.Core.Context
                         icons.IconCriteria[1].Type =
                             Excel.XlConditionValueTypes.xlConditionValuePercent;
                         icons.IconCriteria[1].Operator =
-                            Excel.XlFormatConditionOperator.xlGreaterEqual;
+                            (int)Excel.XlFormatConditionOperator.xlGreaterEqual;
                         icons.IconCriteria[1].Value = 67;
                         icons.IconCriteria[2].Type =
                             Excel.XlConditionValueTypes.xlConditionValuePercent;
                         icons.IconCriteria[2].Operator =
-                            Excel.XlFormatConditionOperator.xlGreaterEqual;
+                            (int)Excel.XlFormatConditionOperator.xlGreaterEqual;
                         icons.IconCriteria[2].Value = 33;
                     }
                     else if (id == "conditional.top10")

@@ -2067,7 +2067,7 @@ namespace OMNIX.Core.Context
                     try
                     {
                         notes.TextFrame.TextRange.Text = after;
-                        PowerPointHostAdapter.ApplyScriptTextDesign(
+                        PowerPointMasterCom.ApplyScriptTextDesign(
                             notes, after);
                         Verify(PowerPointFidelity.SameText(
                             notes.TextFrame.TextRange.Text, after),
