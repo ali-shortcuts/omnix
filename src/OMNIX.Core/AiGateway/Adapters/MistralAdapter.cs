@@ -14,7 +14,7 @@ namespace OMNIX.Core.AiGateway.Adapters
     public sealed class MistralAdapter : IProviderAdapter
     {
         private readonly OpenAiCompatibleClient _client;
-        private ProviderCredentials _creds;
+        private volatile ProviderCredentials _creds;
 
         public MistralAdapter()
         {

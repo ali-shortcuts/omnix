@@ -213,8 +213,11 @@ var
   VstoRestartNeeded: Boolean;
   MaintenanceTaskInstalled: Boolean;
   EvidenceFinalWritten: Boolean;
+  MaintenanceTaskKeptForOtherInstall: Boolean;
   InstallEventSeq: Integer;
   DevCertThumbprintForVerify: String;
+  PreviousDevCertThumbprint: String;
+  UninstallResidueFound: Boolean;
   UninstallWarningCount: Integer;
   UninstallWarningText: String;
   JunctionResidueText: String;
@@ -226,7 +229,9 @@ var
   ProbeFound: Boolean;
   ProbeSawError: Boolean;
   ProbeNoMatch: Boolean;
+  AppIdentityCaptured: Boolean;
   PreviousPayloadFiles: TStringList;
+  UninstallPayloadFiles: TStringList;
 
 #include "runtime-policy.iss"
 
@@ -236,27 +241,6 @@ var
   created (never overwritten) so a sendable bug file exists even when the
   add-in never loads far enough to show its pane. The add-in/export merges
   and redacts these events; no API keys or document content exist here. }
-function HasSetupParam(const Name: String): Boolean;
-var
-  I: Integer;
-  P: String;
-begin
-  Result := False;
-  for I := 1 to ParamCount do
-  begin
-    P := Uppercase(ParamStr(I));
-    { Only a bare switch or an explicit true value is consent:
-      /ALLOW...=0, =false or =no is a deployment script WITHHOLDING
-      consent and must never authorize the download/downgrade. }
-    if (P = '/' + Name) or (P = '/' + Name + '=1') or
-       (P = '/' + Name + '=TRUE') or (P = '/' + Name + '=YES') then
-    begin
-      Result := True;
-      exit;
-    end;
-  end;
-end;
-
 function BugJsonEscape(const S: String): String;
 var I: Integer; C: Char;
 begin
@@ -317,11 +301,55 @@ begin
   else Result := 'recorded';
 end;
 
+{ Fully-qualified path only (drive or UNC share): a
+  root-relative or empty localappdata constant put Setup's
+  own logs in a split-brain tree no sweep reaches
+  (ui0907d27). }
+function IsFullyQualifiedPath(const P: String): Boolean;
+begin
+  Result := ((Length(P) >= 3) and
+             (P[2] = ':') and
+             ((P[3] = '\') or (P[3] = '/')) and
+             (((P[1] >= 'A') and (P[1] <= 'Z')) or
+              ((P[1] >= 'a') and (P[1] <= 'z')))) or
+            ((Length(P) >= 3) and
+             (P[1] = '\') and (P[2] = '\') and
+             (P[3] <> '\'));
+end;
+
+{ Setup log folder (ui0907d27): localappdata OMNIX logs
+  when fully qualified, else the app logs fallback the
+  exact-name sweeps already delete, else the localappdata
+  form (nothing better exists that early). }
+function InstallerLogDir(): String;
+var
+  LocalAppData, AppDir: String;
+begin
+  LocalAppData := ExpandConstant('{localappdata}');
+  if IsFullyQualifiedPath(LocalAppData) then
+    Result := LocalAppData + '\OMNIX\logs'
+  else
+  begin
+    AppDir := ExpandConstant('{app}');
+    if IsFullyQualifiedPath(AppDir) then
+      Result := AppDir + '\logs'
+    else
+      Result := LocalAppData + '\OMNIX\logs';
+  end;
+end;
+
 procedure EnsureBugMonitorFile(const LogDir: String);
-var BugFile: String;
+var BugFile, BugFileLabel: String;
 begin
   try
     BugFile := LogDir + '\omnix-bugs.json';
+    { ui1007d27: the bugFile field named %LOCALAPPDATA% even
+      when this file was created in the app-logs fallback;
+      label the actual (redacted) location. }
+    if Copy(LogDir, Length(LogDir) - 10, 11) = '\OMNIX\logs' then
+      BugFileLabel := '%LOCALAPPDATA%\\OMNIX\\logs\\omnix-bugs.json'
+    else
+      BugFileLabel := 'app\\logs\\omnix-bugs.json';
     if not FileExists(BugFile) then
       SaveStringToFile(BugFile,
         '{' + #13#10 +
@@ -331,7 +359,7 @@ begin
         '  "appVersion": "v{#MyAppVersionText}",' + #13#10 +
         '  "createdLocal": "' + GetDateTimeString('yyyy-mm-dd hh:nn:ss.zzz', '-', ':') + '",' + #13#10 +
         '  "updatedLocal": "' + GetDateTimeString('yyyy-mm-dd hh:nn:ss.zzz', '-', ':') + '",' + #13#10 +
-        '  "bugFile": "%LOCALAPPDATA%\\OMNIX\\logs\\omnix-bugs.json",' + #13#10 +
+        '  "bugFile": "' + BugFileLabel + '",' + #13#10 +
         '  "privacy": "Redacted. No API keys, prompts or document content intentionally stored.",' + #13#10 +
         '  "environment": {},' + #13#10 +
         '  "droppedEvents": 0,' + #13#10 +
@@ -362,16 +390,98 @@ var
 begin
   Result := S;
   if (FromText = '') or (S = '') then exit;
-  Hay := LowerCase(Result);
   Needle := LowerCase(FromText);
-  At := Pos(Needle, Hay);
-  while At > 0 do
+  { Search advances past each replacement: rescanning from
+    the start looped forever when the replacement itself
+    contained the needle (a username literally named
+    %USERNAME% hung Setup on the first log line). }
+  At := 1;
+  while At <= Length(Result) do
   begin
+    Hay := LowerCase(Copy(Result, At, Length(Result)));
+    if Pos(Needle, Hay) = 0 then break;
+    At := At + Pos(Needle, Hay) - 1;
     Result := Copy(Result, 1, At - 1) + ToText +
       Copy(Result, At + Length(FromText), Length(Result));
-    Hay := LowerCase(Result);
-    At := Pos(Needle, Hay);
+    At := At + Length(ToText);
   end;
+end;
+
+{ Redact a profile path in every form it reaches a log line:
+  backslash, forward-slash URI (file:///C:/Users/<name>/...) and
+  the percent-encoded-space URI variant. Backslash-only
+  redaction leaked the username through manifest URIs. }
+{ Percent-encoded UTF-8 form of a slash path, mirroring
+  ManifestUriEncoded: a Persian username reaches the sendable
+  events file as %D8%B9%D9%84%DB%8C and decodes straight back,
+  so redacting only the literal/%20 forms leaked it. }
+procedure AppendRedactPercentByte(var Encoded: String;
+  const B: Integer);
+begin
+  Encoded := Encoded + '%' + Format('%.2x', [B]);
+end;
+
+procedure AppendRedactPercentUtf8(var Encoded: String;
+  const Cp: Integer);
+begin
+  if Cp < $80 then AppendRedactPercentByte(Encoded, Cp)
+  else if Cp < $800 then
+  begin
+    AppendRedactPercentByte(Encoded, $C0 or (Cp shr 6));
+    AppendRedactPercentByte(Encoded, $80 or (Cp and $3F));
+  end
+  else if Cp < $10000 then
+  begin
+    AppendRedactPercentByte(Encoded, $E0 or (Cp shr 12));
+    AppendRedactPercentByte(Encoded,
+      $80 or ((Cp shr 6) and $3F));
+    AppendRedactPercentByte(Encoded, $80 or (Cp and $3F));
+  end
+  else
+  begin
+    AppendRedactPercentByte(Encoded, $F0 or (Cp shr 18));
+    AppendRedactPercentByte(Encoded,
+      $80 or ((Cp shr 12) and $3F));
+    AppendRedactPercentByte(Encoded,
+      $80 or ((Cp shr 6) and $3F));
+    AppendRedactPercentByte(Encoded, $80 or (Cp and $3F));
+  end;
+end;
+
+function PercentEncodedPathForm(const SlashPath: String): String;
+var
+  I, Code, NextCode: Integer;
+  Encoded: String;
+begin
+  Encoded := '';
+  I := 1;
+  while I <= Length(SlashPath) do
+  begin
+    Code := Ord(SlashPath[I]);
+    if I < Length(SlashPath) then
+      NextCode := Ord(SlashPath[I + 1])
+    else
+      NextCode := 0;
+    if (Code >= $D800) and (Code <= $DBFF) and
+       (NextCode >= $DC00) and (NextCode <= $DFFF) then
+    begin
+      AppendRedactPercentUtf8(Encoded, $10000 + ((Code - $D800) shl 10) +
+        (NextCode - $DC00));
+      I := I + 2;
+    end
+    else if (Code > 127) or (Pos(SlashPath[I], ' %#[]^`') > 0) or
+            (Code = 123) or (Code = 125) then
+    begin
+      AppendRedactPercentUtf8(Encoded, Code);
+      I := I + 1;
+    end
+    else
+    begin
+      Encoded := Encoded + SlashPath[I];
+      I := I + 1;
+    end;
+  end;
+  Result := Encoded;
 end;
 
 { Redact per-user paths (username) in every form they reach a log
@@ -381,7 +491,7 @@ end;
   sendable install-events.jsonl (ui2107). Case-insensitive via
   ReplaceCI (ui0437). }
 procedure RedactOnePath(var S: String; const Path, Placeholder: String);
-var Variant: String;
+var Variant, PercentForm: String;
 begin
   if Path = '' then exit;
   S := ReplaceCI(S, Path, Placeholder);
@@ -390,6 +500,11 @@ begin
   S := ReplaceCI(S, Variant, Placeholder);
   StringChange(Variant, ' ', '%20');
   S := ReplaceCI(S, Variant, Placeholder);
+  { Percent-encoded UTF-8 form: a Persian username reaches the
+    sendable events file as %D8%B9... and decodes straight back. }
+  PercentForm := PercentEncodedPathForm(Variant);
+  if PercentForm <> Variant then
+    S := ReplaceCI(S, PercentForm, Placeholder);
 end;
 
 { Inno Setup has NO userprofile constant: ExpandConstant with that
@@ -450,9 +565,10 @@ end;
 
 procedure InstallBugEvent(const Line: String);
 var LogDir, EventsFile, SafeLine: String; EventsSize: Int64;
+  EventsRotationFailed: Boolean;
 begin
   try
-    LogDir := ExpandConstant('{localappdata}') + '\OMNIX\logs';
+    LogDir := InstallerLogDir();
     ForceDirectories(LogDir);
     EnsureBugMonitorFile(LogDir);
     { Privacy + bounds: helper command lines embed the per-user install
@@ -467,18 +583,23 @@ begin
       var Int64 declared above. Passing EventsSize to FileSize is a
       type mismatch and aborted ISCC 6.7.1 at this line (PR209
       windows-smoke, line 223 col 68). }
+    EventsRotationFailed := False;
     if FileExists(EventsFile) and FileSize64(EventsFile, EventsSize) and
        (EventsSize > 1048576) then
     begin
       DeleteFile(EventsFile + '.1');
       { Bounded even when rotation fails (locked .1): appending
         forever past the cap grew the sendable file without limit.
-        Rotation drops history either way: count it in every later
-        event so droppedEvents accounting can see the loss. }
+        Rotation drops history either way: count it in every
+        later event so droppedEvents accounting sees the loss.
+        When rename AND delete both fail (read-only/locked file)
+        the append below must stop too, or the cap is a lie. }
       if not RenameFile(EventsFile, EventsFile + '.1') then
-        DeleteFile(EventsFile);
+        if not DeleteFile(EventsFile) and FileExists(EventsFile) then
+          EventsRotationFailed := True;
       InstallRotationCount := InstallRotationCount + 1;
     end;
+    if EventsRotationFailed then exit;
     if InstallSessionId = '' then
       InstallSessionId := 'installer-' +
         GetDateTimeString('yyyymmddhhnnsszzz', '-', ':');
@@ -505,7 +626,7 @@ var
   LogSize: Int64;
 begin
   try
-    LogDir := ExpandConstant('{localappdata}') + '\OMNIX\logs';
+    LogDir := InstallerLogDir();
     ForceDirectories(LogDir);
     Full := LogDir + '\install-debug.log';
     { Bounded like install-events.jsonl: every Setup run appends helper
@@ -532,7 +653,7 @@ var LogDir: String;
 begin
   { No timestamp prefix: workflow commands only parse at line start. }
   try
-    LogDir := ExpandConstant('{localappdata}') + '\OMNIX\logs';
+    LogDir := InstallerLogDir();
     ForceDirectories(LogDir);
     SaveStringToFile(LogDir + '\install-debug.log',
       '::warning title=OMNIX setup stage::' + Stage + #13#10, True);
@@ -628,12 +749,69 @@ begin
     Result := SuppressibleMsgBox(Text, Typ, Buttons, Default);
 end;
 
-function RunSetupPowerShell(const Params: String; var ResultCode: Integer): Boolean;
-var Wrapper, Encoded: String;
+{ Bounded wait for EVERY external tool Setup launches: Inno's
+  A raw unbounded wait alone let a hung tool hang Setup forever
+  with no exit code and no diagnostic -- a wedged Task Scheduler
+  service (schtasks), a certutil blocked on a smart-card/CSP
+  prompt, tasklist/find stuck, or the Authenticode PowerShell
+  stalled on a revocation network check. A thin PowerShell
+  watchdog runs the real tool as its child, kills the whole tree
+  after TimeoutMs and propagates the exact child exit code; 124
+  marks the timeout, so every caller's existing nonzero handling
+  (fail-closed probe, store read-back, residue warning) decides.
+  The child inherits the stdout pipe, so output still streams to
+  the log. FileName/Params ride inside single-quoted wrapper
+  strings: double their single quotes, and backslash-escape
+  their double quotes for the outer -Command argument (paths
+  never end in a backslash before their closing quote --
+  AppDirForCommandLine strips it). }
+function RunBoundedTool(const FileName, Params: String;
+  const TimeoutMs: Integer; var ResultCode: Integer): Boolean;
+var
+  EscapedFile, EscapedParams, Wrapper: String;
 begin
   Result := False;
   ResultCode := -1;
+  try
+    EscapedFile := FileName;
+    StringChangeEx(EscapedFile, '''', '''''', True);
+    StringChangeEx(EscapedFile, '"', '\"', True);
+    EscapedParams := Params;
+    StringChangeEx(EscapedParams, '''', '''''', True);
+    StringChangeEx(EscapedParams, '"', '\"', True);
+    Wrapper :=
+      '-ExecutionPolicy RemoteSigned -NoProfile -NonInteractive -Command "' +
+      '$i=New-Object Diagnostics.ProcessStartInfo;' +
+      '$i.FileName=''' + EscapedFile + ''';' +
+      '$i.Arguments=''' + EscapedParams + ''';' +
+      '$i.UseShellExecute=$false;' +
+      '$i.CreateNoWindow=$true;' +
+      '$p=[Diagnostics.Process]::Start($i);' +
+      'if(-not $p.WaitForExit(' + IntToStr(TimeoutMs) + ')){' +
+      'function Stop-OmnixTree([int]$RootId){try{Get-CimInstance Win32_Process -Filter (''ParentProcessId=''+$RootId) -ErrorAction Stop|ForEach-Object{Stop-OmnixTree ([int]$_.ProcessId);try{Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop}catch{}}}catch{}};' +
+      'try{Stop-OmnixTree $p.Id;try{$p.Kill()}catch{}}catch{try{$p.Kill()}catch{}};' +
+      'try{[void]$p.WaitForExit(10000)}catch{};' +
+      'Write-Output ''TOOL_TIMEOUT: tool exceeded ' +
+        IntToStr(TimeoutMs div 1000) + ' seconds and was stopped.'';' +
+      'exit 124};' +
+      'exit $p.ExitCode"';
+    Result := ExecAndLogOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+      { Hidden: a visible console broke /VERYSILENT and could be
+        closed/Ctrl+C'd mid-tool. ExecAndLogOutput still captures
+        the output. }
+      Wrapper, '', SW_HIDE,
+      ewWaitUntilTerminated, ResultCode, @LogHelperOutput);
+  except
+    InstallLog('TOOL_LAUNCH_ERROR: ' + GetExceptionMessage);
+  end;
+end;
+
+function RunSetupPowerShell(const Params: String; var ResultCode: Integer): Boolean;
+var Wrapper, Encoded: String;
+begin
   InstallLog('HELPER_START: ' + Params);
+  Result := False;
+  ResultCode := -1;
   try
     Wrapper := ExpandConstant('{tmp}') + '\omnix-ps-wrapper.ps1';
     SaveStringToFile(Wrapper,
@@ -707,6 +885,339 @@ begin
   Result := (ResultCode = 3);
   InstallLog('Session account probe: differentAccount=' + B2S(Result) +
     ' probeExit=' + IntToStr(ResultCode));
+end;
+
+{ Explicit opt-in setup switches (/ALLOWVSTODOWNLOAD, /ALLOWDOWNGRADE):
+  consent that a silent run cannot give through a dialog must be
+  spelled out on the command line, never assumed. }
+function HasSetupParam(const Name: String): Boolean;
+var
+  I: Integer;
+  P: String;
+  Grant, BoundaryForm: Boolean;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+  begin
+    P := Uppercase(ParamStr(I));
+    { ColonForm: deployment scripts also spell the switch
+      /NAME:0 or /NAME:1; normalize the colon of THIS switch
+      to '=' so the exact matches below see both spellings. }
+    if Pos('/' + Name + ':', P) = 1 then
+      P[Length(Name) + 2] := '=';
+    { Only a bare switch or an explicit true value is consent:
+      /ALLOW...=0, =false or =no is a deployment script WITHHOLDING
+      consent and must never authorize the download/downgrade.
+      An explicit false ANYWHERE wins: a wrapper appending =0
+      to override baked-in default args was ignored when a
+      bare granting switch appeared earlier on the line. }
+    if (P = '/' + Name + '=0') or (P = '/' + Name + '=FALSE') or
+       (P = '/' + Name + '=NO') or (P = '/' + Name + '=OFF') or
+       (P = '/' + Name + '=N') or
+       (P = '/' + Name + '=DISABLED') or
+       (P = '/' + Name + '=F') or (P = '/' + Name + '=DENY') or
+       (P = '/' + Name + '=NEVER') or
+       (P = '/' + Name + '=NONE') then
+    begin
+      Result := False;
+      exit;
+    end;
+    Grant := (P = '/' + Name) or (P = '/' + Name + '=1') or
+       (P = '/' + Name + '=TRUE') or (P = '/' + Name + '=YES') or
+       (P = '/' + Name + '=ON') or (P = '/' + Name + '=Y') or
+       (P = '/' + Name + '=ENABLED');
+    if Grant then
+      Result := True
+    else
+    begin
+      { Fail closed on every other spelling of THIS switch:
+        cancellation was a denylist, so an unrecognized
+        withhold value (/NAME=2, /NAME=maybe, /NAME=) after a
+        bare granting switch left the grant standing. Any
+        /NAME<boundary> form that is not an explicit grant
+        withholds consent; a longer switch name
+        (/NAME2, /NAMEXYZ) is a different switch and the
+        alphanumeric boundary check keeps it out. }
+      BoundaryForm := (Pos('/' + Name, P) = 1) and
+        (Length(P) > Length(Name) + 1) and
+        not ((P[Length(Name) + 2] >= 'A') and
+             (P[Length(Name) + 2] <= 'Z')) and
+        not ((P[Length(Name) + 2] >= '0') and
+             (P[Length(Name) + 2] <= '9'));
+      if BoundaryForm then
+      begin
+        Result := False;
+        exit;
+      end;
+    end;
+  end;
+end;
+
+{ Numeric dotted-version compare for the downgrade gate: '0.2' and
+  '0.2-smoke' are the same version, '0.10' is newer than '0.2'.
+  Non-numeric suffixes carry no ordering and are ignored. }
+function VersionPart(const S: String; const Part: Integer): Integer;
+var
+  I, Seen, Value, Digit: Integer;
+  InNumber, WasInNumber: Boolean;
+begin
+  Result := 0;
+  Seen := 0;
+  Value := 0;
+  InNumber := False;
+  for I := 1 to Length(S) do
+  begin
+    { Localized digits a DisplayVersion can carry (fullwidth,
+      Arabic-Indic, Persian): ASCII-only matching read such a
+      version as 0.0, so the downgrade gate never fired. }
+    Digit := -1;
+    if (S[I] >= '0') and (S[I] <= '9') then
+      Digit := Ord(S[I]) - Ord('0')
+    else if (Ord(S[I]) >= $FF10) and (Ord(S[I]) <= $FF19) then
+      Digit := Ord(S[I]) - $FF10
+    else if (Ord(S[I]) >= $0660) and (Ord(S[I]) <= $0669) then
+      Digit := Ord(S[I]) - $0660
+    else if (Ord(S[I]) >= $06F0) and (Ord(S[I]) <= $06F9) then
+      Digit := Ord(S[I]) - $06F0
+    else if (Ord(S[I]) >= $0966) and (Ord(S[I]) <= $096F) then
+      Digit := Ord(S[I]) - $0966
+    else if (Ord(S[I]) >= $09E6) and (Ord(S[I]) <= $09EF) then
+      Digit := Ord(S[I]) - $09E6
+    else if (Ord(S[I]) >= $0E50) and (Ord(S[I]) <= $0E59) then
+      Digit := Ord(S[I]) - $0E50
+    else if (Ord(S[I]) >= $0BE6) and (Ord(S[I]) <= $0BEF) then
+      Digit := Ord(S[I]) - $0BE6
+    else if (Ord(S[I]) >= $0D66) and (Ord(S[I]) <= $0D6F) then
+      Digit := Ord(S[I]) - $0D66
+    else if (Ord(S[I]) >= $1040) and (Ord(S[I]) <= $1049) then
+      Digit := Ord(S[I]) - $1040
+    else if (Ord(S[I]) >= $17E0) and (Ord(S[I]) <= $17E9) then
+      Digit := Ord(S[I]) - $17E0
+    else if (Ord(S[I]) >= $0F20) and (Ord(S[I]) <= $0F29) then
+      Digit := Ord(S[I]) - $0F20
+    else if (Ord(S[I]) >= $0AE6) and (Ord(S[I]) <= $0AEF) then
+      Digit := Ord(S[I]) - $0AE6
+    else if (Ord(S[I]) >= $0A66) and (Ord(S[I]) <= $0A6F) then
+      Digit := Ord(S[I]) - $0A66
+    else if (Ord(S[I]) >= $0B66) and (Ord(S[I]) <= $0B6F) then
+      Digit := Ord(S[I]) - $0B66
+    else if (Ord(S[I]) >= $0C66) and (Ord(S[I]) <= $0C6F) then
+      Digit := Ord(S[I]) - $0C66
+    else if (Ord(S[I]) >= $0CE6) and (Ord(S[I]) <= $0CEF) then
+      Digit := Ord(S[I]) - $0CE6
+    else if (Ord(S[I]) >= $0ED0) and (Ord(S[I]) <= $0ED9) then
+      Digit := Ord(S[I]) - $0ED0;
+    if Digit >= 0 then
+    begin
+      if not InNumber then
+      begin
+        InNumber := True;
+        Seen := Seen + 1;
+        Value := 0;
+      end;
+      if Seen = Part then
+      begin
+        { Saturate accumulation: a tampered/huge DisplayVersion
+          digit run overflowed the 32-bit Integer and could wrap
+          below the Setup version, defeating the downgrade gate.
+          Saturating (not just capping growth) keeps ordering:
+          the old cap parsed 1000000000 below 999999999. }
+        if Value > 99999999 then
+          Value := 999999999
+        else
+          Value := Value * 10 + Digit;
+      end;
+    end
+    else
+    begin
+      if InNumber and (Seen = Part) then
+      begin
+        Result := Value;
+        exit;
+      end;
+      WasInNumber := InNumber;
+      InNumber := False;
+      { '-' starts a prerelease suffix and '+' build metadata:
+        digits after either ("0.2-rc1", "0.2+hotfix1") carry no
+        version ordering. Counting the build digits as a part
+        made "0.2+hotfix1" newer than "0.2", so the downgrade
+        gate could block a same-version repair. Same for a
+        suffix with no separator ("0.2rc1") and a parenthetical
+        ("0.2 (64-bit)"): their digits are not version parts.
+        A leading letter ("v0.2") is before any part and the
+        digits after it still count. }
+      { Only '.' separates version parts (the Arabic and
+        fullwidth decimal dots count as '.'): every other
+        punctuation after the first part terminates the core.
+        The old letter/'('/'-'/'+' list let "0.2 [64-bit]",
+        "0.2_1" and "0.2,1" grow a phantom third part, so the
+        downgrade gate blocked a same-version repair. An
+        empty part ("0..3") terminates too instead of
+        collapsing to 0.3. }
+      if (S[I] = '-') or (S[I] = '+') then exit;
+      if Seen >= 1 then
+      begin
+        if (S[I] = '.') or (Ord(S[I]) = $066B) or
+           (Ord(S[I]) = $FF0E) then
+        begin
+          if not WasInNumber then exit;
+        end
+        else
+          exit;
+      end;
+    end;
+  end;
+  if InNumber and (Seen = Part) then Result := Value;
+end;
+
+{ One version part as a normalized digit string (localized
+  digits mapped to ASCII, leading zeros stripped), with the
+  same scan rules as VersionPart. Integer saturation made
+  every part above 999999999 compare equal, so an installed
+  1000000000.0 read as the setup 999999999.0 and the
+  downgrade gate never fired; digit strings order by
+  length, then lexicographically, at any magnitude. }
+function VersionPartText(const S: String;
+  const Part: Integer): String;
+var
+  I, Seen, Digit, ZeroScan: Integer;
+  InNumber, WasInNumber: Boolean;
+  Value: String;
+begin
+  Result := '0';
+  Seen := 0;
+  Value := '';
+  InNumber := False;
+  for I := 1 to Length(S) do
+  begin
+    Digit := -1;
+    if (S[I] >= '0') and (S[I] <= '9') then
+      Digit := Ord(S[I]) - Ord('0')
+    else if (Ord(S[I]) >= $FF10) and (Ord(S[I]) <= $FF19) then
+      Digit := Ord(S[I]) - $FF10
+    else if (Ord(S[I]) >= $0660) and (Ord(S[I]) <= $0669) then
+      Digit := Ord(S[I]) - $0660
+    else if (Ord(S[I]) >= $06F0) and (Ord(S[I]) <= $06F9) then
+      Digit := Ord(S[I]) - $06F0
+    else if (Ord(S[I]) >= $0966) and (Ord(S[I]) <= $096F) then
+      Digit := Ord(S[I]) - $0966
+    else if (Ord(S[I]) >= $09E6) and (Ord(S[I]) <= $09EF) then
+      Digit := Ord(S[I]) - $09E6
+    else if (Ord(S[I]) >= $0E50) and (Ord(S[I]) <= $0E59) then
+      Digit := Ord(S[I]) - $0E50
+    else if (Ord(S[I]) >= $0BE6) and (Ord(S[I]) <= $0BEF) then
+      Digit := Ord(S[I]) - $0BE6
+    else if (Ord(S[I]) >= $0D66) and (Ord(S[I]) <= $0D6F) then
+      Digit := Ord(S[I]) - $0D66
+    else if (Ord(S[I]) >= $1040) and (Ord(S[I]) <= $1049) then
+      Digit := Ord(S[I]) - $1040
+    else if (Ord(S[I]) >= $17E0) and (Ord(S[I]) <= $17E9) then
+      Digit := Ord(S[I]) - $17E0
+    else if (Ord(S[I]) >= $0F20) and (Ord(S[I]) <= $0F29) then
+      Digit := Ord(S[I]) - $0F20
+    else if (Ord(S[I]) >= $0AE6) and (Ord(S[I]) <= $0AEF) then
+      Digit := Ord(S[I]) - $0AE6
+    else if (Ord(S[I]) >= $0A66) and (Ord(S[I]) <= $0A6F) then
+      Digit := Ord(S[I]) - $0A66
+    else if (Ord(S[I]) >= $0B66) and (Ord(S[I]) <= $0B6F) then
+      Digit := Ord(S[I]) - $0B66
+    else if (Ord(S[I]) >= $0C66) and (Ord(S[I]) <= $0C6F) then
+      Digit := Ord(S[I]) - $0C66
+    else if (Ord(S[I]) >= $0CE6) and (Ord(S[I]) <= $0CEF) then
+      Digit := Ord(S[I]) - $0CE6
+    else if (Ord(S[I]) >= $0ED0) and (Ord(S[I]) <= $0ED9) then
+      Digit := Ord(S[I]) - $0ED0;
+    if Digit >= 0 then
+    begin
+      if not InNumber then
+      begin
+        InNumber := True;
+        Seen := Seen + 1;
+        Value := '';
+      end;
+      if Seen = Part then
+        Value := Value + Copy('0123456789', Digit + 1, 1);
+    end
+    else
+    begin
+      if InNumber and (Seen = Part) then
+      begin
+        { Index scan, not copy-per-zero: a planted long
+          DisplayVersion of zeros made this quadratic. }
+        ZeroScan := 1;
+        while (ZeroScan < Length(Value)) and
+              (Value[ZeroScan] = '0') do
+          ZeroScan := ZeroScan + 1;
+        if ZeroScan > 1 then
+          Value := Copy(Value, ZeroScan,
+            Length(Value) - ZeroScan + 1);
+        if Value <> '' then Result := Value;
+        exit;
+      end;
+      WasInNumber := InNumber;
+      InNumber := False;
+      if (S[I] = '-') or (S[I] = '+') then exit;
+      { Anchor: letters before the first digit are not a
+        version ('Build 2026.1' parsed as 2026.1 and
+        falsely blocked a same-version repair). Only a
+        leading v/V and spaces may precede the digits. }
+      if (Seen = 0) and (S[I] <> ' ') and (S[I] <> 'v') and
+         (S[I] <> 'V') then exit;
+      if Seen >= 1 then
+      begin
+        if (S[I] = '.') or (Ord(S[I]) = $066B) or
+           (Ord(S[I]) = $FF0E) then
+        begin
+          if not WasInNumber then exit;
+        end
+        else
+          exit;
+      end;
+    end;
+  end;
+  if InNumber and (Seen = Part) then
+  begin
+    { Index scan, not copy-per-zero: a planted long
+      DisplayVersion of zeros made this quadratic. }
+    ZeroScan := 1;
+    while (ZeroScan < Length(Value)) and
+          (Value[ZeroScan] = '0') do
+      ZeroScan := ZeroScan + 1;
+    if ZeroScan > 1 then
+      Value := Copy(Value, ZeroScan,
+        Length(Value) - ZeroScan + 1);
+    if Value <> '' then Result := Value;
+  end;
+end;
+
+function CompareVersionText(const A, B: String): Integer;
+var
+  Part, I: Integer;
+  TA, TB: String;
+begin
+  Result := 0;
+  { Every part orders, not just the first four: an
+    installed 0.2.0.0.1 read equal to setup 0.2 and the
+    downgrade gate never fired. Equal-length digit
+    strings compare digit by digit. 64 parts: the old
+    16-part cap read a 17-part installed version equal
+    to setup the same way. }
+  for Part := 1 to 64 do
+  begin
+    TA := VersionPartText(A, Part);
+    TB := VersionPartText(B, Part);
+    if Length(TA) > Length(TB) then
+    begin Result := 1; exit; end;
+    if Length(TA) < Length(TB) then
+    begin Result := -1; exit; end;
+    for I := 1 to Length(TA) do
+    begin
+      if Ord(TA[I]) > Ord(TB[I]) then
+      begin Result := 1; exit; end;
+      if Ord(TA[I]) < Ord(TB[I]) then
+      begin Result := -1; exit; end;
+    end;
+  end;
 end;
 
 { Uninstall failures must not vanish into the log folder uninstall then
@@ -809,7 +1320,7 @@ procedure WritePreManagedEvidence(const Outcome: String;
 var LogDir, HostsJson, Json: String; I: Integer;
 begin
   try
-    LogDir := ExpandConstant('{localappdata}') + '\OMNIX\logs';
+    LogDir := InstallerLogDir();
     ForceDirectories(LogDir);
     HostsJson := '';
     if HostList <> nil then
@@ -871,7 +1382,7 @@ begin
 end;
 
 function IsProcessRunning(const ImageName: String): Boolean;
-var ResultCode: Integer;
+var ResultCode: Integer; SessionName, SessionFilter: String;
 begin
   ResultCode := -1;
   ProbeImageName := ImageName;
@@ -896,8 +1407,15 @@ begin
     errored, and the fail-closed union read every host as
     running -- silent installs aborted in PrepareToInstall
     (exit 7) on machines with no Office process at all. }
+  { Scope to this logon session: Office in another RDP/fast-user
+    session cannot lock this user's install files. No session
+    name (service context) keeps the unscoped probe. }
+  SessionName := ExpandConstant('{%SESSIONNAME}');
+  SessionFilter := '';
+  if (SessionName <> '') and (Pos('"', SessionName) = 0) then
+    SessionFilter := ' /FI "SESSIONNAME eq ' + SessionName + '"';
   if not ExecAndLogOutput(ExpandConstant('{sys}\tasklist.exe'),
-       '/FI "IMAGENAME eq ' + ImageName + '" /NH',
+       '/FI "IMAGENAME eq ' + ImageName + '"' + SessionFilter + ' /NH',
        '', SW_HIDE, ewWaitUntilTerminated, ResultCode, @ProcessProbeOutput) then
   begin
     InstallLog('OFFICE_PROBE: ' + ImageName +
@@ -1205,11 +1723,36 @@ begin
   Result := True;
 end;
 
+function VstoInstallerExeExists(): Boolean;
+begin
+  { The deployment tool itself, in either Common Files view
+    (same candidates install-vsto-trust.ps1 resolves). }
+  { Non-empty base required: an unset variable must never
+    become a root-relative probe. }
+  Result := ((ExpandConstant('{%CommonProgramFiles(x86)}') <> '') and
+      FileExists(ExpandConstant('{%CommonProgramFiles(x86)}') +
+        '\Microsoft Shared\VSTO\10.0\VSTOInstaller.exe')) or
+    ((ExpandConstant('{%CommonProgramFiles}') <> '') and
+      FileExists(ExpandConstant('{%CommonProgramFiles}') +
+        '\Microsoft Shared\VSTO\10.0\VSTOInstaller.exe'));
+end;
+
 function VstoRuntimeInstalled(): Boolean;
 begin
   { Both Microsoft registration variants are valid; do not mistake v4 for missing runtime. }
   Result := RuntimeInView(HKLM32, 'v4R') or RuntimeInView(HKLM32, 'v4');
   if IsWin64 then Result := Result or RuntimeInView(HKLM64, 'v4R') or RuntimeInView(HKLM64, 'v4');
+  { Registry-only presence misdiagnosed a broken runtime as
+    trust-pending: the Version key survives a corrupt/manual
+    runtime removal, the prerequisite was skipped, deployment
+    failed, and Setup exited 11 ("choose Install") forever for
+    a prompt that can never appear. No VSTOInstaller.exe means
+    the runtime is not usable: run the repair/download path. }
+  if Result and not VstoInstallerExeExists() then
+  begin
+    InstallLog('VSTO Runtime registry present but VSTOInstaller.exe missing; treating runtime as broken/missing.');
+    Result := False;
+  end;
   InstallLog('VSTO Runtime present=' + B2S(Result));
   if Result then RegDeleteValue(HKCU, 'Software\OMNIX\Setup', 'RuntimeRecoveryRequested');
 end;
@@ -1267,7 +1810,10 @@ begin
     '$v.CompanyName -match ''Microsoft'' -and ' +
     '($v.ProductName -match ''Visual Studio|VSTO|Office'') -and ' +
     '$len -gt 10000000 -and $len -lt 104857600) { exit 0 } else { exit 1 }"';
-  if RunSetupPowerShell(Params, ResultCode) then
+  { Bounded: Get-AuthenticodeSignature can stall on a revocation
+    network check; a timeout (124) fails the check closed. }
+  if RunBoundedTool(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params,
+       120000, ResultCode) then
     Result := (ResultCode = 0);
   InstallLog('VSTO redistributable identity+signature check pass=' + B2S(Result));
 end;
@@ -1335,7 +1881,7 @@ begin
     InstallLog('VSTO_DOWNLOAD_SILENT: silent install with explicit ' +
       '/OMNIXALLOWVSTODOWNLOAD consent; no consent prompt shown (intentional).')
   else if MsgBox(CustomMessage('VstoDownloadPrompt'),
-         mbConfirmation, MB_YESNO) <> IDYES then
+         mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then
     begin
       InstallLog('VSTO_DOWNLOAD_DECLINED: user declined the prompt.');
       ErrorMessage := CustomMessage('VstoDownloadDeclined');
@@ -1427,6 +1973,17 @@ begin
      (Manifest = '') and (FriendlyName = '') and (Description = '') and
      (not RegValueExists(HKCU, Key, 'Manifest')) and
      (not RegValueExists(HKCU, Key, 'FriendlyName')) and
+     (not RegValueExists(HKCU, Key, 'Description'))) or
+    { empty OMNIX.<Host> duplicate in ANY root: the exact
+      VSTOInstaller add-in ID for this host with no values at
+      all loads nothing and has no other owner path, yet it
+      was neither removed nor counted by DuplicateAddinResidue
+      (same predicate), so uninstall reported clean over it.
+      Values must be truly absent, not unreadable as strings. }
+    ((CompareText(SubKeyName, 'OMNIX.' + Host) = 0) and
+     (Manifest = '') and (FriendlyName = '') and (Description = '') and
+     (not RegValueExists(HKCU, Key, 'Manifest')) and
+     (not RegValueExists(HKCU, Key, 'FriendlyName')) and
      (not RegValueExists(HKCU, Key, 'Description')));
 end;
 
@@ -1470,6 +2027,37 @@ begin
   RemoveDuplicateAddinKeysInRoot(Host, 'Software\Microsoft\Office\16.0\' + Host + '\Addins');
   RemoveDuplicateAddinKeysInRoot(Host, 'Software\Microsoft\Office\15.0\' + Host + '\Addins');
   RemoveDuplicateAddinKeysInRoot(Host, 'Software\WOW6432Node\Microsoft\Office\' + Host + '\Addins');
+end;
+
+{ Read-only residue count for final uninstall verification: owned
+  duplicate OMNIX.* keys in every root. Verification previously
+  probed only the exact canonical/legacy/WOW names, so a surviving
+  OMNIX.Excel duplicate in the canonical root (or any OMNIX.* in a
+  legacy root) still reported a clean uninstall. An existing root
+  that cannot be enumerated counts as residue, never as absent. }
+function DuplicateAddinResidueInRoot(const Host, RootKey: String): Integer;
+var
+  Names: TArrayOfString;
+  I: Integer;
+begin
+  Result := 0;
+  if not RegGetSubkeyNames(HKCU, RootKey, Names) then
+  begin
+    if RegKeyExists(HKCU, RootKey) then Result := 1;
+    exit;
+  end;
+  for I := 0 to GetArrayLength(Names) - 1 do
+    if IsOwnedDuplicateAddinKey(Host, RootKey, Names[I]) then
+      Result := Result + 1;
+end;
+
+function DuplicateAddinResidue(const Host: String): Integer;
+begin
+  Result :=
+    DuplicateAddinResidueInRoot(Host, 'Software\Microsoft\Office\' + Host + '\Addins') +
+    DuplicateAddinResidueInRoot(Host, 'Software\Microsoft\Office\16.0\' + Host + '\Addins') +
+    DuplicateAddinResidueInRoot(Host, 'Software\Microsoft\Office\15.0\' + Host + '\Addins') +
+    DuplicateAddinResidueInRoot(Host, 'Software\WOW6432Node\Microsoft\Office\' + Host + '\Addins');
 end;
 
 procedure RemoveHostRegistration(const Host: String);
@@ -1692,7 +2280,7 @@ begin
     DeleteRegKeyVerified(Key)
   else if Actual = '' then
   begin
-    { Partial own key: the exact FriendlyName/Description pair the host
+    { Empty/partial own key (Partial own key clause): the exact FriendlyName/Description pair the host
       projects ship, but the Manifest value was lost or never written.
       It cannot load anything and no other installation can be using
       it, yet the old exact-manifest-only check preserved it through
@@ -1708,11 +2296,16 @@ begin
        (not RegValueExists(HKCU, Key, 'Manifest')) then
       DeleteRegKeyVerified(Key)
     else if (Trim(FriendlyName) = '') and (Trim(Description) = '') and
-       IsEmptyRegKey(Key) then
-      { Completely empty OMNIX-named key (no values, no subkeys): it
-        cannot load anything and no other installation can be using
-        it, yet it was preserved with a warning through every
-        uninstall. A key carrying any other value stays preserved. }
+       IsEmptyRegKey(Key) and
+       (not RegValueExists(HKCU, Key, 'Manifest')) and
+       (not RegValueExists(HKCU, Key, 'FriendlyName')) and
+       (not RegValueExists(HKCU, Key, 'Description')) then
+      { Completely empty OMNIX-named key (no values, no subkeys):
+        it cannot load anything and no other installation can be
+        using it, yet it was preserved with a warning through
+        every uninstall. A key carrying any other value, or a
+        value that exists but is unreadable as a string, stays
+        preserved. }
       DeleteRegKeyVerified(Key)
     else if RegKeyExists(HKCU, Key) then
       UninstallWarn('UNINSTALL_WARNING: preserved registration owned by another installation: ' + Key);
@@ -1833,6 +2426,8 @@ end;
 
 function RegisterHost(const Host: String): Boolean;
 var Key, Manifest, ReadBack, FriendlyReadBack, DescriptionReadBack: String; LoadReadBack: Cardinal;
+  OldManifest, OldFriendly, OldDescription: String; OldLoad: Cardinal;
+  HadOld, WritesOk: Boolean;
 begin
   Result := False;
   if not IsHostInstalled(Host) then exit;
@@ -1842,8 +2437,19 @@ begin
     exit;
   end;
 
-  RemoveHostRegistration(Host);
+  { Snapshot the working registration BEFORE removing it: the
+    old shape deleted first and discarded every RegWrite
+    result, so one failed write (ACL/locked hive) left Office
+    with no OMNIX tab and no way back -- Inno rollback covers
+    the Files section, never Code registry writes. }
   Key := Format(CanonicalRegAddinsFmt, [Host]);
+  HadOld := RegQueryStringValue(HKCU, Key, 'Manifest', OldManifest);
+  OldFriendly := ''; OldDescription := ''; OldLoad := 3;
+  RegQueryStringValue(HKCU, Key, 'FriendlyName', OldFriendly);
+  RegQueryStringValue(HKCU, Key, 'Description', OldDescription);
+  RegQueryDWordValue(HKCU, Key, 'LoadBehavior', OldLoad);
+
+  RemoveHostRegistration(Host);
   { Write the fully percent-encoded (System.Uri) form, not the partial
     ManifestUri form: a profile folder with non-ASCII characters (e.g. a
     Persian Windows username) or brackets/braces left literal is a
@@ -1852,27 +2458,84 @@ begin
     remains only as a legacy form uninstall/stale-cleanup recognises. }
   Manifest := ManifestUriEncoded(Host);
 
-  { LoadBehavior=3 LAST: Microsoft documents that a load error flips
-    LoadBehavior 3 -> 2, where it stays. Writing 3 before Manifest
-    existed let an Office start in between (user, logon task, COM
-    verify) attempt the load, fail on the missing manifest, and leave
-    the finished registration disabled until the next repair. }
-  RegWriteStringValue(HKCU, Key, 'Manifest', Manifest);
-  RegWriteStringValue(HKCU, Key, 'Description', 'OMNIX AI Office');
-  RegWriteStringValue(HKCU, Key, 'FriendlyName', 'OMNIX');
-  RegWriteDWordValue(HKCU, Key, 'LoadBehavior', 3);
+  { Checked writes, LoadBehavior=3 LAST: Microsoft documents
+    that a load error flips LoadBehavior 3 -> 2, where it stays.
+    Writing 3 before Manifest existed let an Office start in
+    between attempt the load, fail on the missing manifest, and
+    leave the finished registration disabled until repair. }
+  WritesOk := True;
+  if not RegWriteStringValue(HKCU, Key, 'Description', 'OMNIX AI Office') then WritesOk := False;
+  if not RegWriteStringValue(HKCU, Key, 'FriendlyName', 'OMNIX') then WritesOk := False;
+  if not RegWriteStringValue(HKCU, Key, 'Manifest', Manifest) then WritesOk := False;
+  if not RegWriteDWordValue(HKCU, Key, 'LoadBehavior', 3) then WritesOk := False;
 
-  if not RegQueryStringValue(HKCU, Key, 'Manifest', ReadBack) then exit;
-  if not RegQueryDWordValue(HKCU, Key, 'LoadBehavior', LoadReadBack) then exit;
-
+  ReadBack := ''; LoadReadBack := 0;
   FriendlyReadBack := '';
   DescriptionReadBack := '';
+  RegQueryStringValue(HKCU, Key, 'Manifest', ReadBack);
+  RegQueryDWordValue(HKCU, Key, 'LoadBehavior', LoadReadBack);
   RegQueryStringValue(HKCU, Key, 'FriendlyName', FriendlyReadBack);
   RegQueryStringValue(HKCU, Key, 'Description', DescriptionReadBack);
-  Result := (CompareText(ReadBack, Manifest) = 0) and (LoadReadBack = 3) and
+  Result := WritesOk and (CompareText(ReadBack, Manifest) = 0) and (LoadReadBack = 3) and
     (CompareText(FriendlyReadBack, 'OMNIX') = 0) and
     (CompareText(DescriptionReadBack, 'OMNIX AI Office') = 0);
   InstallLog('Canonical VSTO registration [' + Host + '] path=HKCU\' + Key + ' manifest=' + ReadBack + ' load=' + IntToStr(LoadReadBack) + ' pass=' + B2S(Result));
+  if not Result then
+  begin
+    if HadOld then
+    begin
+      { Restore the snapshot: a failed upgrade keeps the
+        previous working tab instead of none. }
+      RegWriteStringValue(HKCU, Key, 'Description', OldDescription);
+      RegWriteStringValue(HKCU, Key, 'FriendlyName', OldFriendly);
+      { Manifest before LoadBehavior, same order as RegisterHost:
+        arming LoadBehavior first lets an Office start in between
+        flip it 3 -> 2 on the missing-manifest load error. }
+      RegWriteStringValue(HKCU, Key, 'Manifest', OldManifest);
+      RegWriteDWordValue(HKCU, Key, 'LoadBehavior', OldLoad);
+      InstallLog('REGISTRATION_ERROR [' + Host + ']: restored previous registration after failed write.');
+    end
+    else
+      { No previous registration: clear the partial key so a
+        half-written add-in never loads. }
+      RemoveHostRegistration(Host);
+  end;
+end;
+
+{ Ownership probe for the helper-missing fallback: 0 = task action
+  points at THIS installation's office-registration-maintenance.ps1
+  (exact token, mirroring Test-TaskBoundToThisInstall in
+  install-maintenance-task.ps1), 3 = task exists for another
+  installation, 4 = task absent, anything else = unknown. The
+  fallback used to schtasks /Delete /F by name alone, breaking
+  another OMNIX installation's logon repair when this install's
+  helper file was missing. }
+function MaintenanceTaskOwnership(): Integer;
+var
+  ScannerPath, Probe: String;
+  ProbeExit: Integer;
+begin
+  Result := -1;
+  ProbeExit := -1;
+  ScannerPath := ExpandConstant('{app}') +
+    '\office-registration-maintenance.ps1';
+  StringChangeEx(ScannerPath, '''', '''''', True);
+  Probe :=
+    '-NoProfile -NonInteractive -Command "try{' +
+    'Import-Module ScheduledTasks -ErrorAction Stop;' +
+    '$t=Get-ScheduledTask -TaskName ''' + MaintenanceTaskName +
+    ''' -TaskPath ''\'' -ErrorAction Stop;' +
+    '$a=(@($t.Actions)|ForEach-Object{' +
+    '([string]$_.Execute)+'' ''+([string]$_.Arguments)}) -join '' '';' +
+    '$p=''(?i)(^|[\s\x22])''+[regex]::Escape(''' + ScannerPath +
+    ''')+''($|[\s\x22])'';' +
+    'if($a -match $p){exit 0}else{exit 3}}' +
+    'catch{if($_.FullyQualifiedErrorId -match ' +
+    '''CmdletizationQuery_NotFound'' -or ' +
+    '$_.Exception.Message -match ''No MSFT_ScheduledTask'')' +
+    '{exit 4};exit 5}"';
+  RunSetupPowerShell(Probe, ProbeExit);
+  Result := ProbeExit;
 end;
 
 procedure RemoveMaintenanceTask();
@@ -1887,44 +2550,50 @@ begin
       name here: that would break the other installation's maintenance. }
     RunSetupPowerShell('-NoProfile -NonInteractive -File "' + Helper + '" -InstallDir "' + AppDirForCommandLine('') + '" -Remove', ResultCode);
     if ResultCode <> 0 then
-      UninstallWarn('MAINTENANCE_WARNING: maintenance task removal helper exit=' + IntToStr(ResultCode) + '; task left as-is.');
+      UninstallWarn('MAINTENANCE_WARNING: maintenance task removal helper exit=' + IntToStr(ResultCode) + '; task left as-is.')
+    else if RegKeyExists(HKLM, 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\' + MaintenanceTaskName) then
+    begin
+      { Helper succeeded and the task still exists: it belongs to
+        another OMNIX installation and was deliberately kept.
+        Record that, or final verification flags the other
+        installation's task as this uninstall's residue. }
+      MaintenanceTaskKeptForOtherInstall := True;
+      InstallLog('Maintenance task belongs to another OMNIX installation and was kept.');
+    end;
     exit;
   end;
-  { Helper itself is gone (broken/partial install): the task action would
-    point at a missing script, so removing it by name is the cleanup.
-    Query first and read back after: schtasks /Delete exits nonzero when
-    the task never existed, and warning then would brand a clean partial
-    uninstall as residue (Desktop report) for a task that is not there. }
-  InstallLog('MAINTENANCE_WARNING: install-maintenance-task.ps1 missing; removing maintenance task by name.');
-  { Query first: schtasks /Delete on an absent task exits nonzero,
-    which used to turn a clean uninstall (task never installed or
-    already removed) into a false residue report. }
-  ResultCode := -1;
-  if Exec(ExpandConstant('{sys}') + '\schtasks.exe', '/Query /TN "' + MaintenanceTaskName + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and
-     (ResultCode <> 0) then
+  { Helper itself is gone (broken/partial install). Deleting by
+    name alone also deleted ANOTHER installation's task (same
+    name, scanner in its folder): probe ownership first and
+    delete only when the action points at this installation. }
+  InstallLog('MAINTENANCE_WARNING: install-maintenance-task.ps1 missing; probing maintenance task ownership.');
+  ResultCode := MaintenanceTaskOwnership();
+  if ResultCode = 4 then
   begin
     InstallLog('Maintenance task absent; nothing to remove.');
     exit;
   end;
-  ResultCode := -1;
-  if not Exec(ExpandConstant('{sys}') + '\schtasks.exe', '/Query /TN "' + MaintenanceTaskName + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  if ResultCode = 3 then
   begin
-    { schtasks itself could not run: presence is unknown, not absent.
-      Fail closed with a residue warning instead of claiming clean. }
-    UninstallWarn('MAINTENANCE_WARNING: schtasks could not run; maintenance task presence unknown.');
+    MaintenanceTaskKeptForOtherInstall := True;
+    InstallLog('Maintenance task belongs to another OMNIX installation and was kept.');
     exit;
   end;
   if ResultCode <> 0 then
   begin
-    InstallLog('Maintenance task not present; nothing to remove by name.');
+    UninstallWarn('MAINTENANCE_WARNING: maintenance task ownership unknown; task left as-is.');
     exit;
   end;
   ResultCode := -1;
-  Exec(ExpandConstant('{sys}') + '\schtasks.exe', '/Delete /TN "' + MaintenanceTaskName + '" /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  InstallLog('schtasks delete exit=' + IntToStr(ResultCode));
+  if (not RunBoundedTool(ExpandConstant('{sys}') + '\schtasks.exe', '/Delete /TN "' + MaintenanceTaskName + '" /F', 60000, ResultCode)) or
+     (ResultCode <> 0) then
+    UninstallWarn('MAINTENANCE_WARNING: schtasks delete exit=' + IntToStr(ResultCode) + '; maintenance task may remain.');
+  { Read back: a delete that reported success while the task
+    remains must not read as clean. }
   ResultCode := -1;
-  if Exec(ExpandConstant('{sys}') + '\schtasks.exe', '/Query /TN "' + MaintenanceTaskName + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and
-     (ResultCode = 0) then
+  if not RunBoundedTool(ExpandConstant('{sys}') + '\schtasks.exe', '/Query /TN "' + MaintenanceTaskName + '"', 60000, ResultCode) then
+    UninstallWarn('MAINTENANCE_WARNING: schtasks could not run; maintenance task presence unknown; maintenance task may remain.')
+  else if ResultCode = 0 then
     UninstallWarn('MAINTENANCE_WARNING: maintenance task still present after schtasks delete; maintenance task may remain.');
 end;
 
@@ -1965,7 +2634,7 @@ begin
   MaintenanceTaskInstalled := False;
   EvidenceFinalWritten := False;
 
-  ForceDirectories(ExpandConstant('{localappdata}') + '\OMNIX\logs');
+  ForceDirectories(InstallerLogDir());
   InstallStage('InitializeSetup');
   InstallLog('=== OMNIX setup initialized ({#MyAppVersionText}{#VariantSuffix}) ===');
   { IsAdmin (elevated token) is logged, not blocked: same-account
@@ -2041,8 +2710,64 @@ end;
 { Uninstall recursively deletes the install folder, so Setup must never
   accept a /DIR pointing at an existing non-OMNIX folder (Documents, a
   profile, a drive root): uninstall would delete the user's own files.
-  A fresh/empty folder, or an existing OMNIX install (marker DLL or
-  uninstaller present), is safe. }
+  A fresh/empty folder, or a folder with real OMNIX identity, is safe.
+  Identity is OMNIX.Core.dll PLUS at least one host DLL/.vsto: a lone
+  unins000.exe is every Inno app's uninstaller (accepting it let Setup
+  adopt -- and uninstall recursively delete -- a foreign application),
+  a lone copied OMNIX.Excel.dll proves nothing, and a broken install
+  missing only the Excel DLL must still be repairable in place. }
+{ A root-like app folder (drive root, UNC share root with no
+  component below the UNC share, extended/device prefix) must
+  never be accepted or swept: uninstall recursively deletes the
+  app folder, and \\server\share is the UNC drive root. }
+function AppDirIsRootLike(const Path: String): Boolean;
+var
+  App: String;
+  I, Slashes: Integer;
+begin
+  App := Path;
+  while (Length(App) > 0) and (Copy(App, Length(App), 1) = '\') do
+    App := Copy(App, 1, Length(App) - 1);
+  Result := True;
+  if Length(App) <= 3 then exit;
+  if (Copy(App, 1, 4) = '\\?\') or (Copy(App, 1, 4) = '\\.\') then exit;
+  if Copy(App, 1, 2) = '\\' then
+  begin
+    Slashes := 0;
+    for I := 1 to Length(App) do
+      if App[I] = '\' then Slashes := Slashes + 1;
+    if Slashes < 4 then exit;
+  end;
+  Result := False;
+end;
+
+{ OMNIX payload identity of a folder: the core assembly
+  plus at least one host assembly/manifest. Shared by the
+  install folder check and the uninstall sweep gate. }
+function AppHasOmnixIdentity(const App: String): Boolean;
+begin
+  Result := FileExists(App + '\OMNIX.Core.dll') and
+    (FileExists(App + '\OMNIX.Excel.dll') or
+     FileExists(App + '\OMNIX.Word.dll') or
+     FileExists(App + '\OMNIX.PowerPoint.dll') or
+     FileExists(App + '\OMNIX.Excel.vsto') or
+     FileExists(App + '\OMNIX.Word.vsto') or
+     FileExists(App + '\OMNIX.PowerPoint.vsto'));
+end;
+
+{ Capture the install folder identity while the payload is
+  still present (usUninstall runs before declarative
+  deletion; by usPostUninstall the identity files are
+  already gone, so checking there would refuse every
+  legitimate sweep). }
+procedure CaptureAppIdentity();
+begin
+  AppIdentityCaptured :=
+    AppHasOmnixIdentity(ExpandConstant('{app}'));
+  if not AppIdentityCaptured then
+    InstallLog('UNINSTALL_WARNING: install folder has no OMNIX payload identity; recursive sweep will be withheld and the folder reported as residue.');
+end;
+
 function IsSafeAppDir(): Boolean;
 var
   App: String;
@@ -2053,21 +2778,22 @@ begin
   App := ExpandConstant('{app}');
   while (Length(App) > 0) and (Copy(App, Length(App), 1) = '\') do
     App := Copy(App, 1, Length(App) - 1);
-  if Length(App) <= 3 then exit;
-  { Never a user-content folder, even with an OMNIX marker dropped
-    in it: uninstall recursively deletes the install folder. }
+  if AppDirIsRootLike(App) then exit;
+  { Never a user-content folder, even with an OMNIX marker
+    dropped in it: uninstall recursively deletes the folder. }
   if (CompareText(App, UserProfilePath()) = 0) or
      (CompareText(App, ExpandConstant('{userdesktop}')) = 0) or
-     (Pos(Uppercase(UserProfilePath() + '\Documents'),
-          Uppercase(App)) = 1) or
-     (Pos(Uppercase(UserProfilePath() + '\Downloads'),
-          Uppercase(App)) = 1) then exit;
+     ((UserProfilePath() <> '') and
+      ((Pos(Uppercase(UserProfilePath() + '\Documents'),
+            Uppercase(App)) = 1) or
+       (Pos(Uppercase(UserProfilePath() + '\Downloads'),
+            Uppercase(App)) = 1))) then exit;
   if not DirExists(App) then
   begin
     Result := True;
     exit;
   end;
-  { Identity conjunction, never unins000.exe alone: that file sits in
+  { Identity conjunction, never the Inno uninstaller alone: that file sits in
     EVERY Inno-installed program's folder, so /DIR=<another app>
     passed, payload merged over it, and uninstall then deleted the
     whole tree (ui2107). A healthy OMNIX install ships all four DLLs,
@@ -2088,11 +2814,12 @@ begin
     Result := True;
     exit;
   end;
-  if (OmnixDllCount = 1) and
-     (FileExists(App + '\office-registration-maintenance.ps1') or
-      FileExists(App + '\OMNIX.Excel.vsto') or
-      FileExists(App + '\OMNIX.Word.vsto') or
-      FileExists(App + '\OMNIX.PowerPoint.vsto')) then
+  if AppHasOmnixIdentity(App) or
+     ((OmnixDllCount = 1) and
+      (FileExists(App + '\office-registration-maintenance.ps1') or
+       FileExists(App + '\OMNIX.Excel.vsto') or
+       FileExists(App + '\OMNIX.Word.vsto') or
+       FileExists(App + '\OMNIX.PowerPoint.vsto'))) then
   begin
     Result := True;
     exit;
@@ -2135,7 +2862,7 @@ end;
 { Leading-digit version component, saturating: a hand-edited
   DisplayVersion like 99999999999999999999.1 overflowed StrToIntDef
   and could wrap negative, silently allowing a downgrade. }
-function VersionPart(S: String): Integer;
+function VersionPartLeading(S: String): Integer;
 var
   I, Value: Integer;
 begin
@@ -2162,12 +2889,12 @@ begin
        'DisplayVersion', Ver) then exit;
   DotPos := Pos('.', Ver);
   if DotPos = 0 then exit;
-  Major := VersionPart(Copy(Ver, 1, DotPos - 1));
-  Minor := VersionPart(Copy(Ver, DotPos + 1, Length(Ver)));
+  Major := VersionPartLeading(Copy(Ver, 1, DotPos - 1));
+  Minor := VersionPartLeading(Copy(Ver, DotPos + 1, Length(Ver)));
   DotPos := Pos('.', '{#MyAppVersionText}');
   if DotPos = 0 then exit;
-  NewMajor := VersionPart(Copy('{#MyAppVersionText}', 1, DotPos - 1));
-  NewMinor := VersionPart(Copy('{#MyAppVersionText}', DotPos + 1, 10));
+  NewMajor := VersionPartLeading(Copy('{#MyAppVersionText}', 1, DotPos - 1));
+  NewMinor := VersionPartLeading(Copy('{#MyAppVersionText}', DotPos + 1, 10));
   if (Major < 0) or (Minor < 0) or (NewMajor < 0) or (NewMinor < 0) then exit;
   Result := (Major > NewMajor) or
     ((Major = NewMajor) and (Minor > NewMinor));
@@ -2176,6 +2903,69 @@ begin
       ' setup={#MyAppVersionText} newer=yes');
 end;
 
+
+{ Installing into a different folder than the existing OMNIX (a /DIR
+  override) orphans the old tree + uninstaller, steals its canonical
+  registration, leaves its VSTO deployment/inclusion behind, and the
+  maintenance task then refuses the new scanner. Refuse while the old
+  folder still exists; a stale InstallLocation whose folder is gone
+  may be overwritten. Uninstall the old copy first, or install over it. }
+{ Long form of an existing path (8.3 alias resolved):
+  the registry InstallLocation recorded by an install
+  launched through a short path (C:\Users\ALI~1\...)
+  compared textually against the long-form app dir refused
+  its own upgrade as a "different folder". Resolve both
+  sides through GetLongPathNameW; any failure keeps the
+  original text (compare then behaves as before). }
+function GetLongPathNameW(ShortPath: String;
+  LongPath: String; BufferLength: Cardinal): Cardinal;
+  external 'GetLongPathNameW@kernel32.dll stdcall';
+
+function LongFormPath(const Path: String): String;
+var
+  Buffer, Candidate, Remainder: String;
+  Len: Cardinal;
+  Cut, I: Integer;
+begin
+  Result := Path;
+  if Path = '' then exit;
+  Candidate := Path;
+  StringChange(Candidate, '/', '\');
+  while (Length(Candidate) > 3) and
+        (Candidate[Length(Candidate)] = '\') do
+    Candidate := Copy(Candidate, 1, Length(Candidate) - 1);
+  Remainder := '';
+  { LongestExistingAncestor walk: GetLongPathNameW fails
+    on a path that does not exist yet, so a fresh install
+    folder under an 8.3 ancestor
+    (C:\Users\ALI~1\...\OMNIX, OMNIX not yet created)
+    stayed short-form and PreviousInstallDirConflict
+    refused its own long-form upgrade as a different
+    folder. Resolve the longest existing ancestor and
+    re-attach the remainder; with no existing ancestor
+    beyond the root/share the lexical form stands --
+    a long name is never guessed. }
+  while Candidate <> '' do
+  begin
+    Buffer := ' ';
+    while Length(Buffer) < 32768 do
+      Buffer := Buffer + Buffer;
+    Len := GetLongPathNameW(Candidate, Buffer, 32768);
+    if (Len > 0) and (Len < 32768) then
+    begin
+      Result := Copy(Buffer, 1, Len) + Remainder;
+      exit;
+    end;
+    Cut := 0;
+    for I := 1 to Length(Candidate) do
+      if Candidate[I] = '\' then Cut := I;
+    if Cut <= 3 then break;
+    Remainder := Copy(Candidate, Cut,
+      Length(Candidate) - Cut + 1) + Remainder;
+    Candidate := Copy(Candidate, 1, Cut - 1);
+  end;
+  Result := Candidate + Remainder;
+end;
 
 function PreviousInstallDirConflict(): String;
 var
@@ -2191,7 +2981,9 @@ begin
   AppDir := ExpandConstant('{app}');
   while (Length(AppDir) > 0) and (Copy(AppDir, Length(AppDir), 1) = '\') do
     AppDir := Copy(AppDir, 1, Length(AppDir) - 1);
-  if (PrevDir <> '') and (CompareText(PrevDir, AppDir) <> 0) and
+  if (PrevDir <> '') and
+     (CompareText(LongFormPath(PrevDir),
+        LongFormPath(AppDir)) <> 0) and
      DirExists(PrevDir) then
     Result := PrevDir;
 end;
@@ -2275,7 +3067,7 @@ begin
       and the task itself is repaired in place at ssPostInstall. }
     InstallStage('PrepareOfficeClosed');
     ResultCode := -1;
-    Exec(ExpandConstant('{sys}') + '\schtasks.exe', '/End /TN "' + MaintenanceTaskName + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    RunBoundedTool(ExpandConstant('{sys}') + '\schtasks.exe', '/End /TN "' + MaintenanceTaskName + '"', 30000, ResultCode);
     InstallLog('Maintenance task running instance stop exit=' + IntToStr(ResultCode) + ' (best effort; task registration preserved)');
     if not IsDotNetInstalled(net48, 0) then
     begin
@@ -2404,40 +3196,1644 @@ begin
             CustomMessage('ReadyMemoModifyOnly') + NewLine;
 end;
 
-{ Reads a flat payload manifest (one basename per line) into a
-  list; missing/unreadable manifest = empty list (first install
-  or pre-manifest build: nothing provably ours to sweep). }
-procedure LoadPayloadManifest(const Path: String; Lines: TStringList);
+{ A payload-manifest line is a RELATIVE path under the install
+  folder (subdir payload included): reject rooted/drive/UNC
+  forms, empty or dot segments and forward slashes, so a hostile
+  or corrupt manifest can never aim the orphan sweep outside
+  the install folder. }
+{ NTFS 8.3 short-name alias segment ("OMNIXC~1.DLL" for
+  OMNIX.Core.dll, "DEV-CE~1.TXT" for the dev-cert marker):
+  every textual guard (protected names, current-manifest
+  membership) compares long names, so an alias line in a
+  tampered/corrupt manifest passed them all and DeleteFile
+  resolved it onto the current/protected file. No shipped
+  payload name carries a ~digit stem, so reject the shape. }
+function SegmentIsShortName(const Seg: String): Boolean;
+var
+  Stem: String;
+  I, DotPos: Integer;
+begin
+  Result := False;
+  DotPos := Pos('.', Seg);
+  if DotPos > 0 then
+    Stem := Copy(Seg, 1, DotPos - 1)
+  else
+    Stem := Seg;
+  I := Length(Stem);
+  if (I < 3) or (Pos(Copy(Stem, I, 1), '0123456789') = 0) then
+    exit;
+  while (I > 0) and
+        (Pos(Copy(Stem, I, 1), '0123456789') > 0) do
+    I := I - 1;
+  Result := (I > 1) and (Stem[I] = '~');
+end;
+
+{ Reserved DOS device stem (CON, PRN, AUX, NUL,
+  COM1-9, LPT1-9, with or without an extension):
+  Windows resolves 'CON\\OMNIX.Core.dll' and
+  'NUL.dll' to a device, never to a payload file, so
+  a planted manifest line aimed the sweep (and its
+  pending retry record) at a device path forever. }
+function SegmentIsReservedDevice(const Seg: String): Boolean;
+var
+  Stem: String;
+  DotPos: Integer;
+begin
+  DotPos := Pos('.', Seg);
+  if DotPos > 0 then
+    Stem := Uppercase(Copy(Seg, 1, DotPos - 1))
+  else
+    Stem := Uppercase(Seg);
+  { Parity with the C# device check (ui0137d26):
+    Win32 trims the stem, so 'CON .txt' is the CON
+    device; CONIN$/CONOUT$/CLOCK$, COM0/LPT0 and the
+    superscript COM/LPT forms (U+00B9/B2/B3) are
+    devices too and aimed the sweep the same way. }
+  Stem := Trim(Stem);
+  Result := (Stem = 'CON') or (Stem = 'PRN') or
+    (Stem = 'AUX') or (Stem = 'NUL') or
+    (Stem = 'CONIN$') or (Stem = 'CONOUT$') or
+    (Stem = 'CLOCK$') or
+    ((Length(Stem) = 4) and
+     ((Copy(Stem, 1, 3) = 'COM') or
+      (Copy(Stem, 1, 3) = 'LPT')) and
+     ((Pos(Copy(Stem, 4, 1), '0123456789') > 0) or
+      (Ord(Stem[4]) = $B9) or (Ord(Stem[4]) = $B2) or
+      (Ord(Stem[4]) = $B3)));
+end;
+
+function SafePayloadRelativePath(const Rel: String): Boolean;
+var
+  I, J, SegStart, SegCount: Integer;
+  Seg, SeenSegs: String;
+  HasLetter: Boolean;
+begin
+  Result := False;
+  if (Rel = '') or (Pos(':', Rel) > 0) or (Pos('/', Rel) > 0) or
+     (Rel[1] = '\') or (Rel[Length(Rel)] = '\') then exit;
+  { Whole-path cap (ui0407d26): one segment was capped
+    at 255, but a multi-segment line past MAX_PATH once
+    the app folder is prepended can never resolve in DeleteFile,
+    so the pending retry record aimed at it forever.
+    No shipped payload path is anywhere near 240. }
+  if Length(Rel) > 240 then exit;
+  SegStart := 1;
+  SegCount := 0;
+  SeenSegs := '';
+  for I := 1 to Length(Rel) + 1 do
+  begin
+    if (I > Length(Rel)) or (Rel[I] = '\') then
+    begin
+      Seg := Copy(Rel, SegStart, I - SegStart);
+      if (Seg = '') or (Seg = '.') or (Seg = '..') then exit;
+      { Path depth / repeated segment (ui2137d26):
+        segment shape was capped, but depth and
+        repetition were not, so a resealed
+        'alpha\beta\gamma\delta\epsilon\OMNIX.Core.dll'
+        or 'runtimes\native\RUNTIMES\OMNIX.Core.dll'
+        aimed the sweep and parent prune through
+        nested/repeated non-payload folders. The
+        deepest payload shape is
+        runtimes\win-x64\native\<file> (four
+        segments) and no payload path repeats a
+        segment (Windows names are case-insensitive,
+        so compare lowercased, delimited so a
+        substring segment never false-matches). }
+      SegCount := SegCount + 1;
+      if SegCount > 4 then exit;
+      if Pos('\' + Lowercase(Seg) + '\',
+             '\' + SeenSegs + '\') > 0 then exit;
+      if SeenSegs = '' then
+        SeenSegs := Lowercase(Seg)
+      else
+        SeenSegs := SeenSegs + '\' + Lowercase(Seg);
+      { NTFS caps one component at 255 chars: a longer
+        segment can never resolve in DeleteFile, so the
+        pending retry record aimed at it forever
+        (ui0307d26; no payload segment is near 255).
+        Segment-length cap (ui2207d26): the longest
+        known payload segment is 48 chars
+        (microsoft.office.tools.common.v4.0.
+        utilities.dll), so a 65+ char segment is
+        never payload and only aimed the sweep and
+        parent prune at a non-payload name; refuse
+        well above every known name. }
+      if Length(Seg) > 64 then exit;
+      { Windows-invalid segment characters: no real
+        payload name carries <>:"/|?* or a control,
+        and a planted 'OMNIX*.dll' line reached
+        attrib.exe in DeleteFileClearReadOnly, which
+        DOES expand wildcards (and a quote broke its
+        command-line quoting). Non-ASCII too
+        (ui0437d26): the manifest saver already
+        refuses non-ASCII lines because the
+        AnsiString body mangles them (a DBCS trail
+        byte can even decode as a separator), so a
+        resealed line carrying one never came from
+        the saver and must not aim the sweep. DEL
+        (127) too (ui0507d26): the saver refuses
+        Ord = 127, the sweep allowed it. }
+      { Interior metacharacter segment (ui1707d26):
+        leading/trailing ASCII punctuation was
+        refused, but an interior one ('foo&bar',
+        'foo$bar', 'foo''bar', 'dir#x') still aimed
+        the sweep and parent prune at a non-payload
+        name and breaks the delete helpers' cmd/
+        PowerShell quoting mid-name exactly like
+        the edge forms. No payload segment carries
+        any of them (known names are alphanumeric
+        plus dot/underscore/hyphen/space), so refuse
+        in the same per-character sweep; hyphen,
+        underscore, dot and interior space stay
+        allowed for names like fa-IR/win-x64. }
+      for J := 1 to Length(Seg) do
+        if (Pos(Copy(Seg, J, 1),
+             '<>:"/|?*!#$%&''(),;=@[]^_`{}~+') > 0) or
+           (Ord(Seg[J]) < 32) or (Ord(Seg[J]) >= 127) then
+          exit;
+      if SegmentIsReservedDevice(Seg) then exit;
+      { Win32 strips trailing dots/spaces from each component:
+        '.. \.. \Documents\file.txt' passed the segment test
+        yet DeleteFile resolved it two levels up, and a dotted
+        'OMNIX.Core.dll.' deleted the current payload DLL. }
+      if (Seg[Length(Seg)] = '.') or
+         (Seg[Length(Seg)] = ' ') then exit;
+      { Leading-space segment (ui0537d26): no payload
+        folder carries one, and the saver/loader Trim
+        parity never produces it at line level, so a
+        resealed ' dir\OMNIX.Core.dll' aimed the sweep
+        and parent prune at a folder that is never
+        payload. Refuse like the trailing-space form. }
+      if Seg[1] = ' ' then exit;
+      { Leading-dot segment (ui0607d26): no payload
+        folder or file starts with a dot (payload
+        basenames are OMNIX*/known names), so a
+        resealed '.git\OMNIX.Core.dll' aimed the
+        sweep and parent prune inside a hidden
+        non-payload folder under the app dir. Refuse
+        like the leading-space form. }
+      if Seg[1] = '.' then exit;
+      { Leading '#'/'-' segment (ui0637d26): no
+        payload folder or file starts with either
+        (payload basenames are OMNIX*/known names),
+        so a resealed '#dir\OMNIX.Core.dll' or
+        '-dir\OMNIX.Core.dll' aimed the sweep and
+        parent prune inside a non-payload folder
+        under the app dir. Refuse like the
+        leading-dot form. }
+      if (Seg[1] = '#') or (Seg[1] = '-') then exit;
+      { Leading '+'/'~' segment (ui0707d26): no
+        payload folder or file starts with either
+        (payload basenames are OMNIX*/known names),
+        so a resealed '+dir\OMNIX.Core.dll' or
+        '~dir\OMNIX.Core.dll' aimed the sweep and
+        parent prune inside a non-payload folder
+        under the app dir. Refuse like the
+        leading-'#'/'-' form. }
+      if (Seg[1] = '+') or (Seg[1] = '~') then exit;
+      { Leading '='/'@'/'!'/'%' segment (ui0737d26):
+        cmd/batch metacharacters; no payload folder
+        or file starts with any of them, so a resealed
+        '=dir\OMNIX.Core.dll' aimed the sweep and
+        parent prune inside a non-payload folder.
+        Refuse like the leading-'+'/'~' form. }
+      if (Seg[1] = '=') or (Seg[1] = '@') or
+         (Seg[1] = '!') or (Seg[1] = '%') then exit;
+      { Leading '('/')'/'&'/';' segment (ui1407d26):
+        cmd grouping/separator metacharacters; no
+        payload folder or file starts with any of
+        them, so a resealed '&dir\OMNIX.Core.dll'
+        aimed the sweep and parent prune inside a
+        non-payload folder. Refuse like the
+        leading-'='/'@' form. }
+      if (Seg[1] = '(') or (Seg[1] = ')') or
+         (Seg[1] = '&') or (Seg[1] = ';') then exit;
+      { Leading caret/backtick/dollar/comma/bracket/
+        brace segment (ui1437d26, backlog): cmd escape,
+        PowerShell subexpression/variable and
+        bracket grouping metacharacters; no payload
+        folder or file starts with any of them, so a
+        resealed '$dir\OMNIX.Core.dll' aimed the
+        sweep and parent prune inside a non-payload
+        folder. Refuse like the leading-'('/'&' form. }
+      if (Seg[1] = '^') or (Seg[1] = '`') or
+         (Seg[1] = '$') or (Seg[1] = ',') or
+         (Seg[1] = '[') or (Seg[1] = ']') or
+         (Seg[1] = '{') or (Seg[1] = '}') then exit;
+      { Leading apostrophe/underscore segment
+        (ui1507d26): the last ASCII punctuation
+        leads not refused or Windows-invalid;
+        no payload folder or file starts with
+        either, so a resealed '_dir\OMNIX.Core.dll'
+        aimed the sweep and parent prune inside a
+        non-payload folder and an apostrophe lead
+        breaks PowerShell single-quote strings in
+        the delete helpers. Refuse like the
+        leading-'^'/'$' form; this closes the
+        ASCII punctuation class. }
+      if (Seg[1] = '''') or (Seg[1] = '_') then exit;
+      { Interior dot-run segment (ui1537d26): no
+        payload segment carries '..' (known names
+        use single dots, e.g. v4.0.utilities), so
+        a resealed 'foo..bar\OMNIX.Core.dll' or
+        'OMNIX..Core.dll' aimed the sweep and
+        parent prune at a non-payload name that
+        reads as traversal to every other tool
+        that later parses the pending record.
+        Refuse like the leading-dot form. }
+      if Pos('..', Seg) > 0 then exit;
+      { Trailing-punctuation segment (ui1637d26,
+        backlog): leading ASCII punctuation and
+        trailing dot/space were refused, but a
+        segment ending in other punctuation
+        ('dir#\OMNIX.Core.dll', 'OMNIX.Core.dll~',
+        'foo_') still aimed the sweep and parent
+        prune at a non-payload name (every payload
+        segment ends alphanumeric: known names and
+        extensions) and a trailing apostrophe/
+        metacharacter breaks the delete helpers'
+        quoting like the leading form. Refuse
+        like the trailing-dot form. }
+      if Pos(Copy(Seg, Length(Seg), 1),
+             '!#$%&''()+,-;=@[]^_`{}~') > 0 then exit;
+      { Adjacent-separator segment (ui1737d26):
+        single interior hyphen/underscore/dot/
+        space stay allowed (fa-IR, win-x64,
+        v4.0.utilities), but a doubled or mixed
+        pair ('foo--bar', 'foo__bar', 'foo  bar',
+        'foo-.dll', 'foo .-bar', 'foo_ bar')
+        still aimed the sweep and parent prune
+        at a non-payload name; no payload
+        segment carries any adjacent pair.
+        Refuse like the dot-run form. }
+      if (Pos('--', Seg) > 0) or
+         (Pos('__', Seg) > 0) or
+         (Pos('  ', Seg) > 0) or
+         (Pos('-.', Seg) > 0) or
+         (Pos('.-', Seg) > 0) or
+         (Pos('_-', Seg) > 0) or
+         (Pos('-_', Seg) > 0) or
+         (Pos('. ', Seg) > 0) or
+         (Pos(' .', Seg) > 0) or
+         (Pos('- ', Seg) > 0) or
+         (Pos(' -', Seg) > 0) or
+         (Pos('_ ', Seg) > 0) or
+         (Pos(' _', Seg) > 0) or
+         (Pos('_.', Seg) > 0) or
+         (Pos('._', Seg) > 0) then exit;
+      { Single-character / all-digit segment
+        (ui1807d26): no payload folder or file
+        segment is one character or all digits
+        (known segments are OMNIX*/fa-IR/win-x64/
+        runtimes-style names), so a resealed
+        'a\OMNIX.Core.dll' or
+        '2026\OMNIX.Core.dll' aimed the sweep
+        and parent prune inside a non-payload
+        folder under the app dir. Refuse like
+        the adjacent-separator form. }
+      if Length(Seg) = 1 then exit;
+      J := 1;
+      while (J <= Length(Seg)) and
+            (Pos(Copy(Seg, J, 1), '0123456789') > 0) do
+        J := J + 1;
+      if J > Length(Seg) then exit;
+      { Letterless segment (ui1837d26): all-digit
+        was refused, but a digit/punctuation-only
+        segment ('2026.1', '12-34') still aimed
+        the sweep and parent prune inside a
+        non-payload folder; every payload segment
+        carries an ASCII letter (OMNIX*/fa-IR/
+        win-x64/runtimes). Refuse like the
+        all-digit form. }
+      HasLetter := False;
+      for J := 1 to Length(Seg) do
+        if Pos(Copy(Seg, J, 1),
+             'ABCDEFGHIJKLMNOPQRSTUVWXYZ' +
+             'abcdefghijklmnopqrstuvwxyz') > 0 then
+          HasLetter := True;
+      if not HasLetter then exit;
+      { Digit-leading segment (ui1907d26):
+        letterless was refused, but a digit-led
+        segment ('2026a', '1abc') still aimed
+        the sweep and parent prune inside a
+        non-payload folder; every payload
+        segment starts with an ASCII letter
+        (OMNIX*/fa-IR/win-x64/runtimes).
+        Refuse like the letterless form. }
+      if Pos(Copy(Seg, 1, 1), '0123456789') > 0 then exit;
+      { Two-character segment (ui1937d26):
+        single-character was refused, but a
+        two-character segment ('ab', 'a1')
+        still aimed the sweep and parent
+        prune inside a non-payload folder;
+        the shortest payload segment is
+        fa-IR (known names OMNIX*/win-x64/
+        runtimes/native). Refuse like the
+        single-character form. }
+      if Length(Seg) = 2 then exit;
+      { Three-character segment (ui2007d26):
+        two-character was refused, but a
+        three-character segment ('abc', 'a1b')
+        still aimed the sweep and parent
+        prune inside a non-payload folder;
+        the shortest payload segment is
+        fa-IR (known names OMNIX*/win-x64/
+        runtimes/native). Refuse like the
+        two-character form. }
+      if Length(Seg) = 3 then exit;
+      { Four-character segment (ui2037d26):
+        three-character was refused, but a
+        four-character segment ('abcd', 'a1b2')
+        still aimed the sweep and parent
+        prune inside a non-payload folder;
+        the shortest payload segment is
+        fa-IR (5; known names OMNIX*/win-x64/
+        runtimes/native). Trailing dot/space,
+        ADS colon, reserved-device and
+        non-ASCII homoglyph segments were
+        already refused above. Refuse like
+        the three-character form. }
+      if Length(Seg) = 4 then exit;
+      { Single-character stem/tail segment
+        (ui2107d26): length alone could not
+        refuse five characters (fa-IR is a real
+        payload segment), but a one-character
+        stem or tail around a separator
+        ('a.bcdef', 'abcde.f', 'a-bcdef',
+        'abcde_f') still aimed the sweep and
+        parent prune at a non-payload name;
+        every payload segment carries 2+
+        characters on both sides of any
+        separator (fa-IR, win-x64,
+        v4.0.utilities, OMNIX.Core.dll).
+        Refuse like the four-character form. }
+      if (Pos(Copy(Seg, 2, 1), '.-_') > 0) or
+         (Pos(Copy(Seg, Length(Seg) - 1, 1), '.-_') > 0) then
+        exit;
+      { Interior-space segment (ui2007d26):
+        leading/trailing space was refused,
+        but an interior one ('my dir',
+        'OMNIX Core.dll') still aimed the
+        sweep and parent prune at a
+        non-payload name; no payload segment
+        carries a space (known names are
+        alphanumeric plus dot/underscore/
+        hyphen) and a space breaks the
+        delete helpers' unquoted paths.
+        Refuse like the leading-space form. }
+      if Pos(' ', Seg) > 0 then exit;
+      { Dotted folder segment (ui2237d26): dots
+        were refused only leading/trailing/doubled
+        or beside a separator, so a non-final
+        dotted segment ('foo.bar\OMNIX.Core.dll',
+        'v4.0\OMNIX.Core.dll') still aimed the
+        sweep and parent prune inside a non-payload
+        folder; every payload folder is dotless
+        (runtimes/win-x64/native/fa-IR) and only
+        the final file segment carries dots
+        (OMNIX.Core.dll, v4.0.utilities). Refuse
+        like the interior-space form. }
+      if (I <= Length(Rel)) and
+         (Pos('.', Seg) > 0) then exit;
+      { Underscored folder segment (ui2337d26):
+        like the dotted form, an underscored
+        non-final segment ('foo_bar\OMNIX.Core.dll')
+        still aimed the sweep and parent prune
+        inside a non-payload folder; every payload
+        folder is underscore-free
+        (runtimes/win-x64/native/fa-IR) and only
+        the final file segment may carry one.
+        Refuse like the dotted-folder form. }
+      if (I <= Length(Rel)) and
+         (Pos('_', Seg) > 0) then exit;
+      { Multi-hyphen folder segment (ui0007d27):
+        one hyphen was allowed for fa-IR/win-x64,
+        but a non-final segment with two or more
+        ('foo-bar-baz\OMNIX.Core.dll') still aimed
+        the sweep and parent prune inside a
+        non-payload folder; every payload folder
+        carries at most one hyphen
+        (runtimes/win-x64/native/fa-IR) and only
+        the final file segment may carry more
+        (office-registration-maintenance.ps1).
+        Refuse like the underscored-folder form. }
+      if (I <= Length(Rel)) and
+         (Pos('-', Seg) > 0) then
+        if Pos('-', Copy(Seg, Pos('-', Seg) + 1,
+               Length(Seg))) > 0 then exit;
+      { Long folder segment (ui0107d27): the
+        segment cap was 64, so a non-final
+        segment over eight characters
+        ('longfoldername\OMNIX.Core.dll') still
+        aimed the sweep and parent prune inside
+        a non-payload folder; the longest payload
+        folder is runtimes (8; win-x64/native/
+        fa-IR shorter) and only the final file
+        segment may run longer
+        (microsoft.office.tools.common.v4.0.
+        utilities.dll). Refuse like the
+        multi-hyphen-folder form. }
+      if (I <= Length(Rel)) and
+         (Length(Seg) > 8) then exit;
+      { Uppercase folder segment (ui0137d27):
+        folder length/hyphen/dot/underscore
+        shape was refused, but an uppercase
+        non-final segment outside the fa-IR
+        shape ('Native\OMNIX.Core.dll',
+        'RUNTIMES\OMNIX.Core.dll',
+        'win-X64\OMNIX.Core.dll') still aimed
+        the sweep and parent prune inside a
+        non-payload folder; every payload
+        folder is lowercase except the two-
+        letter tail after a two-letter stem
+        and hyphen (fa-IR; runtimes/win-x64/
+        native all lowercase) and only the
+        final file segment may carry other
+        uppercase (OMNIX.Core.dll). Refuse
+        like the long-folder form. }
+      if I <= Length(Rel) then
+        for J := 1 to Length(Seg) do
+          if Pos(Copy(Seg, J, 1),
+                 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') > 0 then
+            if not ((Length(Seg) = 5) and
+                    (Seg[3] = '-') and (J > 3)) then
+              exit;
+      { Digit/hyphen-position folder segment
+        (ui0207d27): folder case/length/hyphen-
+        count shape was refused, but a digit
+        outside the win-x64 shape ('runtim3s',
+        'abc123', 'fa-1R') or a hyphen outside
+        the fa-IR/win-x64 position ('abcd-ef',
+        'ab-cdef') still aimed the sweep and
+        parent prune inside a non-payload folder;
+        every payload folder is letters only
+        (runtimes/native), hyphen at 3 of 5
+        (fa-IR) or hyphen at 4 of 7 with digits
+        only as the last two (win-x64), and only
+        the final file segment may carry other
+        digit/hyphen shapes. Refuse like the
+        uppercase-folder form. }
+      if I <= Length(Rel) then
+        for J := 1 to Length(Seg) do
+        begin
+          if Seg[J] = '-' then
+            if not (((Length(Seg) = 5) and (J = 3)) or
+                    ((Length(Seg) = 7) and (J = 4))) then
+              exit;
+          if Pos(Copy(Seg, J, 1), '0123456789') > 0 then
+            if not ((Length(Seg) = 7) and
+                    (Seg[4] = '-') and (J > 5)) then
+              exit;
+        end;
+      { Mixed-case/win-tail folder segment
+        (ui0237d27): hyphen position and digit
+        position were refused, but a mixed-case
+        fa-IR tail ('ab-cD', 'ab-Cd') or a
+        non-win-x64 tail at hyphen 4 of 7
+        ('abc-def', 'win-x6y') still
+        aimed the sweep and parent prune inside
+        a non-payload folder; the fa-IR tail is
+        one case (both upper, shape-identical
+        both lower pinned pass) and the win-x64
+        tail is letter plus two digits, and
+        only the final file segment may carry
+        other tail shapes. Refuse like the
+        digit/hyphen-position form. }
+      if I <= Length(Rel) then
+      begin
+        if (Length(Seg) = 5) and (Seg[3] = '-') then
+          if ((Pos(Copy(Seg, 4, 1),
+                   'ABCDEFGHIJKLMNOPQRSTUVWXYZ') > 0) <>
+              (Pos(Copy(Seg, 5, 1),
+                   'ABCDEFGHIJKLMNOPQRSTUVWXYZ') > 0)) then
+            exit;
+        if (Length(Seg) = 7) and (Seg[4] = '-') then
+          if (Pos(Copy(Seg, 5, 1),
+                  'abcdefghijklmnopqrstuvwxyz') = 0) or
+             (Pos(Copy(Seg, 6, 1), '0123456789') = 0) or
+             (Pos(Copy(Seg, 7, 1), '0123456789') = 0) then
+            exit;
+      end;
+      { Plain folder length segment
+        (ui0307d27): hyphen position/tail and
+        digit position were refused, but a
+        plain hyphenless folder of length 5
+        or 7 ('abcde', 'abcdefg') still aimed
+        the sweep and parent prune inside a
+        non-payload folder; the plain payload
+        folders are native (6) and runtimes
+        (8), and lengths 5/7 are only the
+        fa-IR/win-x64 hyphen shapes, and only
+        the final file segment may carry
+        other lengths. Refuse like the
+        mixed-case/win-tail form. }
+      if I <= Length(Rel) then
+        if ((Length(Seg) = 5) or
+            (Length(Seg) = 7)) and
+           (Pos('-', Seg) = 0) then exit;
+      { Hyphen folder depth segment
+        (ui0337d27): hyphen shape/tail and
+        plain length were refused, but a
+        hyphen folder at the wrong depth
+        ('native\fa-IR\OMNIX.Core.dll',
+        'win-x64\OMNIX.Core.dll' at top, a
+        hyphen folder third) still aimed
+        the sweep and parent prune inside a
+        non-payload folder; the fa-IR shape
+        is the top-level locale folder and
+        the win-x64 shape sits second, under
+        runtimes, and only the final file
+        segment may carry other shapes.
+        Refuse like the plain-length form. }
+      if I <= Length(Rel) then
+      begin
+        if (Length(Seg) = 5) and (Seg[3] = '-') and
+           (SegCount <> 1) then exit;
+        if (Length(Seg) = 7) and (Seg[4] = '-') and
+           (SegCount <> 2) then exit;
+      end;
+      { Plain folder depth segment
+        (ui0407d27): hyphen folder depth and
+        plain length were refused, but a plain
+        6/8-char folder at the wrong depth
+        ('native\OMNIX.Core.dll' at top,
+        'fa-IR\runtimes\OMNIX.Core.dll', a plain
+        folder second) still aimed the sweep
+        and parent prune inside a non-payload
+        folder; the runtimes shape is the
+        top-level folder and the native shape
+        sits third, under runtimes\win-x64, and
+        only the final file segment may carry
+        other shapes. Refuse like the hyphen-
+        depth form. }
+      if I <= Length(Rel) then
+      begin
+        if (Length(Seg) = 8) and (Pos('-', Seg) = 0) and
+           (SegCount <> 1) then exit;
+        if (Length(Seg) = 6) and (Pos('-', Seg) = 0) and
+           (SegCount <> 3) then exit;
+      end;
+      { Exact plain folder name segment
+        (ui0437d27): plain shape/depth was
+        refused, but a plain wrong-name folder
+        at the correct depth ('abcdefgh\' at
+        top, 'runtimes\win-x64\abcdef\')
+        still aimed the sweep and parent prune
+        inside a non-payload folder; the plain
+        payload folders are exactly runtimes
+        at depth one and native at depth
+        three, and only the final file segment
+        may carry other names. Refuse like the
+        plain-depth form. }
+      if I <= Length(Rel) then
+      begin
+        if (SegCount = 1) and (Length(Seg) = 8) and
+           (Seg <> 'runtimes') then exit;
+        if (SegCount = 3) and
+           (Seg <> 'native') then exit;
+      end;
+      { Exact hyphen folder name segment
+        (ui0507d27): hyphen shape/depth and
+        exact plain name were refused, but a
+        hyphen wrong-name folder at the correct
+        depth ('ab-cd\' at top,
+        'runtimes\abc-d12\') still aimed the
+        sweep and parent prune inside a
+        non-payload folder; the hyphen payload
+        folders are exactly fa-IR at depth one
+        and win-x64 at depth two, closing the
+        folder allowlist (fa-IR/runtimes/
+        win-x64/native only), and only the
+        final file segment may carry other
+        names. Refuse like the exact-plain
+        form. }
+      if I <= Length(Rel) then
+      begin
+        if (SegCount = 1) and (Length(Seg) = 5) and
+           (Seg <> 'fa-IR') then exit;
+        if (SegCount = 2) and
+           (Seg <> 'win-x64') then exit;
+      end;
+      if SegmentIsShortName(Seg) then exit;
+      SegStart := I + 1;
+    end;
+  end;
+  Result := True;
+end;
+
+{ Installer-owned top-level files are never payload orphans: a
+  tampered/corrupt previous manifest listing unins000.exe/.dat
+  made the upgrade sweep delete the uninstaller itself, and
+  listing the dev-cert records/helper/OMNIX.cer stranded the
+  trusted dev certificate with no identity record left. Inno
+  numbers the uninstaller unins000, unins001, ... when one
+  already exists, so match the whole pattern. }
+function IsProtectedInstallFile(const Rel: String): Boolean;
+var
+  LowerName, Stem: String;
+  I: Integer;
+begin
+  Result := True;
+  if Pos('\', Rel) > 0 then
+  begin
+    Result := False;
+    exit;
+  end;
+  LowerName := Lowercase(Rel);
+  if (LowerName = 'dev-cert-thumbprint.txt') or
+     (LowerName = 'dev-cert-thumbprint.pending.txt') or
+     (LowerName = 'dev-cert-thumbprint.pending.txt.tmp-omnix') or
+     (LowerName = 'dev-cert-thumbprint.pending.txt.bak-omnix') or
+     (LowerName = 'omnix-payload-manifest.pending.txt.tmp-omnix') or
+     (LowerName = 'omnix-payload-manifest.pending.txt.bak-omnix') or
+     (LowerName = 'remove-dev-cert.ps1') or
+     (LowerName = 'office-registration-maintenance.ps1') or
+     (LowerName = 'omnix.cer') then exit;
+  if (Copy(LowerName, 1, 5) = 'unins') and
+     ((Copy(LowerName, Length(LowerName) - 3, 4) = '.exe') or
+      (Copy(LowerName, Length(LowerName) - 3, 4) = '.dat')) then
+  begin
+    Stem := Copy(LowerName, 6, Length(LowerName) - 9);
+    if Stem <> '' then
+    begin
+      for I := 1 to Length(Stem) do
+        if Pos(Copy(Stem, I, 1), '0123456789') = 0 then
+        begin
+          Result := False;
+          exit;
+        end;
+      exit;
+    end;
+  end;
+  Result := False;
+end;
+
+{ After deleting a dropped subdir payload file, remove its now
+  empty parent folders up to (never including) the install
+  folder. RemoveDir fails on a non-empty folder, so user files
+  keep their folder; a non-empty parent stops the climb. }
+procedure PruneEmptyPayloadParents(const Rel: String);
+var
+  Parent: String;
+  I, LastSlash: Integer;
+begin
+  Parent := Rel;
+  while True do
+  begin
+    LastSlash := 0;
+    for I := 1 to Length(Parent) do
+      if Parent[I] = '\' then LastSlash := I;
+    if LastSlash = 0 then exit;
+    Parent := Copy(Parent, 1, LastSlash - 1);
+    if not RemoveDir(ExpandConstant('{app}') + '\' + Parent) then
+      exit;
+  end;
+end;
+
+{ Manifest integrity seal: the last line is
+  a '#sha256=' line with the hex of every byte before it,
+  written by
+  build/package.ps1 for the shipped manifest and by
+  SavePayloadManifest below for the pending manifest.
+  LoadPayloadManifest verifies it fail-closed: a missing
+  or mismatched seal (planted, truncated, corrupted or
+  pre-seal legacy manifest) loads as an EMPTY list, so no
+  orphan/targeted sweep ever runs on it; the first upgrade
+  from a pre-seal install therefore skips the orphan sweep
+  once (residue is still removed by the uninstall tree
+  sweep) instead of trusting unsigned text. This is
+  tamper-evidence, NOT authenticity: an attacker who can
+  write the install folder can recompute SHA-256. Real
+  signing needs a stable keypair -- private key in Ali/CI
+  custody, public key pinned here -- which does not exist
+  yet and must never be committed; until then the
+  payload-shaped-name and identity gates bound what even a
+  resealed planted manifest can delete. }
+function ManifestIntegrityOk(const Raw: AnsiString): Boolean;
+var
+  Text, Line, Expected: String;
+  Body: AnsiString;
+  I, LineStart, EndPos: Integer;
+begin
+  Result := False;
+  Text := Raw;
+  { Index scan only: copying the string once per
+    trailing newline made a resealed manifest padded
+    to the 1 MB cap with blank lines quadratic --
+    ~10^11 bytes copied before the loader's raw-line
+    cap ever ran, hanging install and uninstall. }
+  EndPos := Length(Text);
+  while (EndPos > 0) and
+        ((Text[EndPos] = #10) or (Text[EndPos] = #13)) do
+    EndPos := EndPos - 1;
+  LineStart := 1;
+  for I := 1 to EndPos do
+    if Text[I] = #10 then LineStart := I + 1;
+  Line := Trim(Copy(Text, LineStart, EndPos - LineStart + 1));
+  if (Length(Line) <> 72) or
+     (Copy(Line, 1, 8) <> '#sha256=') then exit;
+  Expected := Lowercase(Copy(Line, 9, 64));
+  for I := 1 to Length(Expected) do
+    if Pos(Expected[I], '0123456789abcdef') = 0 then exit;
+  Body := Copy(Raw, 1, LineStart - 1);
+  Result := Lowercase(GetSHA256OfString(Body)) = Expected;
+end;
+
+{ Atomic pending store (backlog): overwriting the sealed
+  pending manifest / dev-cert list in place meant a kill
+  mid-write truncated it, the next load failed closed
+  empty, and the retry record was lost forever. Write the
+  whole new content to a sibling tmp, rename the old file
+  to .bak-omnix, rename tmp into place, drop the bak. A
+  crash between the renames leaves Path missing with the
+  previous sealed content in .bak-omnix, which the loaders
+  below recover; a crash elsewhere leaves either the old
+  or the new complete file, never a truncated one. }
+function SaveStringToFileAtomic(const Path: String;
+  const Content: AnsiString): Boolean;
+var
+  TmpPath, BakPath: String;
+begin
+  Result := False;
+  TmpPath := Path + '.tmp-omnix';
+  BakPath := Path + '.bak-omnix';
+  { A directory planted at the tmp/bak name made every
+    save fail forever (DeleteFile cannot remove it):
+    these names are OMNIX's own, drop the empty dir. }
+  if DirExists(TmpPath) then RemoveDir(TmpPath);
+  if DirExists(BakPath) then RemoveDir(BakPath);
+  { Same for an empty directory planted at the target
+    path itself: FileExists is False for a directory,
+    so the tmp rename failed and every save failed
+    forever with the retry record never persisted. }
+  if DirExists(Path) then RemoveDir(Path);
+  DeleteFile(TmpPath);
+  if not SaveStringToFile(TmpPath, Content, False) then
+  begin
+    DeleteFile(TmpPath);
+    exit;
+  end;
+  DeleteFile(BakPath);
+  if FileExists(Path) then
+    if not RenameFile(Path, BakPath) then
+    begin
+      DeleteFile(TmpPath);
+      exit;
+    end;
+  if not RenameFile(TmpPath, Path) then
+  begin
+    if FileExists(BakPath) then
+      RenameFile(BakPath, Path);
+    DeleteFile(TmpPath);
+    exit;
+  end;
+  DeleteFile(BakPath);
+  Result := True;
+end;
+
+{ One pending-list file: True only when it exists, is
+  within the pending list size cap and loads. The list
+  is a few thumbprint lines; a planted huge file made
+  LoadFromFile hang/OOM install and uninstall with no
+  cap (the manifest loader already caps at 1 MB). }
+function TryLoadLinesFile(const Path: String;
+  Lines: TStringList): Boolean;
+var
+  ListSize: Int64;
+begin
+  Result := False;
+  Lines.Clear;
+  if not FileExists(Path) then exit;
+  if (not FileSize64(Path, ListSize)) or
+     (ListSize > 1048576) then exit;
+  try
+    Lines.LoadFromFile(Path);
+  except
+    Lines.Clear;
+    exit;
+  end;
+  if Lines.Count > 4096 then
+  begin
+    Lines.Clear;
+    exit;
+  end;
+  Result := True;
+end;
+
+{ Load lines recovering the .bak-omnix copy when the main
+  file is missing (crash between the renames above),
+  unreadable, or oversized: an unreadable/oversized main
+  beside a good bak lost the dev-cert retry record --
+  the bak was only consulted when the main was MISSING.
+  An empty-but-readable main still wins (it is the newer
+  state after a crash past the rename):
+  oversized main falls back to bak, readable
+  main never does (unreadable main falls back to bak
+  is the same path). }
+function LoadLinesWithBak(const Path: String;
+  Lines: TStringList): Boolean;
+begin
+  Result := TryLoadLinesFile(Path, Lines);
+  if not Result then
+    Result := TryLoadLinesFile(Path + '.bak-omnix', Lines);
+  if not Result then
+    Lines.Clear;
+end;
+
+function SaveLinesAtomic(const Path: String;
+  Lines: TStringList): Boolean;
+var
+  Content: AnsiString;
+  I, J: Integer;
+begin
+  Result := False;
+  { Mirror the loader caps: never write a pending list the
+    loader would refuse (over 4096 lines / 1 MB, or a
+    non-ASCII/control line the AnsiString body mangles) --
+    the atomic save already dropped the bak, so the next
+    load fell back to nothing and the retry record was
+    lost. Refusing keeps the previous file intact. }
+  if Lines.Count > 4096 then exit;
+  Content := '';
+  for I := 0 to Lines.Count - 1 do
+  begin
+    for J := 1 to Length(Lines[I]) do
+      if (Ord(Lines[I][J]) > 127) or
+         ((Ord(Lines[I][J]) < 32) and
+          (Lines[I][J] <> #9)) or
+         (Ord(Lines[I][J]) = 127) then
+        exit;
+    if Length(Content) + Length(Lines[I]) + 2 >
+       1048576 then
+      exit;
+    { An embedded CR/LF in a pending line split into
+      extra lines on reload (a planted second
+      thumbprint line): refuse the whole save, like
+      the manifest saver, never write a list the
+      loader reads back differently. }
+    if (Pos(#13, Lines[I]) > 0) or
+       (Pos(#10, Lines[I]) > 0) then
+      exit;
+    Content := Content + Lines[I] + #13#10;
+  end;
+  Result := SaveStringToFileAtomic(Path, Content);
+end;
+
+{ Writes a payload manifest with its integrity seal (one
+  relative path per line, CRLF, then the #sha256= line).
+  False when the write failed. }
+function SavePayloadManifest(const Path: String;
+  const Lines: TStringList): Boolean;
+var
+  Body: AnsiString;
+  I, J, Kept: Integer;
+  Line: String;
+  Seen: TStringList;
+begin
+  { Never write a manifest LoadPayloadManifest would
+    fail closed on: merged previous+pending lists can
+    exceed the 4096-line load cap, and writing them
+    anyway destroyed the pending retry record (next
+    load = empty). Dedupe like the loader, and refuse
+    past the cap, leaving any existing file intact;
+    callers already warn and sweep in memory. }
+  Result := False;
+  Body := '';
+  Kept := 0;
+  Seen := TStringList.Create;
+  try
+    for I := 0 to Lines.Count - 1 do
+    begin
+      Line := Trim(Lines[I]);
+      { A line with an embedded CR/LF would inject
+        extra manifest entries under a valid seal;
+        a real payload path never contains one. }
+      if (Pos(#10, Line) > 0) or (Pos(#13, Line) > 0) then
+        exit;
+      { Same unloadable class by line length: the
+        loader fails closed past a 1024-char line
+        (a payload relative path is far shorter), so
+        never seal one it would refuse. }
+      if Length(Line) > 1024 then exit;
+      { A non-ASCII line is lossily mangled by the
+        AnsiString seal body (and DBCS codepages shift
+        the loader's line offsets): the shipped payload
+        is ASCII (package.ps1 MANIFEST_ASCII_GUARD), so
+        refuse instead of sealing a corrupted name.
+        A control character in a manifest line (tab,
+        DEL, other C0) is the same unloadable class:
+        no Windows payload path contains one, the
+        pending-list saver already refuses them, and
+        sealing one wrote a manifest the sweep could
+        never match to a real file. }
+      for J := 1 to Length(Line) do
+        if (Ord(Line[J]) > 127) or
+           (Ord(Line[J]) < 32) or
+           (Ord(Line[J]) = 127) then exit;
+      if (Line <> '') and (Copy(Line, 1, 8) <> '#sha256=') and
+         (Seen.IndexOf(Line) < 0) then
+      begin
+        if Kept >= 4096 then exit;
+        { Same unloadable-manifest class by size:
+          4096 long lines (or one huge line) exceed
+          the loader's 1048576-byte cap, so refuse
+          before writing (74 = seal line + CRLF). }
+        if Length(Body) + Length(Line) + 2 + 74 >
+           1048576 then exit;
+        Seen.Add(Line);
+        Kept := Kept + 1;
+        Body := Body + Line + #13#10;
+      end;
+    end;
+  finally
+    Seen.Free;
+  end;
+  Result := SaveStringToFileAtomic(Path,
+    Body + '#sha256=' +
+      Lowercase(GetSHA256OfString(Body)) + #13#10);
+end;
+
+{ One manifest file: True only when it exists, is
+  within caps and its seal verifies. }
+function TryLoadPayloadManifestFile(const Path: String;
+  Lines: TStringList): Boolean;
 var
   Raw: AnsiString;
   Text, Line: String;
-  I: Integer;
+  I, RawLines: Integer;
+  ManifestSize: Int64;
 begin
+  Result := False;
   Lines.Clear;
   if not FileExists(Path) then exit;
+  { A corrupt/hostile manifest must not hang or OOM ssInstall:
+    a real payload manifest is a few KB. }
+  if (not FileSize64(Path, ManifestSize)) or
+     (ManifestSize > 1048576) then exit;
   if not LoadStringFromFile(Path, Raw) then exit;
+  if not ManifestIntegrityOk(Raw) then
+  begin
+    Lines.Clear;
+    exit;
+  end;
   Text := Raw;
   Line := '';
+  RawLines := 0;
   for I := 1 to Length(Text) do
   begin
     if Text[I] = #10 then
     begin
-      if Trim(Line) <> '' then Lines.Add(Trim(Line));
+      { Raw-line cap, duplicates included: the kept
+        cap below never trips on ~200k copies of the
+        last entry inside the 1 MB size cap, and each
+        copy rescanned the whole list in IndexOf --
+        a resealed planted manifest hung ssInstall.
+        A real manifest is a few hundred lines. }
+      RawLines := RawLines + 1;
+      if RawLines > 8192 then
+      begin
+        Lines.Clear;
+        exit;
+      end;
+      if (Trim(Line) <> '') and
+         (Copy(Trim(Line), 1, 8) <> '#sha256=') and
+         (Lines.IndexOf(Trim(Line)) < 0) then
+      begin
+        { MANIFEST_LINE_CAP: the 1 MB size cap still
+          allowed ~500k tiny lines driving the orphan
+          sweep (and a pending-manifest load/save per
+          duplicate locked orphan). A real payload is
+          a few hundred files; past the cap the list
+          is corrupt/hostile, so fail closed empty
+          like an unsealed manifest. Duplicates are
+          dropped on load for the same reason. }
+        if Lines.Count >= 4096 then
+        begin
+          Lines.Clear;
+          exit;
+        end;
+        Lines.Add(Trim(Line));
+      end;
       Line := '';
     end
     else if Text[I] <> #13 then
+    begin
+      { Line-length cap: char-by-char concat of one
+        resealed ~1 MB line is quadratic copying and
+        hung the install; a payload relative path is
+        far under 1024 chars. Fail closed empty. }
+      if Length(Line) >= 1024 then
+      begin
+        Lines.Clear;
+        exit;
+      end;
       Line := Line + Text[I];
+    end;
   end;
-  if Trim(Line) <> '' then Lines.Add(Trim(Line));
+  if (Trim(Line) <> '') and
+     (Copy(Trim(Line), 1, 8) <> '#sha256=') and
+     (Lines.IndexOf(Trim(Line)) < 0) then
+  begin
+    if Lines.Count >= 4096 then
+    begin
+      Lines.Clear;
+      exit;
+    end;
+    Lines.Add(Trim(Line));
+  end;
+  Result := True;
+end;
+
+{ Reads a payload manifest (one relative path per line) into a
+  list; missing/unreadable/unsealed manifest = empty list
+  (first install, pre-seal build, or tampered text: nothing
+  provably ours to sweep). Crash between the renames in
+  SaveStringToFileAtomic leaves the previous sealed
+  manifest in .bak-omnix; a tampered/corrupt MAIN beside
+  that sealed bak still recovers from the bak instead of
+  losing the retry record -- the bak must pass the same
+  seal and caps, so fail-closed is unchanged when both
+  are bad. A valid main always wins over a stale bak. }
+procedure LoadPayloadManifest(const Path: String; Lines: TStringList);
+begin
+  if TryLoadPayloadManifestFile(Path, Lines) then exit;
+  if not TryLoadPayloadManifestFile(
+       Path + '.bak-omnix', Lines) then
+    Lines.Clear;
+end;
+
+{ Adds one name to the pending manifest, resealing it:
+  never append to the integrity-sealed manifest (a raw
+  append would break the seal and the next load would
+  fail closed, losing the retry record). }
+function AppendPendingPayloadName(const Name: String): Boolean;
+var
+  Pending: TStringList;
+begin
+  Pending := TStringList.Create;
+  try
+    LoadPayloadManifest(ExpandConstant('{app}') +
+      '\OMNIX-payload-manifest.pending.txt', Pending);
+    if Pending.IndexOf(Name) < 0 then
+      Pending.Add(Name);
+    Result := SavePayloadManifest(ExpandConstant('{app}') +
+      '\OMNIX-payload-manifest.pending.txt', Pending);
+  finally
+    Pending.Free;
+  end;
+end;
+
+
+{ A genuine payload manifest lists the payload identity
+  itself (core + a host + the manifest). A truncated new
+  manifest (1 line, not empty) made every previous name
+  look dropped and the orphan sweep deleted the payload
+  the Files section had just installed; a planted manifest
+  listing user files deleted those. Neither may drive
+  the sweep: identity entries are required on both. }
+function ManifestHasOmnixIdentity(
+  const Lines: TStringList): Boolean;
+begin
+  { Completeness floor: identity entries alone (core +
+    one host + manifest, 3 lines) passed, so a current
+    manifest truncated to just those made every other
+    previous name look dropped and the sweep deleted
+    the payload [Files] had just installed. A real
+    payload manifest lists helpers/dependencies too
+    (well over 12); below the floor the sweep is
+    withheld and the pending record kept. }
+  Result := (Lines <> nil) and (Lines.Count >= 12) and
+    (Lines.IndexOf('OMNIX.Core.dll') >= 0) and
+    (Lines.IndexOf('OMNIX-payload-manifest.txt') >= 0) and
+    ((Lines.IndexOf('OMNIX.Excel.dll') >= 0) or
+     (Lines.IndexOf('OMNIX.Word.dll') >= 0) or
+     (Lines.IndexOf('OMNIX.PowerPoint.dll') >= 0) or
+     (Lines.IndexOf('OMNIX.Excel.vsto') >= 0) or
+     (Lines.IndexOf('OMNIX.Word.vsto') >= 0) or
+     (Lines.IndexOf('OMNIX.PowerPoint.vsto') >= 0));
+end;
+
+{ Only payload-shaped NAMES are orphans. The manifest is
+  unsigned text and its identity entries are copyable, so
+  a planted previous manifest carrying identity lines plus
+  "notes.txt" / "data.json" / "run.bat" / "mine.ps1" /
+  "plugin.dll" passed the old payload-extension gate and
+  the sweep deleted the user's file from the install
+  folder. The shipped payload is a known flat set: OMNIX*
+  names plus the exact helper/dependency names below
+  (build/package.ps1 PAYLOAD_SWEEP_NAME_GUARD fails
+  packaging if a future staged file is not sweep-shaped,
+  so a renamed payload file cannot silently orphan).
+  A subdir line is judged by its basename. }
+function PayloadNameAllowed(
+  const Rel: String): Boolean;
+var
+  LowerName, BaseName: String;
+  I, LastSlash: Integer;
+  Known: array[0..11] of String;
+  CodeNames: array[0..12] of String;
+begin
+  CodeNames[0] := 'omnix.core.dll';
+  CodeNames[1] := 'omnix.excel.dll';
+  CodeNames[2] := 'omnix.excel.vsto';
+  CodeNames[3] := 'omnix.excel.dll.manifest';
+  CodeNames[4] := 'omnix.excel.dll.config';
+  CodeNames[5] := 'omnix.word.dll';
+  CodeNames[6] := 'omnix.word.vsto';
+  CodeNames[7] := 'omnix.word.dll.manifest';
+  CodeNames[8] := 'omnix.word.dll.config';
+  CodeNames[9] := 'omnix.powerpoint.dll';
+  CodeNames[10] := 'omnix.powerpoint.vsto';
+  CodeNames[11] :=
+    'omnix.powerpoint.dll.manifest';
+  CodeNames[12] :=
+    'omnix.powerpoint.dll.config';
+  Known[0] := 'newtonsoft.json.dll';
+  Known[1] :=
+    'microsoft.office.tools.common.v4.0.utilities.dll';
+  Known[2] := 'development-license.lic';
+  Known[3] := 'readme-first.txt';
+  Known[4] := 'dev-cert-thumbprint.txt';
+  Known[5] := 'post-install-verify.ps1';
+  Known[6] := 'install-vsto-trust.ps1';
+  Known[7] := 'office-registration-maintenance.ps1';
+  Known[8] := 'install-maintenance-task.ps1';
+  Known[9] := 'remove-dev-cert.ps1';
+  Known[10] := 'classify-dev-cert.ps1';
+  Known[11] := 'payload-manifest.txt';
+  LowerName := Lowercase(Rel);
+  LastSlash := 0;
+  for I := 1 to Length(LowerName) do
+    if LowerName[I] = '\' then LastSlash := I;
+  BaseName := Copy(LowerName, LastSlash + 1,
+    Length(LowerName) - LastSlash);
+  Result := False;
+  { OMNIX.Core.dll, OMNIX.Excel.vsto, OMNIX.cer,
+    OMNIX-payload-manifest.txt, OMNIX-build-identity.json,
+    OMNIX-Diagnose.bat and any future OMNIX* payload --
+    with a payload extension, so a user file that merely
+    starts with the brand (OMNIX-notes.docx) is kept. }
+  if Copy(BaseName, 1, 5) = 'omnix' then
+  begin
+    { Final-file OMNIX stem segment
+      (ui0537d27): any OMNIX-prefixed basename
+      with a payload extension was allowed, so
+      a resealed 'omnixfoo.dll'/'omnix_foo.dll'/
+      'omnix1.dll' aimed the sweep at a user
+      file merely starting with the brand;
+      every documented OMNIX payload name
+      carries '.' or '-' after the stem
+      (OMNIX.Core.dll, OMNIX.cer,
+      OMNIX-payload-manifest.txt,
+      OMNIX-Diagnose.bat). Refuse the
+      separatorless form like a non-payload
+      name. }
+    if (Length(BaseName) <= 5) or
+       ((Copy(BaseName, 6, 1) <> '.') and
+        (Copy(BaseName, 6, 1) <> '-')) then
+      exit;
+    { OMNIX subfolder shape segment
+      (ui0637d27): an OMNIX* name was allowed
+      in any subfolder shape the folder checks
+      let through ('runtimes\OMNIX.Core.dll',
+      'runtimes\win-x64\OMNIX.Core.dll',
+      'fa-IR\win-x64\OMNIX.Core.dll'), aiming
+      the sweep at a user file in a wrong
+      subfolder; the only OMNIX* subfolder
+      payload shapes are the fa-IR satellite
+      folder and runtimes\win-x64\native,
+      plus the payload root. Refuse every
+      other subfolder shape. }
+    if LastSlash <> 0 then
+      if not (((Copy(LowerName, 1, 6) = 'fa-ir\') and
+               (LastSlash = 6)) or
+              ((Copy(LowerName, 1, 24) =
+                'runtimes\win-x64\native\') and
+               (LastSlash = 24))) then
+        exit;
+    { Extension precision segment
+      (ui0707d27): the generic sweep
+      extensions (.txt/.json/.bat/.ps1/
+      .lic/.cer) let a user file such as
+      'OMNIX-notes.txt' in an allowed
+      folder be swept. The only OMNIX*
+      artifacts with those extensions are
+      the exact root names below; every
+      other OMNIX* payload is a code name
+      with a dot after the stem
+      (OMNIX.Core.dll, OMNIX.Excel.vsto,
+      OMNIX.Excel.dll.manifest,
+      OMNIX.Excel.dll.config, satellite
+      OMNIX.Core.resources.dll), so
+      'OMNIX-notes.dll' is refused too.
+      build/package.ps1 mirrors this and
+      fails packaging on a future staged
+      name outside the shape. }
+    if LastSlash = 0 then
+      if (BaseName = 'omnix-payload-manifest.txt') or
+         (BaseName = 'omnix-build-identity.json') or
+         (BaseName = 'omnix-diagnose.bat') or
+         (BaseName = 'omnix.cer') then
+      begin
+        Result := True;
+        exit;
+      end;
+    if Copy(BaseName, 6, 1) <> '.' then
+      exit;
+    { Exact code-name segment (ui0737d27):
+      any OMNIX.<anything> code extension
+      swept, so a user 'OMNIX.notes.dll' at
+      the root, in fa-IR or in native was
+      deleted by a resealed manifest. The
+      shipped code payload is exactly the
+      13 root names above (package.ps1
+      allowlist) plus the fa-IR satellite
+      'omnix.core.resources.dll'; native
+      carries no OMNIX.* file. A future
+      staged name fails packaging until
+      both lists grow together (the old
+      generic '.dll.config' extension
+      sweep is gone). }
+    if LastSlash = 0 then
+    begin
+      for I := 0 to 12 do
+        if BaseName = CodeNames[I] then
+        begin
+          Result := True;
+          exit;
+        end;
+      exit;
+    end;
+    Result := (LastSlash = 6) and
+      (BaseName = 'omnix.core.resources.dll');
+    exit;
+  end;
+  { Known payload name root segment
+    (ui0607d27): a subdir line was judged by
+    basename only, so a resealed
+    'fa-IR\readme-first.txt' or
+    'runtimes\win-x64\native\newtonsoft.json.dll'
+    aimed the sweep at a user file in a
+    subfolder; every known helper/dependency
+    ships flat at the payload root (only
+    OMNIX* satellite/native files sit in
+    subfolders). Known names are root-only. }
+  if LastSlash <> 0 then exit;
+  for I := 0 to 11 do
+    if BaseName = Known[I] then
+    begin
+      Result := True;
+      exit;
+    end;
+end;
+
+function PathEntryExists(const Path: String): Boolean;
+var
+  FindRec: TFindRec;
+begin
+  Result := FindFirst(Path, FindRec);
+  if Result then FindClose(FindRec);
+end;
+
+function PathIsReparsePoint(const Path: String): Boolean;
+var
+  FindRec: TFindRec;
+begin
+  Result := False;
+  if FindFirst(Path, FindRec) then
+  begin
+    try
+      Result := (FindRec.Attributes and 1024) <> 0;
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
+{ DeleteFile fails on read-only files and Inno has no
+  SetFileAttributes: clear the attribute on that ONE regular
+  file (never a link, never recursive) and retry. Without this
+  a junction anywhere in the tree forced the no-follow walk
+  and every read-only settings/skills file survived uninstall. }
+function DeleteFileClearReadOnly(const Path: String): Boolean;
+var ResultCode: Integer;
+begin
+  Result := DeleteFile(Path);
+  if (not Result) and PathEntryExists(Path) and
+     (not PathIsReparsePoint(Path)) then
+  begin
+    RunBoundedTool(ExpandConstant('{sys}') + '\attrib.exe',
+      '-R "' + Path + '"', 30000, ResultCode);
+    Result := DeleteFile(Path);
+  end;
+end;
+
+{ True when the path itself or ANY ancestor component is a
+  reparse point (junction/symlink): checking only the final base
+  let TEMP=C:\link\Temp (link -> Documents) pass every string
+  check while the sweep deleted Documents\OMNIX through the
+  junctioned ancestor. Drive roots and the UNC server name are
+  not checkable components; the UNC share itself is (DFS links
+  live there). A non-existent component simply is not a reparse
+  point (FindFirst fails), matching PathIsReparsePoint. }
+function AncestorIsReparsePoint(const Path: String): Boolean;
+var
+  S, Prefix: String;
+  I, J, Slashes: Integer;
+  IsUnc: Boolean;
+begin
+  Result := False;
+  S := Trim(Path);
+  while (Length(S) > 1) and (S[Length(S)] = '\') do
+    S := Copy(S, 1, Length(S) - 1);
+  if S = '' then exit;
+  IsUnc := Copy(S, 1, 2) = '\\';
+  for I := 1 to Length(S) do
+  begin
+    if S[I] <> '\' then continue;
+    Prefix := Copy(S, 1, I - 1);
+    if IsUnc then
+    begin
+      Slashes := 0;
+      for J := 1 to Length(Prefix) do
+        if Prefix[J] = '\' then Slashes := Slashes + 1;
+      { \\server alone (2 slashes) is not a filesystem object;
+        \\server\share (3) and deeper are. }
+      if Slashes < 3 then continue;
+    end
+    else if Length(Prefix) <= 3 then
+      continue; { C: / C:\ root cannot be a junction }
+    if PathIsReparsePoint(Prefix) then
+    begin
+      Result := True;
+      exit;
+    end;
+  end;
+  Result := PathIsReparsePoint(S);
+end;
+
+
+{ Capture the payload manifest while it still exists
+  (usUninstall): declarative deletion removes the manifest
+  file itself before usPostUninstall, so the identity-less
+  targeted sweep below can only use this captured list. }
+procedure CaptureUninstallPayloadManifest();
+var
+  PendingFiles: TStringList;
+  I: Integer;
+begin
+  if UninstallPayloadFiles <> nil then
+    UninstallPayloadFiles.Free;
+  UninstallPayloadFiles := TStringList.Create;
+  LoadPayloadManifest(ExpandConstant('{app}') +
+    '\OMNIX-payload-manifest.txt', UninstallPayloadFiles);
+  PendingFiles := TStringList.Create;
+  try
+    LoadPayloadManifest(ExpandConstant('{app}') +
+      '\OMNIX-payload-manifest.pending.txt', PendingFiles);
+    for I := 0 to PendingFiles.Count - 1 do
+      if UninstallPayloadFiles.IndexOf(PendingFiles[I]) < 0 then
+        UninstallPayloadFiles.Add(PendingFiles[I]);
+  finally
+    PendingFiles.Free;
+  end;
+end;
+
+{ Identity-less partial install (core/host DLL gone, so
+  the recursive sweep is withheld): delete exactly the
+  files the captured, identity-carrying manifest lists --
+  provably OMNIX's -- plus OMNIX's own pending records,
+  and remove the folder only when it is then empty. User
+  files added to the folder survive and are reported as
+  residue by the caller. The uninstaller itself is Inno's
+  to remove. True only when the folder is gone. }
+function SweepCapturedPayloadFiles(): Boolean;
+var
+  I, J: Integer;
+  Name, Parent, LowerName: String;
+begin
+  Result := False;
+  if not ManifestHasOmnixIdentity(UninstallPayloadFiles) then
+    exit;
+  for I := 0 to UninstallPayloadFiles.Count - 1 do
+  begin
+    Name := Trim(UninstallPayloadFiles[I]);
+    if (not SafePayloadRelativePath(Name)) or
+       (not PayloadNameAllowed(Name)) then
+      continue;
+    LowerName := Lowercase(Name);
+    if (Pos('\', Name) = 0) and
+       (Copy(LowerName, 1, 5) = 'unins') and
+       ((Copy(LowerName, Length(LowerName) - 3, 4) = '.exe') or
+        (Copy(LowerName, Length(LowerName) - 3, 4) = '.dat')) then
+      continue;
+    Parent := '';
+    for J := 1 to Length(Name) do
+      if Name[J] = '\' then
+        Parent := Copy(Name, 1, J - 1);
+    if (Parent <> '') and
+       AncestorIsReparsePoint(ExpandConstant('{app}') +
+         '\' + Parent) then
+    begin
+      InstallLog('WARNING: targeted sweep kept file under a junctioned folder: ' + Name);
+      continue;
+    end;
+    if FileExists(ExpandConstant('{app}') + '\' + Name) then
+      if DeleteFileClearReadOnly(ExpandConstant('{app}') + '\' + Name) and
+         not FileExists(ExpandConstant('{app}') + '\' + Name) then
+        PruneEmptyPayloadParents(Name)
+      else
+        InstallLog('WARNING: targeted sweep could not remove: ' + Name);
+  end;
+  DeleteFile(ExpandConstant('{app}') +
+    '\OMNIX-payload-manifest.pending.txt');
+  DeleteFile(ExpandConstant('{app}') +
+    '\OMNIX-payload-manifest.pending.txt.tmp-omnix');
+  DeleteFile(ExpandConstant('{app}') +
+    '\OMNIX-payload-manifest.pending.txt.bak-omnix');
+  DeleteFile(ExpandConstant('{app}') +
+    '\dev-cert-thumbprint.pending.txt');
+  DeleteFile(ExpandConstant('{app}') +
+    '\dev-cert-thumbprint.pending.txt.tmp-omnix');
+  DeleteFile(ExpandConstant('{app}') +
+    '\dev-cert-thumbprint.pending.txt.bak-omnix');
+  { Fallback helper-log segment (ui0807d27):
+    shipped helpers (install-vsto-trust,
+    remove-dev-cert, post-install-verify)
+    fall back to app\logs\*.log when the
+    LocalAppData known folder and env are
+    both unusable. Those runtime logs are
+    never in the payload manifest, so this
+    targeted sweep stranded them and the
+    folder. Delete exactly the seven known (ui0907d27)
+    names (hardcoded, no manifest input;
+    a junctioned logs folder is refused)
+    and prune logs only when then empty,
+    so a user file in logs\ is preserved
+    and reported as residue. }
+  if not AncestorIsReparsePoint(
+       ExpandConstant('{app}') + '\logs') then
+  begin
+    DeleteFileClearReadOnly(ExpandConstant('{app}') +
+      '\logs\vsto-deployment.log');
+    DeleteFileClearReadOnly(ExpandConstant('{app}') +
+      '\logs\install-debug.log');
+    DeleteFileClearReadOnly(ExpandConstant('{app}') +
+      '\logs\post-install-verify.log');
+    DeleteFileClearReadOnly(ExpandConstant('{app}') +
+      '\logs\install-events.jsonl');
+    DeleteFileClearReadOnly(ExpandConstant('{app}') +
+      '\logs\install-events.jsonl.1');
+    DeleteFileClearReadOnly(ExpandConstant('{app}') +
+      '\logs\pre-managed-evidence.json');
+    DeleteFileClearReadOnly(ExpandConstant('{app}') +
+      '\logs\omnix-bugs.json');
+    RemoveDir(ExpandConstant('{app}') + '\logs');
+  end;
+  Result := RemoveDir(ExpandConstant('{app}')) or
+    (not PathEntryExists(ExpandConstant('{app}')));
+  if Result then
+    InstallLog('Identity-less install folder removed by targeted sweep of manifest-listed files.');
+end;
+
+{ Drop ONE thumbprint line from the pending dev-cert record,
+  keeping any older lines: the pending file is a list (a killed
+  upgrade's rotated cert plus this upgrade's), and deleting the
+  whole file after handling one line stranded the older cert
+  in TrustedPublisher/Root forever with a clean report. }
+procedure RemovePendingCertThumbprint(const Thumbprint: String);
+var
+  Lines: TStringList;
+  I: Integer;
+  PendingPath: String;
+begin
+  PendingPath := ExpandConstant('{app}') +
+    '\dev-cert-thumbprint.pending.txt';
+  Lines := TStringList.Create;
+  try
+    if not LoadLinesWithBak(PendingPath, Lines) then exit;
+    for I := Lines.Count - 1 downto 0 do
+      if CompareText(Trim(Lines[I]), Thumbprint) = 0 then
+        Lines.Delete(I);
+    if Lines.Count = 0 then
+    begin
+      DeleteFile(PendingPath);
+      DeleteFile(PendingPath + '.bak-omnix');
+      DeleteFile(PendingPath + '.tmp-omnix');
+    end
+    else
+      SaveLinesAtomic(PendingPath, Lines);
+  finally
+    Lines.Free;
+  end;
+end;
+
+{ Rotated/production upgrade: EVERY pending dev-cert line is a
+  certificate no longer the marker's (this upgrade's previous
+  marker plus older lines a killed upgrade left). ssPostInstall
+  used to process only the previous marker, so older lines
+  stayed trusted in CurrentUser TrustedPublisher/Root until
+  uninstall -- forever, for a user who never uninstalls -- and
+  with no marker at all the pending file was never even read.
+  Remove each validated thumbprint identity-checked; only
+  verified absence (or same-as-current) drops its line,
+  otherwise the line stays for uninstall retry. }
+procedure ProcessPendingDevCertLines();
+var
+  PendingLines: TStringList;
+  LineIndex, CharIndex, ResultCode: Integer;
+  LineThumbprint, CurrentThumbprint: String;
+  HexOk: Boolean;
+  Raw: AnsiString;
+begin
+  CurrentThumbprint := '';
+  if FileExists(ExpandConstant('{app}') +
+       '\dev-cert-thumbprint.txt') and
+     LoadStringFromFile(ExpandConstant('{app}') +
+       '\dev-cert-thumbprint.txt', Raw) then
+  begin
+    CurrentThumbprint := Trim(Raw);
+    StringChange(CurrentThumbprint, ' ', '');
+  end;
+  PendingLines := TStringList.Create;
+  try
+    LoadLinesWithBak(ExpandConstant('{app}') +
+      '\dev-cert-thumbprint.pending.txt', PendingLines);
+    if (PreviousDevCertThumbprint <> '') and
+       (PendingLines.IndexOf(PreviousDevCertThumbprint) < 0) then
+      PendingLines.Add(PreviousDevCertThumbprint);
+    for LineIndex := 0 to PendingLines.Count - 1 do
+    begin
+      LineThumbprint := Trim(PendingLines[LineIndex]);
+      StringChange(LineThumbprint, ' ', '');
+      if LineThumbprint = '' then continue;
+      if CompareText(LineThumbprint, CurrentThumbprint) = 0 then
+      begin
+        RemovePendingCertThumbprint(LineThumbprint);
+        continue;
+      end;
+      HexOk := Length(LineThumbprint) = 40;
+      if HexOk then
+        for CharIndex := 1 to Length(LineThumbprint) do
+          if Pos(Uppercase(Copy(LineThumbprint, CharIndex, 1)),
+               '0123456789ABCDEF') = 0 then
+            HexOk := False;
+      if not HexOk then
+      begin
+        InstallLog('WARNING: pending dev-cert line was not a valid hex thumbprint; no certificate store was touched.');
+        RemovePendingCertThumbprint(LineThumbprint);
+        continue;
+      end;
+      { Identity-checked helper removal, never raw certutil:
+        the pending file is user-writable, and deleting any
+        hex thumbprint planted there removed arbitrary
+        CurrentUser TrustedPublisher/Root certificates. The
+        helper proves the store copy is the self-signed
+        CN=OMNIX dev certificate first; missing helper =
+        no deletion, pending line kept for uninstall. }
+      ResultCode := -1;
+      if FileExists(ExpandConstant('{app}') +
+           '\remove-dev-cert.ps1') then
+        RunSetupPowerShell('-NoProfile -NonInteractive -File "' +
+          ExpandConstant('{app}') + '\remove-dev-cert.ps1' +
+          '" -InstallDir "' + AppDirForCommandLine('') +
+          '" -Thumbprint ' + LineThumbprint,
+          ResultCode);
+      InstallLog('Rotated dev certificate removal helper exit=' +
+        IntToStr(ResultCode));
+      if RegKeyExists(HKCU,
+           'Software\Microsoft\SystemCertificates\' +
+           TrustedPubStore + '\Certificates\' +
+           LineThumbprint) or
+         RegKeyExists(HKCU,
+           'Software\Microsoft\SystemCertificates\' +
+           RootStore + '\Certificates\' +
+           LineThumbprint) then
+        InstallLog('WARNING: rotated dev certificate still present; pending record kept for uninstall retry.')
+      else
+      begin
+        InstallLog('Removed rotated dev certificate from CurrentUser stores.');
+        RemovePendingCertThumbprint(LineThumbprint);
+      end;
+    end;
+  finally
+    PendingLines.Free;
+  end;
+  PreviousDevCertThumbprint := '';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   I, ResultCode, TrustResultCode, VerifyResultCode: Integer;
   AllOk, DeploymentOk, RegistrationOk, MaintenanceOk: Boolean;
+  DeploymentHelperRan: Boolean;
+  SweepSafe, KeepPendingManifest: Boolean;
   CertPath, CertClassifier, DeploymentDetail, OrphanName: String;
+  OrphanParent: String;
+  PendingCertLines: TStringList;
+  J: Integer;
   CurrentPayloadFiles, PendingPayloadFiles: TStringList;
-  DeploymentDetailRaw: AnsiString;
+  DeploymentDetailRaw, PrevCertRaw: AnsiString;
 begin
   if CurStep = ssInstall then
   begin
@@ -2492,14 +4888,96 @@ begin
       dropped file from all future sweeps. Deleted after the
       ssPostInstall sweep; uninstall tree sweep covers it too. }
     if PreviousPayloadFiles.Count > 0 then
-      PreviousPayloadFiles.SaveToFile(ExpandConstant('{app}') +
-        '\OMNIX-payload-manifest.pending.txt');
+    begin
+      { Locked/read-only pending file must not abort the whole
+        upgrade: the in-memory list still sweeps this run. }
+      try
+        if not SavePayloadManifest(ExpandConstant('{app}') +
+             '\OMNIX-payload-manifest.pending.txt',
+             PreviousPayloadFiles) then
+          raise Exception.Create('pending manifest write failed');
+      except
+        InstallLog('WARNING: pending payload manifest could not be persisted; sweep continues in memory.');
+      end;
+    end;
+    { Capture the PREVIOUS dev-cert marker before [Files]
+      overwrites/deletes it: a rotated certificate (or a
+      production upgrade deleting the marker) otherwise
+      stranded the old dev certificate in CurrentUser
+      TrustedPublisher+Root forever -- uninstall only ever
+      removed the current marker's thumbprint and reported
+      clean. Persisted pending like the payload manifest so a
+      killed upgrade cannot lose it; ssPostInstall removes the
+      old certificate when it changed, uninstall retries from
+      the pending file. }
+    PreviousDevCertThumbprint := '';
+    if FileExists(ExpandConstant('{app}') +
+         '\dev-cert-thumbprint.txt') and
+       LoadStringFromFile(ExpandConstant('{app}') +
+         '\dev-cert-thumbprint.txt', PrevCertRaw) then
+    begin
+      PreviousDevCertThumbprint := Trim(PrevCertRaw);
+      StringChange(PreviousDevCertThumbprint, ' ', '');
+      if PreviousDevCertThumbprint <> '' then
+      begin
+        { Merge, never overwrite: a killed earlier upgrade left
+          ITS rotated thumbprint pending and the marker already
+          holds the newer cert; overwriting pending with the
+          marker value lost the older certificate forever
+          (rotation then saw previous == current and deleted
+          the record). Same merge as the payload manifest. }
+        PendingCertLines := TStringList.Create;
+        try
+          LoadLinesWithBak(ExpandConstant('{app}') +
+            '\dev-cert-thumbprint.pending.txt',
+            PendingCertLines);
+          if PendingCertLines.IndexOf(
+               PreviousDevCertThumbprint) < 0 then
+            PendingCertLines.Add(PreviousDevCertThumbprint);
+          if not SaveLinesAtomic(ExpandConstant('{app}') +
+              '\dev-cert-thumbprint.pending.txt',
+              PendingCertLines) then
+            InstallLog('WARNING: pending dev-cert thumbprint could not be persisted.');
+        finally
+          PendingCertLines.Free;
+        end;
+      end;
+    end;
     { Inno Setup owns file replacement and rollback; never delete the install tree here. }
   end;
 
   if CurStep = ssPostInstall then
   begin
     InstallStage('ssPostInstall');
+    { Upgrade orphan fallback-log segment (ui0837d27):
+      the exact seven (ui0907d27) app\logs helper logs were swept
+      only on identity-less uninstall, so an upgrade
+      kept the previous version's fallback logs
+      forever (append logs grew unbounded, a stale
+      vsto-deployment.log read as current). Sweep the
+      exact seven (ui0907d27) now, before this run's helpers
+      recreate what they need; a junctioned logs
+      folder is refused and the folder is pruned
+      only when then empty, so user files survive. }
+    if not AncestorIsReparsePoint(
+         ExpandConstant('{app}') + '\logs') then
+    begin
+      DeleteFileClearReadOnly(ExpandConstant('{app}') +
+        '\logs\vsto-deployment.log');
+      DeleteFileClearReadOnly(ExpandConstant('{app}') +
+        '\logs\install-debug.log');
+      DeleteFileClearReadOnly(ExpandConstant('{app}') +
+        '\logs\post-install-verify.log');
+      DeleteFileClearReadOnly(ExpandConstant('{app}') +
+        '\logs\install-events.jsonl');
+      DeleteFileClearReadOnly(ExpandConstant('{app}') +
+        '\logs\install-events.jsonl.1');
+      DeleteFileClearReadOnly(ExpandConstant('{app}') +
+        '\logs\pre-managed-evidence.json');
+      DeleteFileClearReadOnly(ExpandConstant('{app}') +
+        '\logs\omnix-bugs.json');
+      RemoveDir(ExpandConstant('{app}') + '\logs');
+    end;
     { Stale payload from an older OMNIX survives [Files] (it only
       overwrites same-named files): classify-dev-cert.ps1 is no
       longer shipped at all, and a dev-cert marker whose OMNIX.cer
@@ -2514,41 +4992,98 @@ begin
     if PreviousPayloadFiles <> nil then
     begin
       CurrentPayloadFiles := TStringList.Create;
+      KeepPendingManifest := False;
       try
         LoadPayloadManifest(ExpandConstant('{app}') +
           '\OMNIX-payload-manifest.txt', CurrentPayloadFiles);
+        { An empty/truncated NEW manifest must never drive
+          the sweep: every previous name would look dropped,
+          including same-named files [Files] just installed
+          -- a packaging regression would delete the new
+          payload. A previous manifest without OMNIX
+          identity entries is planted/corrupt, not ours.
+          Both must carry identity (ManifestHasOmnixIdentity). }
+        SweepSafe :=
+          ManifestHasOmnixIdentity(CurrentPayloadFiles) and
+          ManifestHasOmnixIdentity(PreviousPayloadFiles);
+        if not SweepSafe then
+        begin
+          InstallLog('WARNING: payload manifest identity missing (new or previous); orphan sweep skipped, pending manifest kept.');
+          KeepPendingManifest := True;
+        end;
+        if SweepSafe then
         for I := 0 to PreviousPayloadFiles.Count - 1 do
         begin
           OrphanName := Trim(PreviousPayloadFiles[I]);
-          if (OrphanName = '') or (OrphanName = '.') or
-             (OrphanName = '..') or (Pos('\', OrphanName) > 0) or
-             (Pos('/', OrphanName) > 0) or (Pos(':', OrphanName) > 0) or
-             (CompareText(OrphanName, 'OMNIX-payload-manifest.txt') = 0) then
+          if (not SafePayloadRelativePath(OrphanName)) or
+             IsProtectedInstallFile(OrphanName) or
+             (not PayloadNameAllowed(OrphanName)) or
+             (CompareText(OrphanName, 'OMNIX-payload-manifest.txt') = 0) or
+             (CompareText(OrphanName,
+                'OMNIX-payload-manifest.pending.txt') = 0) then
             continue;
           if CurrentPayloadFiles.IndexOf(OrphanName) >= 0 then continue;
+          { A junctioned payload subdir ancestor aims the delete
+            outside the install folder (sync tool / planted
+            link): skip and keep the pending record instead of
+            deleting through the link. }
+          OrphanParent := '';
+          for J := 1 to Length(OrphanName) do
+            if OrphanName[J] = '\' then
+              OrphanParent := Copy(OrphanName, 1, J - 1);
+          if (OrphanParent <> '') and
+             AncestorIsReparsePoint(ExpandConstant('{app}') +
+               '\' + OrphanParent) then
+          begin
+            InstallLog('WARNING: stale payload under a junctioned folder kept: ' + OrphanName);
+            if not AppendPendingPayloadName(OrphanName) then
+              InstallLog('WARNING: pending record could not be persisted for: ' + OrphanName);
+            KeepPendingManifest := True;
+            continue;
+          end;
           if FileExists(ExpandConstant('{app}') + '\' + OrphanName) then
-            if DeleteFile(ExpandConstant('{app}') + '\' + OrphanName) and
+          begin
+            if DeleteFileClearReadOnly(ExpandConstant('{app}') + '\' + OrphanName) and
                not FileExists(ExpandConstant('{app}') + '\' + OrphanName) then
-              InstallLog('Removed stale payload file from a previous OMNIX: ' + OrphanName)
+            begin
+              InstallLog('Removed stale payload file from a previous OMNIX: ' + OrphanName);
+              PruneEmptyPayloadParents(OrphanName);
+            end
             else
             begin
               InstallLog('WARNING: stale payload file could not be removed: ' + OrphanName);
-              { Keep it in the installed manifest: a locked dropped
+              { Keep it in the pending manifest: a locked dropped
                 DLL otherwise vanishes from every future manifest
                 and survives all later upgrades. The next upgrade
-                retries exactly this name. }
-              SaveStringToFile(ExpandConstant('{app}') +
-                '\OMNIX-payload-manifest.txt',
-                OrphanName + #13#10, True);
+                merges pending back and retries exactly this
+                name; never append to the integrity-sealed
+                manifest (that would break its seal). }
+              if not AppendPendingPayloadName(OrphanName) then
+                InstallLog('WARNING: pending record could not be persisted for: ' + OrphanName);
+              KeepPendingManifest := True;
             end;
+          end
+          else if DirExists(ExpandConstant('{app}') + '\' + OrphanName) then
+          begin
+            { The dropped name is now a directory: neither
+              deleted nor kept pending before, so it
+              survived every upgrade unreported. }
+            InstallLog('WARNING: stale payload name is a directory, kept: ' + OrphanName);
+            if not AppendPendingPayloadName(OrphanName) then
+              InstallLog('WARNING: pending record could not be persisted for: ' + OrphanName);
+            KeepPendingManifest := True;
+          end;
         end;
       finally
         CurrentPayloadFiles.Free;
       end;
       PreviousPayloadFiles.Free;
       PreviousPayloadFiles := nil;
-      DeleteFile(ExpandConstant('{app}') +
-        '\OMNIX-payload-manifest.pending.txt');
+      if KeepPendingManifest then
+        InstallLog('Pending payload manifest kept for the next upgrade retry.')
+      else
+        DeleteFile(ExpandConstant('{app}') +
+          '\OMNIX-payload-manifest.pending.txt');
     end;
     if FileExists(ExpandConstant('{app}') + '\classify-dev-cert.ps1') then
     begin
@@ -2563,14 +5098,38 @@ begin
     if FileExists(ExpandConstant('{app}') + '\dev-cert-thumbprint.txt') and
        not FileExists(ExpandConstant('{app}') + '\OMNIX.cer') then
     begin
-      if DeleteFile(ExpandConstant('{app}') + '\dev-cert-thumbprint.txt') and
-         not FileExists(ExpandConstant('{app}') + '\dev-cert-thumbprint.txt') then
-        InstallLog('Removed orphan dev-cert marker (no OMNIX.cer beside it).')
+      { Deleting the marker alone orphaned the certificate it
+        identifies in CurrentUser TrustedPublisher/Root forever:
+        nothing recorded the thumbprint afterwards, so uninstall
+        verified clean with a dev cert still trusted. The helper
+        supports the cer-missing case by marker; run it first
+        and delete the marker only after verified removal. On
+        failure the marker stays so uninstall can retry. }
+      ResultCode := -1;
+      if FileExists(ExpandConstant('{app}') + '\remove-dev-cert.ps1') then
+        RunSetupPowerShell('-NoProfile -NonInteractive -File "' +
+          ExpandConstant('{app}') + '\remove-dev-cert.ps1' +
+          '" -InstallDir "' + AppDirForCommandLine('') + '"',
+          ResultCode);
+      if ResultCode = 0 then
+      begin
+        if DeleteFile(ExpandConstant('{app}') + '\dev-cert-thumbprint.txt') and
+           not FileExists(ExpandConstant('{app}') + '\dev-cert-thumbprint.txt') then
+          InstallLog('Removed orphan dev-cert marker (no OMNIX.cer beside it).')
+        else
+          InstallLog('WARNING: orphan dev-cert marker could not be removed.');
+      end
       else
-        InstallLog('WARNING: orphan dev-cert marker could not be removed.');
+        InstallLog('WARNING: orphan dev certificate removal exit=' +
+          IntToStr(ResultCode) + '; marker kept for uninstall retry.');
     end;
+    { Every pending dev-cert line, not only the previous
+      marker: older lines from a killed upgrade (and a pending
+      file with no marker at all) were never processed here. }
+    ProcessPendingDevCertLines();
     AllOk := True;
     DeploymentOk := True;
+    DeploymentHelperRan := False;
     RegistrationOk := True;
     MaintenanceOk := False;
     VerifyResultCode := -1;
@@ -2593,7 +5152,11 @@ begin
       DeploymentOk := False;
     end
     else if not RunSetupPowerShell(CertClassifier, ResultCode) then DeploymentOk := False
-    else if ResultCode <> 0 then DeploymentOk := False;
+    else
+    begin
+      DeploymentHelperRan := True;
+      if ResultCode <> 0 then DeploymentOk := False;
+    end;
     TrustResultCode := ResultCode;
     { No addstore operation: Microsoft VSTOInstaller owns normal deployment trust.
       Its ClickOnce-cache deployment is NOT the registration mechanism:
@@ -2614,7 +5177,12 @@ begin
         code, publisher store state, VSTO event-log exception) as a stage
         marker so CI annotations show the root cause, not just exit=10. }
       DeploymentDetailRaw := '';
-      if LoadStringFromFile(ExpandConstant('{localappdata}') + '\OMNIX\logs\vsto-deployment.log', DeploymentDetailRaw) then
+      { ui0937d27: follow the fallback log dir (app logs when
+        LocalAppData is unusable), not localappdata only, or the
+        deployment diagnostic is silently missed. }
+      if not LoadStringFromFile(InstallerLogDir() + '\vsto-deployment.log', DeploymentDetailRaw) then
+        LoadStringFromFile(ExpandConstant('{app}') + '\logs\vsto-deployment.log', DeploymentDetailRaw);
+      if DeploymentDetailRaw <> '' then
       begin
         DeploymentDetail := Trim(DeploymentDetailRaw);
         StringChange(DeploymentDetail, #13#10, ' | ');
@@ -2695,7 +5263,11 @@ begin
             FAILED. Any other verify code (20 no registration, 22
             payload identity, 24 registration shape, launch failure)
             stays a hard verification failure. }
-          if (VerifyResultCode = 21) and (not DeploymentOk) then
+          { A missing/unlaunchable helper is a packaging failure,
+            not trust-pending: only a helper that ran and refused
+            (untrusted publisher) earns exit 11. }
+          if (VerifyResultCode = 21) and DeploymentHelperRan and
+             (not DeploymentOk) then
           begin
             InstallTrustPending := True;
             InstallLog('TRUST_PENDING: OMNIX is installed and registered; Office trust is still pending. Open Office once and choose Install when asked to trust OMNIX.');
@@ -2740,7 +5312,7 @@ begin
 
     if not AllOk then
       OmnixMsgBox(CustomMessage('InstallVerifyFailed') + #13#10 +
-             ExpandConstant('{localappdata}') + '\OMNIX\logs\omnix-bugs.json', mbError, MB_OK, IDOK)
+             InstallerLogDir() + '\omnix-bugs.json', mbError, MB_OK, IDOK)
     else if InstallTrustPending then
       OmnixMsgBox(CustomMessage('InstalledFor') + ' ' + HostsSummary() + #13#10#13#10 +
              CustomMessage('InstallTrustPending'), mbInformation, MB_OK, IDOK)
@@ -2826,6 +5398,9 @@ procedure RemoveDevCertificate();
 var
   ResultCode: Integer;
   CertHelper, CertMarker, DevThumbprintText: String;
+  PendingThumbprint: String;
+  PendingLines: TStringList;
+  PendingIndex: Integer;
   DevThumbprintRaw: AnsiString;
 begin
   try
@@ -2840,6 +5415,54 @@ begin
       StringChange(DevThumbprintText, ' ', '');
       if IsHexThumbprint(DevThumbprintText) then
         DevCertThumbprintForVerify := DevThumbprintText;
+    end;
+    { Rotated-certificate retry: an earlier upgrade recorded
+      the previous dev thumbprint pending when its removal
+      could not be verified. It is a different certificate
+      from the current marker's (the helper owns that one);
+      remove exactly the validated pending thumbprint and
+      warn if it remains, so uninstall never reports clean
+      over a stranded trusted dev certificate. }
+    { The pending record is a LIST (killed-upgrade merge): every
+      line is a rotated certificate to remove, not one Trim of
+      the whole file (multi-line failed IsHexThumbprint and was
+      silently ignored). }
+    PendingLines := TStringList.Create;
+    try
+      LoadLinesWithBak(ExpandConstant('{app}') +
+        '\dev-cert-thumbprint.pending.txt', PendingLines);
+      for PendingIndex := 0 to PendingLines.Count - 1 do
+      begin
+      PendingThumbprint := Trim(PendingLines[PendingIndex]);
+      StringChange(PendingThumbprint, ' ', '');
+      if IsHexThumbprint(PendingThumbprint) and
+         (CompareText(PendingThumbprint,
+            DevCertThumbprintForVerify) <> 0) then
+      begin
+        { Identity-checked helper removal, never raw certutil:
+          the pending file is user-writable; any planted hex
+          thumbprint used to delete that CurrentUser
+          TrustedPublisher/Root certificate unchecked. }
+        ResultCode := -1;
+        if FileExists(CertHelper) then
+          RunSetupPowerShell('-NoProfile -NonInteractive -File "' +
+            CertHelper + '" -InstallDir "' +
+            AppDirForCommandLine('') + '" -Thumbprint ' +
+            PendingThumbprint, ResultCode);
+        InstallLog('Pending rotated dev certificate removal helper exit=' +
+          IntToStr(ResultCode));
+        if RegKeyExists(HKCU,
+             'Software\Microsoft\SystemCertificates\' +
+             TrustedPubStore + '\Certificates\' +
+             PendingThumbprint) or
+           RegKeyExists(HKCU,
+             'Software\Microsoft\SystemCertificates\' +
+             RootStore + '\Certificates\' + PendingThumbprint) then
+          UninstallWarn('UNINSTALL_WARNING: rotated development certificate still present in CurrentUser certificate store.');
+      end;
+      end;
+    finally
+      PendingLines.Free;
     end;
     if FileExists(CertHelper) then
     begin
@@ -2894,14 +5517,14 @@ begin
           certutil left the dev certificate while the residue
           report never named it. Read back the physical
           CurrentUser store keys and warn specifically. }
-        if not Exec(ExpandConstant('{sys}') + '\certutil.exe',
+        if not RunBoundedTool(ExpandConstant('{sys}') + '\certutil.exe',
           '-f -user -Silent -delstore ' + TrustedPubStore + ' ' + DevThumbprintText,
-          '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+          60000, ResultCode) then
           ResultCode := -1;
         InstallLog('Dev certificate removal CurrentUser\' + TrustedPubStore + ' exit=' + IntToStr(ResultCode));
-        if not Exec(ExpandConstant('{sys}') + '\certutil.exe',
+        if not RunBoundedTool(ExpandConstant('{sys}') + '\certutil.exe',
           '-f -user -Silent -delstore ' + RootStore + ' ' + DevThumbprintText,
-          '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+          60000, ResultCode) then
           ResultCode := -1;
         InstallLog('Dev certificate removal CurrentUser\' + RootStore + ' exit=' + IntToStr(ResultCode));
         { Read back per store: a delstore exit code alone cannot
@@ -2909,17 +5532,17 @@ begin
           failure left the certificate with no residue warning
           (ui2107). -store with a thumbprint exits 0 only when the
           certificate is still there. }
-        Exec(ExpandConstant('{sys}') + '\certutil.exe',
+        if not RunBoundedTool(ExpandConstant('{sys}') + '\certutil.exe',
           '-user -Silent -store ' + TrustedPubStore + ' ' + DevThumbprintText,
-          '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+          60000, ResultCode) then ResultCode := -1;
         if ResultCode = 0 then
         begin
           UninstallWarn('UNINSTALL_WARNING: development certificate remains in CurrentUser\' + TrustedPubStore + ' (thumbprint ' + DevThumbprintText + ').');
           OmnixMsgBox(CustomMessage('CertResidue'), mbError, MB_OK, IDOK);
         end;
-        Exec(ExpandConstant('{sys}') + '\certutil.exe',
+        if not RunBoundedTool(ExpandConstant('{sys}') + '\certutil.exe',
           '-user -Silent -store ' + RootStore + ' ' + DevThumbprintText,
-          '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+          60000, ResultCode) then ResultCode := -1;
         if ResultCode = 0 then
         begin
           UninstallWarn('UNINSTALL_WARNING: development certificate remains in CurrentUser\' + RootStore + ' (thumbprint ' + DevThumbprintText + ').');
@@ -2949,35 +5572,12 @@ end;
   through it into the target, or uninstall deletes the user's own
   documents. FILE_ATTRIBUTE_REPARSE_POINT = 1024, DIRECTORY = 16
   (TFindRec.Attributes mirrors WIN32_FIND_DATA.dwFileAttributes). }
-function PathEntryExists(const Path: String): Boolean;
-var
-  FindRec: TFindRec;
-begin
-  Result := FindFirst(Path, FindRec);
-  if Result then FindClose(FindRec);
-end;
-
-function PathIsReparsePoint(const Path: String): Boolean;
-var
-  FindRec: TFindRec;
-begin
-  Result := False;
-  if FindFirst(Path, FindRec) then
-  begin
-    try
-      Result := (FindRec.Attributes and 1024) <> 0;
-    finally
-      FindClose(FindRec);
-    end;
-  end;
-end;
-
 function TreeHasReparsePoint(const Path: String; const Depth: Integer): Boolean;
 var
   FindRec: TFindRec;
 begin
   Result := True;
-  if Depth > 64 then exit;
+  if Depth > 192 then exit;
   if PathIsReparsePoint(Path) then exit;
   Result := False;
   if FindFirst(Path + '\*', FindRec) then
@@ -3005,25 +5605,6 @@ begin
   end;
 end;
 
-{ DeleteFile fails on read-only files and Inno has no
-  SetFileAttributes: clear the attribute on that ONE regular
-  file (never a link, never recursive) and retry. Without this
-  a junction anywhere in the tree forced the no-follow walk
-  and every read-only settings/skills file survived uninstall. }
-function DeleteFileClearReadOnly(const Path: String): Boolean;
-var ResultCode: Integer;
-begin
-  Result := DeleteFile(Path);
-  if (not Result) and PathEntryExists(Path) and
-     (not PathIsReparsePoint(Path)) then
-  begin
-    Exec(ExpandConstant('{sys}') + '\attrib.exe',
-      '-R "' + Path + '"', '', SW_HIDE, ewWaitUntilTerminated,
-      ResultCode);
-    Result := DeleteFile(Path);
-  end;
-end;
-
 { Removing a junction/symlink removes only the link: the target
   tree (e.g. LocalAppData OMNIX synced into OneDrive) still holds
   settings/API keys/history, yet uninstall reported complete.
@@ -3046,7 +5627,7 @@ var
   Child: String;
 begin
   Result := False;
-  if Depth > 64 then exit;
+  if Depth > 192 then exit;
   if not PathEntryExists(Path) then
   begin
     Result := True;
@@ -3103,50 +5684,6 @@ begin
   Result := not PathEntryExists(Path);
 end;
 
-{ True when the path itself or ANY ancestor component is a
-  reparse point (junction/symlink): checking only the final base
-  let TEMP=C:\link\Temp (link -> Documents) pass every string
-  check while the sweep deleted Documents\OMNIX through the
-  junctioned ancestor. Drive roots and the UNC server name are
-  not checkable components; the UNC share itself is (DFS links
-  live there). A non-existent component simply is not a reparse
-  point (FindFirst fails), matching PathIsReparsePoint. }
-function AncestorIsReparsePoint(const Path: String): Boolean;
-var
-  S, Prefix: String;
-  I, J, Slashes: Integer;
-  IsUnc: Boolean;
-begin
-  Result := False;
-  S := Trim(Path);
-  while (Length(S) > 1) and (S[Length(S)] = '\') do
-    S := Copy(S, 1, Length(S) - 1);
-  if S = '' then exit;
-  IsUnc := Copy(S, 1, 2) = '\\';
-  for I := 1 to Length(S) do
-  begin
-    if S[I] <> '\' then continue;
-    Prefix := Copy(S, 1, I - 1);
-    if IsUnc then
-    begin
-      Slashes := 0;
-      for J := 1 to Length(Prefix) do
-        if Prefix[J] = '\' then Slashes := Slashes + 1;
-      { \\server alone (2 slashes) is not a filesystem object;
-        \\server\share (3) and deeper are. }
-      if Slashes < 3 then continue;
-    end
-    else if Length(Prefix) <= 3 then
-      continue; { C: / C:\ root cannot be a junction }
-    if PathIsReparsePoint(Prefix) then
-    begin
-      Result := True;
-      exit;
-    end;
-  end;
-  Result := PathIsReparsePoint(S);
-end;
-
 { Environment-derived sweep bases (TEMP/TMP/USERPROFILE) were
   trusted on a non-empty check alone: a relative TEMP resolves
   against the uninstaller's current directory and TEMP=C:\ made
@@ -3162,8 +5699,20 @@ var
 begin
   Result := False;
   S := Trim(Base);
+  { Forward-slash bases (TEMP=C:/Users/.../Temp, the form
+    Path.GetTempPath returns verbatim and Win32 accepts)
+    failed the drive/UNC checks below, leaving the temp
+    OMNIX tree unswept: normalize separators first, the
+    way the C# AppDataPaths canonical form does. }
+  StringChange(S, '/', '\');
   if (S = '') or (Pos('%', S) > 0) then exit;
   if Pos('\..\', '\' + S + '\') > 0 then exit;
+  { Same Win32 trailing-dot/space stripping: TEMP=C:\Temp\.. \.. \Windows
+    passed the substring checks while the sweep targeted
+    C:\Windows\OMNIX. Any component ending in a dot or space
+    is not the folder it names. }
+  if (Pos('.\', S) > 0) or (Pos(' \', S) > 0) or
+     (S[Length(S)] = '.') then exit;
   { A '.' component collapses to the parent: C:\. and
     \\server\share\. are the root/share root in disguise, and
     the extended/device prefixes \\?\C:\ / \\.\C:\ reach the
@@ -3234,6 +5783,45 @@ end;
   fallback: an entry is ours only when its Url names an OMNIX host
   deployment manifest. Quiet scan mode serves final verification
   (no logging there: it would recreate the swept log folder). }
+function OwnInclusionUrl(const Url: String): Boolean;
+var
+  Hosts: array[0..2] of String;
+  I: Integer;
+  Candidate, Expected: String;
+begin
+  Result := False;
+  Candidate := Url;
+  if CompareText(Copy(Candidate, Length(Candidate) - 9, 10),
+       '|vstolocal') = 0 then
+    Candidate := Copy(Candidate, 1, Length(Candidate) - 10);
+  Hosts[0] := 'Excel'; Hosts[1] := 'Word'; Hosts[2] := 'PowerPoint';
+  for I := 0 to 2 do
+  begin
+    Expected := ManifestUri(Hosts[I]);
+    Expected := Copy(Expected, 1, Length(Expected) - 10);
+    if CompareText(Candidate, Expected) = 0 then
+    begin
+      Result := True;
+      exit;
+    end;
+    Expected := ManifestUriEncoded(Hosts[I]);
+    Expected := Copy(Expected, 1, Length(Expected) - 10);
+    if CompareText(Candidate, Expected) = 0 then
+    begin
+      Result := True;
+      exit;
+    end;
+    Expected := ManifestFilePath(Hosts[I]);
+    StringChange(Expected, '\', '/');
+    Expected := ManifestUriPrefix(Expected) + Expected;
+    if CompareText(Candidate, Expected) = 0 then
+    begin
+      Result := True;
+      exit;
+    end;
+  end;
+end;
+
 function VstoInclusionEntries(const DeleteThem: Boolean): Integer;
 var
   Names: TArrayOfString;
@@ -3271,6 +5859,18 @@ begin
        (Pos('OMNIX.WORD.VSTO', Uppercase(Url)) > 0) or
        (Pos('OMNIX.POWERPOINT.VSTO', Uppercase(Url)) > 0) then
     begin
+      { Substring ownership deleted ANOTHER installation's trust
+        entry. Only this installation's manifest URI forms (with
+        or without |vstolocal) are ours; an OMNIX-shaped Url
+        pointing elsewhere is preserved, never counted as our
+        residue. }
+      if not OwnInclusionUrl(Url) then
+      begin
+        if DeleteThem then
+          InstallLog('preserved VSTO inclusion entry owned by ' +
+            'another installation: HKCU\' + Key);
+        continue;
+      end;
       if DeleteThem then
       begin
         DeleteRegKeyVerified(Key);
@@ -3323,6 +5923,129 @@ begin
      PathEntryExists(GroupDir + '\Uninstall OMNIX.lnk'));
 end;
 
+{ An EMPTY group folder Setup created that RemoveDir could not
+  remove (locked/read-only) is residue; a folder holding user
+  files is the user's and stays unreported. }
+function EmptyStartMenuGroupRemains(const GroupDir: String): Boolean;
+var
+  FindRec: TFindRec;
+begin
+  Result := False;
+  if (GroupDir = '') or not DirExists(GroupDir) then exit;
+  if StartMenuShortcutRemains(GroupDir) then exit;
+  Result := True;
+  if FindFirst(GroupDir + '\*', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
+          Result := False;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
+{ ClickOnce cache residue: install ran VSTOInstaller, which
+  deployed into LocalAppData Apps\2.0. Final verification never
+  probed that cache, so a helper exit 0 with a surviving
+  deployment still reported a clean uninstall. A cached
+  OMNIX.<Host>.vsto deployment manifest is ours only when its
+  content references this installation's manifest path/URI
+  (another installation's cache deployment is preserved and
+  uncounted, like inclusion entries); an unreadable/empty
+  manifest is unknown residue, never absent. Report only:
+  the cache is shared and VSTOInstaller owns its layout. }
+function ClickOnceResidueInDir(const Dir: String;
+  const Depth: Integer): Integer;
+var
+  FindRec: TFindRec;
+  UpperName, Content: String;
+  Raw: AnsiString;
+  Hosts: array[0..2] of String;
+  I: Integer;
+  Own: Boolean;
+begin
+  Result := 0;
+  if (Depth > 6) or not DirExists(Dir) then exit;
+  if not FindFirst(Dir + '\*', FindRec) then exit;
+  try
+    repeat
+      if (FindRec.Name = '.') or (FindRec.Name = '..') then
+        continue;
+      if ((FindRec.Attributes and 16) <> 0) and
+         ((FindRec.Attributes and 1024) = 0) then
+        Result := Result + ClickOnceResidueInDir(
+          Dir + '\' + FindRec.Name, Depth + 1)
+      else if (FindRec.Attributes and 16) = 0 then
+      begin
+        UpperName := Uppercase(FindRec.Name);
+        if (UpperName = 'OMNIX.EXCEL.VSTO') or
+           (UpperName = 'OMNIX.WORD.VSTO') or
+           (UpperName = 'OMNIX.POWERPOINT.VSTO') then
+        begin
+          Own := False;
+          Content := '';
+          if LoadStringFromFile(Dir + '\' + FindRec.Name, Raw) then
+            Content := Uppercase(Raw);
+          { A UTF-16 manifest has a NUL after every ASCII char:
+            nothing matched and it read as another install's. }
+          StringChange(Content, #0, '');
+          Hosts[0] := 'Excel';
+          Hosts[1] := 'Word';
+          Hosts[2] := 'PowerPoint';
+          for I := 0 to 2 do
+          begin
+            if Pos(Uppercase(ManifestFilePath(Hosts[I])),
+                 Content) > 0 then
+              Own := True;
+            if Pos(Uppercase(ManifestUri(Hosts[I])),
+                 Content) > 0 then
+              Own := True;
+            if Pos(Uppercase(ManifestUriEncoded(Hosts[I])),
+                 Content) > 0 then
+              Own := True;
+            { relative-codebase cache manifest: as shipped, the
+              deployment manifest references its application
+              manifest relatively and carries no absolute install
+              path, so the cached copy matched no own-path form
+              and was skipped as another installation's -- a
+              surviving own deployment reported clean. Identity
+              name present with NO absolute reference at all
+              (no file:// URI, no drive path, no UNC) cannot be
+              proven another installation's: unknown residue,
+              counted like the empty manifest. An explicit
+              absolute path that is not ours stays uncounted. }
+            if (Pos('OMNIX.' + Uppercase(Hosts[I]), Content) > 0) and
+               (Pos('FILE://', Content) = 0) and
+               (Pos(':\', Content) = 0) and
+               (Pos('\\', Content) = 0) then
+              Own := True;
+          end;
+          if Own or (Content = '') then
+            Result := Result + 1;
+        end;
+      end;
+    until not FindNext(FindRec);
+  finally
+    FindClose(FindRec);
+  end;
+end;
+
+function ClickOnceOmnixResidue(): Integer;
+begin
+  Result := ClickOnceResidueInDir(
+    ExpandConstant('{localappdata}') + '\Apps\2.0', 0);
+  if (ExpandConstant('{%USERPROFILE}') <> '') and
+     (CompareText(ExpandConstant('{%USERPROFILE}') +
+        '\AppData\Local\Apps\2.0',
+        ExpandConstant('{localappdata}') + '\Apps\2.0') <> 0) then
+    Result := Result + ClickOnceResidueInDir(
+      ExpandConstant('{%USERPROFILE}') +
+      '\AppData\Local\Apps\2.0', 0);
+end;
+
 procedure VerifyUninstallComplete();
 var
   Residue, ReportPath, TempDir, TmpDir, RootKey: String;
@@ -3338,6 +6061,24 @@ begin
     Residue := Residue + '- LocalAppData OMNIX remains (settings/logs/history may remain)' + #13#10;
   if PathEntryExists(ExpandConstant('{userappdata}') + '\OMNIX') then
     Residue := Residue + '- Roaming OMNIX remains (learning/skills may remain)' + #13#10;
+  { Runtime fallback trees (known folder empty/redirected:
+    USERPROFILE AppData Local/Roaming OMNIX) differ from the
+    Inno constants then and were never probed: settings with
+    DPAPI keys survived a clean-exit uninstall. }
+  if (ExpandConstant('{%USERPROFILE}') <> '') and
+     (CompareText(ExpandConstant('{%USERPROFILE}') +
+        '\AppData\Local\OMNIX',
+        ExpandConstant('{localappdata}') + '\OMNIX') <> 0) and
+     PathEntryExists(ExpandConstant('{%USERPROFILE}') +
+        '\AppData\Local\OMNIX') then
+    Residue := Residue + '- fallback LocalAppData OMNIX remains' + #13#10;
+  if (ExpandConstant('{%USERPROFILE}') <> '') and
+     (CompareText(ExpandConstant('{%USERPROFILE}') +
+        '\AppData\Roaming\OMNIX',
+        ExpandConstant('{userappdata}') + '\OMNIX') <> 0) and
+     PathEntryExists(ExpandConstant('{%USERPROFILE}') +
+        '\AppData\Roaming\OMNIX') then
+    Residue := Residue + '- fallback Roaming OMNIX remains' + #13#10;
   if StartMenuShortcutRemains(ExpandConstant('{group}')) or
      StartMenuShortcutRemains(ExpandConstant('{userprograms}') + '\OMNIX') or
      StartMenuShortcutRemains(ExpandConstant('{commonprograms}') + '\OMNIX') then
@@ -3362,6 +6103,10 @@ begin
   if (TmpDir <> '') and (CompareText(TmpDir, TempDir) <> 0) and
      DirExists(TmpDir + '\OMNIX-Update') then
     Residue := Residue + '- TMP OMNIX-Update folder remains (downloaded update installer)' + #13#10;
+  if EmptyStartMenuGroupRemains(ExpandConstant('{group}')) or
+     EmptyStartMenuGroupRemains(ExpandConstant('{userprograms}') + '\OMNIX') or
+     EmptyStartMenuGroupRemains(ExpandConstant('{commonprograms}') + '\OMNIX') then
+    Residue := Residue + '- empty Start Menu group remains' + #13#10;
   if RegKeyExists(HKCU, 'Software\OMNIX') then
     Residue := Residue + '- registry key remains: HKCU\Software\OMNIX' + #13#10;
   { Verification only reports, never deletes: an unsafe base must
@@ -3378,6 +6123,13 @@ begin
     Residue := Residue + '- USERPROFILE OMNIX temp tree remains' + #13#10;
   if VstoInclusionEntries(False) > 0 then
     Residue := Residue + '- VSTO inclusion-list trust entry remains' + #13#10;
+  if ClickOnceOmnixResidue() > 0 then
+    Residue := Residue + '- ClickOnce cache OMNIX deployment remains (LocalAppData Apps\2.0)' + #13#10;
+  { The scheduled task was never probed here: a surviving
+    logon task passed as a clean uninstall. }
+  if (not MaintenanceTaskKeptForOtherInstall) and
+     RegKeyExists(HKLM, 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\' + MaintenanceTaskName) then
+    Residue := Residue + '- maintenance task remains: ' + MaintenanceTaskName + #13#10;
   if (DevCertThumbprintForVerify <> '') and
      (RegKeyExists(HKCU, 'Software\Microsoft\SystemCertificates\' +
         TrustedPubStore + '\Certificates\' +
@@ -3416,6 +6168,26 @@ begin
       else if RegKeyExists(HKCU, RootKey) then
         Residue := Residue + '- ' + Hosts[I] + ' duplicate OMNIX add-in registration remains: enumeration failed for HKCU\' + RootKey + #13#10;
     end;
+    if RegKeyExists(HKCU, 'Software\WOW6432Node\Microsoft\Office\' +
+         Hosts[I] + '\Addins\OMNIX') or
+       RegKeyExists(HKCU, 'Software\WOW6432Node\Microsoft\Office\' +
+         Hosts[I] + '\Addins\OMNIX.' + Hosts[I]) then
+      Residue := Residue + '- ' + Hosts[I] + ' WOW6432Node OMNIX registration remains' + #13#10;
+    { All-users (HKLM, both views) OMNIX registration loads beside
+      the per-user key and survives this uninstall: verification
+      probed HKCU only, so the add-in still loading for everyone
+      reported a clean uninstall. Report only -- this per-user
+      uninstaller never deletes HKLM; an administrator must. }
+    if (IsWin64 and
+        (RegKeyExists(HKLM64, 'SOFTWARE\Microsoft\Office\' + Hosts[I] + '\Addins\OMNIX') or
+         RegKeyExists(HKLM64, 'SOFTWARE\Microsoft\Office\' + Hosts[I] + '\Addins\OMNIX.' + Hosts[I]) or
+         RegKeyExists(HKLM64, 'SOFTWARE\Microsoft\Office\16.0\' + Hosts[I] + '\Addins\OMNIX') or
+         RegKeyExists(HKLM64, 'SOFTWARE\Microsoft\Office\15.0\' + Hosts[I] + '\Addins\OMNIX'))) or
+       RegKeyExists(HKLM32, 'SOFTWARE\Microsoft\Office\' + Hosts[I] + '\Addins\OMNIX') or
+       RegKeyExists(HKLM32, 'SOFTWARE\Microsoft\Office\' + Hosts[I] + '\Addins\OMNIX.' + Hosts[I]) or
+       RegKeyExists(HKLM32, 'SOFTWARE\Microsoft\Office\16.0\' + Hosts[I] + '\Addins\OMNIX') or
+       RegKeyExists(HKLM32, 'SOFTWARE\Microsoft\Office\15.0\' + Hosts[I] + '\Addins\OMNIX') then
+      Residue := Residue + '- ' + Hosts[I] + ' all-users (HKLM) OMNIX add-in registration remains (an administrator must remove it)' + #13#10;
   end;
   { Read back the maintenance task, dev certificate marker stores
     and ClickOnce cache: folders/registry alone passing used to
@@ -3436,20 +6208,35 @@ begin
     trusts its helper's exit 0 with no read-back, and a surviving
     logon task would re-register OMNIX after a "complete" uninstall.
     schtasks failing to run means presence unknown, never absent. }
-  if not Exec(ExpandConstant('{sys}') + '\schtasks.exe',
-       '/Query /TN "' + MaintenanceTaskName + '"', '', SW_HIDE,
-       ewWaitUntilTerminated, TaskResultCode) then
-    Residue := Residue + '- maintenance task presence unknown (schtasks could not run): ' + MaintenanceTaskName + #13#10
-  else if TaskResultCode = 0 then
-    Residue := Residue + '- maintenance task remains: ' + MaintenanceTaskName + #13#10;
+  if not MaintenanceTaskKeptForOtherInstall then
+  begin
+    if not RunBoundedTool(ExpandConstant('{sys}') + '\schtasks.exe',
+         '/Query /TN "' + MaintenanceTaskName + '"', 30000,
+         TaskResultCode) then
+      Residue := Residue + '- maintenance task presence unknown (schtasks could not run): ' + MaintenanceTaskName + #13#10
+    else if TaskResultCode = 0 then
+      Residue := Residue + '- maintenance task remains: ' + MaintenanceTaskName + #13#10;
+  end;
   Residue := Residue + JunctionResidueText;
   ReportPath := ExpandConstant('{userdesktop}') + '\OMNIX-uninstall-residue.txt';
+  if (Residue <> '') or (UninstallWarningCount > 0) then
+    UninstallResidueFound := True;
   if (Residue = '') and (UninstallWarningCount = 0) then
   begin
-    { A clean uninstall must not leave an earlier failed uninstall's
-      residue report on the Desktop claiming incompleteness. }
-    DeleteFile(ReportPath);
-    exit;
+    { Clean uninstall also removes a stale residue report from an
+      earlier failed one: leaving it forever breaks 'remove
+      everything OMNIX created' and misleads the user. A failed
+      delete (read-only/locked report) must not read as clean:
+      fall through to the residue report below instead of exit. }
+    if FileExists(ReportPath) and not DeleteFile(ReportPath) and
+       FileExists(ReportPath) then
+    begin
+      UninstallResidueFound := True;
+      Residue := '- stale uninstall residue report could not be ' +
+        'deleted: ' + ReportPath + #13#10;
+    end
+    else
+      exit;
   end;
   if SaveStringToFile(ReportPath,
     CustomMessage('ResidueReportHeader') + #13#10 + #13#10 +
@@ -3477,6 +6264,20 @@ begin
   end;
 end;
 
+{ Silent uninstall used to exit 0 even when residue remained
+  (locked settings.dat with API keys): the message box is
+  suppressed when silent and the Desktop report is easy to miss,
+  so automation/updaters believed OMNIX and its secrets were
+  gone. Residue or any uninstall warning now exits 10, the
+  same "verification failed" code Setup uses. }
+function GetCustomUninstallExitCode(): Integer;
+begin
+  if UninstallResidueFound or (UninstallWarningCount > 0) then
+    Result := 10
+  else
+    Result := 0;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   ResultCode: Integer;
@@ -3485,6 +6286,8 @@ var
 begin
   if CurUninstallStep = usUninstall then
   begin
+    CaptureAppIdentity();
+    CaptureUninstallPayloadManifest();
     WarnIfOfficeReopened();
     RemoveMaintenanceTask();
     { Dual-deployment residue: install ran Microsoft VSTOInstaller, which
@@ -3555,7 +6358,26 @@ begin
       Locked files (Office still holding a log/journal) are retried. }
     WarnIfOfficeReopened();
     Residue := '';
-    if not RemoveTreeWithRetry(ExpandConstant('{app}')) then
+    { Legacy share-root/drive-root install: report, never sweep
+      a root the user may have filled with their own files. }
+    if AppDirIsRootLike(ExpandConstant('{app}')) then
+      Residue := Residue + ExpandConstant('{app}') +
+        ' (unsafe app folder root, not swept)' + #13#10
+    else if (not AppIdentityCaptured) and
+       PathEntryExists(ExpandConstant('{app}')) then
+    begin
+      { No OMNIX payload identity was captured before
+        declarative deletion: the folder may have been
+        repurposed and filled with the user's own files,
+        so never recursively delete it. The targeted sweep
+        removes only manifest-listed OMNIX files and the
+        folder itself only when then empty; anything left
+        (user files, locked files) is reported as residue. }
+      if not SweepCapturedPayloadFiles() then
+        Residue := Residue + ExpandConstant('{app}') +
+          ' (no OMNIX payload identity, not swept)' + #13#10;
+    end
+    else if not RemoveTreeWithRetry(ExpandConstant('{app}')) then
       Residue := Residue + ExpandConstant('{app}') + #13#10;
     if not RemoveTreeWithRetry(ExpandConstant('{userappdata}') + '\OMNIX') then
       Residue := Residue + ExpandConstant('{userappdata}') + '\OMNIX' + #13#10;
@@ -3621,17 +6443,44 @@ begin
          PathEntryExists(ProfileDir + '\OMNIX') then
         Residue := Residue + ProfileDir + '\OMNIX (unsafe USERPROFILE base, not swept)' + #13#10;
     end;
+    { Fallback data trees (see VerifyUninstallComplete): sweep
+      USERPROFILE AppData Local/Roaming OMNIX when they differ
+      from the Inno constants, guarded like TEMP. }
+    ProfileDir := ExpandConstant('{%USERPROFILE}');
+    if SafeEnvSweepBase(ProfileDir) then
+    begin
+      if CompareText(ProfileDir + '\AppData\Roaming\OMNIX',
+           ExpandConstant('{userappdata}') + '\OMNIX') <> 0 then
+        if not RemoveTreeWithRetry(ProfileDir +
+             '\AppData\Roaming\OMNIX') then
+          Residue := Residue + ProfileDir +
+            '\AppData\Roaming\OMNIX' + #13#10;
+      if CompareText(ProfileDir + '\AppData\Local\OMNIX',
+           ExpandConstant('{localappdata}') + '\OMNIX') <> 0 then
+        if not RemoveTreeWithRetry(ProfileDir +
+             '\AppData\Local\OMNIX') then
+          Residue := Residue + ProfileDir +
+            '\AppData\Local\OMNIX' + #13#10;
+    end
+    else if (ProfileDir <> '') and
+       (PathEntryExists(ProfileDir + '\AppData\Local\OMNIX') or
+        PathEntryExists(ProfileDir + '\AppData\Roaming\OMNIX')) then
+      Residue := Residue + ProfileDir +
+        '\AppData OMNIX (unsafe USERPROFILE base, not swept)' + #13#10;
     { LocalAppData last: InstallLog writes there, so nothing may log
       after this sweep or it recreates the folder. }
     if not RemoveTreeWithRetry(ExpandConstant('{localappdata}') + '\OMNIX') then
       Residue := Residue + ExpandConstant('{localappdata}') + '\OMNIX' + #13#10;
     if Residue <> '' then
+    begin
+      UninstallResidueFound := True;
       { Locked residue (settings.dat with API keys, history, logs) must
         never be a silent success: tell the user exactly what remains
         so it can be deleted after closing whatever holds it. Silent
         uninstall suppresses the box, as with every other prompt. }
       OmnixMsgBox(CustomMessage('UninstallLockedFolders') + #13#10#13#10 +
         Residue, mbError, MB_OK, IDOK);
+    end;
     VerifyUninstallComplete();
   end;
 end;

@@ -293,7 +293,14 @@ foreach ($name in $requiredPayload) {
     }
 }
 
-$pfxFiles = @(Get-ChildItem (Join-Path $root 'build\cert') -Filter '*.pfx' -File -ErrorAction SilentlyContinue)
+# -LiteralPath + no SilentlyContinue: in a bracket-path checkout
+# the wildcard scan missed build/cert entirely and packaging
+# succeeded despite a private key there (fail-closed gate).
+$pfxDir = Join-Path $root 'build\cert'
+$pfxFiles = @()
+if (Test-Path -LiteralPath $pfxDir -PathType Container) {
+    $pfxFiles = @(Get-ChildItem -LiteralPath $pfxDir -Filter '*.pfx' -File)
+}
 if ($pfxFiles.Count -gt 0) {
     throw 'Private signing key file(s) were found under build/cert. OMNIX packaging is fail-closed: remove PFX files and keep the private key in the Windows certificate store.'
 }
@@ -535,19 +542,135 @@ if ($gacLeaks.Count -gt 0) {
     throw "PAYLOAD_GAC_GUARD: GAC/PIA assemblie(s) staged in payload: $(($gacLeaks | ForEach-Object { $_.Name }) -join ', '). PIA types are embedded and VSTO/WPF bind from the GAC (Private=False); these must not ship; see docs/SIZE-AUDIT.md."
 }
 
-# Payload manifests (both names, union): payload-manifest.txt drives
-# the installer's stale-payload sweep; OMNIX-payload-manifest.txt is
-# captured before [Files] overwrites it so the next upgrade deletes
-# previously-shipped files the new payload dropped (ui1107). Each
-# manifest lists both manifest names so neither sweep deletes the
-# other manifest.
-$manifestNames = @(Get-ChildItem -LiteralPath $payload -File |
-    ForEach-Object { $_.Name })
-$manifestNames += @('payload-manifest.txt', 'OMNIX-payload-manifest.txt')
-$manifestNames = @($manifestNames | Sort-Object -Unique)
-$manifestNames | Set-Content -LiteralPath (Join-Path $payload 'payload-manifest.txt') -Encoding ASCII
+# Payload manifest shipped in the installer: the next upgrade
+# reads the PREVIOUS manifest at ssInstall and deletes
+# previously-shipped files the new payload dropped. Relative
+# paths, recursing subdirs: [Files] installs recursesubdirs, so
+# a top-level-only manifest left every dropped subdir file
+# orphaned through all later upgrades.
+# Sweep-name guard: the installer's orphan/targeted sweep
+# only deletes payload-shaped NAMES (OMNIX* or the exact
+# known helper/dependency names in installer.iss
+# PayloadNameAllowed), because the unsigned manifest can
+# be planted with copyable identity lines plus a user file
+# name. A future staged file outside that shape would
+# orphan on upgrade/uninstall instead of being swept, so
+# fail packaging here and extend both lists together.
+$sweepKnownNames = @('newtonsoft.json.dll',
+    'microsoft.office.tools.common.v4.0.utilities.dll',
+    'development-license.lic', 'readme-first.txt',
+    'dev-cert-thumbprint.txt', 'post-install-verify.ps1',
+    'install-vsto-trust.ps1',
+    'office-registration-maintenance.ps1',
+    'install-maintenance-task.ps1', 'remove-dev-cert.ps1',
+    'classify-dev-cert.ps1',
+    'payload-manifest.txt')
+# Extension precision (ui0707d27): generic
+# .txt/.json/.bat/.ps1/.lic/.cer sweep
+# extensions let a user OMNIX-notes.txt be
+# swept; only the exact root artifacts below
+# plus OMNIX. code names sweep now.
+# Exact code-name precision (ui0737d27):
+# any OMNIX.<anything> code extension swept
+# a user OMNIX.notes.dll; only the 13
+# shipped root code names plus the fa-IR
+# satellite sweep now (OMNIX.* under
+# runtimes\win-x64\native refused),
+# mirroring PayloadNameAllowed.
+# Fallback helper logs (ui0807d27) are
+# runtime-only ({app}\logs\*.log when
+# LocalAppData is unusable), never staged:
+# this guard rightly rejects a staged
+# logs\*.log, and the installer targeted
+# sweep deletes the exact seven (ui0907d27) names.
+$sweepExactCodeNames = @(
+    'omnix.core.dll', 'omnix.excel.dll',
+    'omnix.excel.vsto',
+    'omnix.excel.dll.manifest',
+    'omnix.excel.dll.config',
+    'omnix.word.dll', 'omnix.word.vsto',
+    'omnix.word.dll.manifest',
+    'omnix.word.dll.config',
+    'omnix.powerpoint.dll',
+    'omnix.powerpoint.vsto',
+    'omnix.powerpoint.dll.manifest',
+    'omnix.powerpoint.dll.config')
+$sweepExactOmnixNames = @(
+    'omnix-payload-manifest.txt',
+    'omnix-build-identity.json',
+    'omnix-diagnose.bat', 'omnix.cer')
+$unsweepable = @(Get-ChildItem -LiteralPath $payload -Recurse -File |
+    Where-Object {
+        $lower = $_.Name.ToLowerInvariant()
+        # Known helper/dependency names ship flat at
+        # the payload root and the installer sweep
+        # allows them root-only (ui0607d27); a known
+        # name staged in a subfolder would orphan.
+        $atRoot = $_.DirectoryName -eq $payload
+        # OMNIX code names sweep only as the
+        # exact root list, plus the fa-IR
+        # satellite OMNIX.Core.resources.dll
+        # (ui0637d27 shape, ui0737d27 exact
+        # names); any other OMNIX* file
+        # staged would orphan, so fail here.
+        $relDir = $_.DirectoryName.Substring(
+            $payload.Length).TrimStart('\', '/')
+        -not (($atRoot -and
+               $lower.StartsWith('omnix.') -and
+               $sweepExactCodeNames -contains
+                   $lower) -or
+              (($relDir -eq 'fa-IR') -and
+               $lower -eq
+                   'omnix.core.resources.dll') -or
+              ($atRoot -and
+               $sweepExactOmnixNames -contains
+                   $lower) -or
+              ($atRoot -and
+               $sweepKnownNames -contains $lower))
+    })
+if ($unsweepable.Count -gt 0) {
+    throw "PAYLOAD_SWEEP_NAME_GUARD: staged file(s) the installer sweep would never remove: $(($unsweepable | ForEach-Object { $_.Name }) -join ', '). Rename to OMNIX* or extend PayloadNameAllowed in installer.iss and this guard together."
+}
+
 $payloadManifest = Join-Path $payload 'OMNIX-payload-manifest.txt'
-$manifestNames | Set-Content -LiteralPath $payloadManifest -Encoding ASCII
+$manifestLines = @(@(Get-ChildItem -LiteralPath $payload -Recurse -File | ForEach-Object {
+    $_.FullName.Substring($payload.Length).TrimStart('\', '/') }) +
+    @('OMNIX-payload-manifest.txt',
+    'payload-manifest.txt') |
+    Sort-Object -Unique)
+# MANIFEST_INTEGRITY seal: last line #sha256=<hex of every
+# byte before it> (CRLF lines, ASCII, no BOM). The installer
+# verifies it fail-closed on every load, so a planted,
+# truncated or corrupted manifest loads empty and no sweep
+# runs on it. Tamper-evidence only, not authenticity: real
+# signing needs a stable keypair (private in Ali/CI custody,
+# public pinned in installer.iss), never a committed key.
+# The seal below is computed over ASCII bytes: a non-ASCII
+# staged filename would be lossily written as '?' in both
+# body and hash, so the seal would verify over a corrupted
+# name the sweep can never match. Fail closed instead.
+foreach ($manifestLine in $manifestLines) {
+    if ($manifestLine -match '[^\x00-\x7F]') {
+        throw "MANIFEST_ASCII_GUARD: non-ASCII payload manifest line '$manifestLine' cannot be sealed as ASCII; rename the staged file."
+    }
+}
+$manifestBody = ($manifestLines -join "`r`n") + "`r`n"
+$manifestSha = [System.Security.Cryptography.SHA256]::Create()
+try {
+    $manifestHash = ([System.BitConverter]::ToString(
+        $manifestSha.ComputeHash(
+            [System.Text.Encoding]::ASCII.GetBytes($manifestBody))) -replace '-', '').ToLowerInvariant()
+} finally { $manifestSha.Dispose() }
+$sealedManifest = $manifestBody + '#sha256=' +
+    $manifestHash + "`r`n"
+[System.IO.File]::WriteAllText($payloadManifest,
+    $sealedManifest, [System.Text.Encoding]::ASCII)
+# payload-manifest.txt (same sealed body) drives the
+# installer's stale-payload sweep; both names are listed
+# in each manifest so neither sweep deletes the other.
+[System.IO.File]::WriteAllText(
+    (Join-Path $payload 'payload-manifest.txt'),
+    $sealedManifest, [System.Text.Encoding]::ASCII)
 
 $payloadFiles = @(Get-ChildItem -LiteralPath $payload -Recurse -File | Sort-Object FullName)
 $payloadTotalBytes = [int64](($payloadFiles | Measure-Object -Property Length -Sum).Sum)
@@ -559,7 +682,9 @@ Write-Host ("Payload total: {0} bytes ({1:N2} MB) before Inno compression; VSTO 
     $payloadTotalBytes, ($payloadTotalBytes / 1MB))
 
 $inventoryDir = Join-Path $root 'build\artifact'
-New-Item -ItemType Directory -Force -Path $inventoryDir | Out-Null
+# Literal directory creation: -Path wildcard-expands a bracket
+# checkout path and can create the inventory folder elsewhere.
+[System.IO.Directory]::CreateDirectory($inventoryDir) | Out-Null
 $inventory = foreach ($file in $payloadFiles) {
     [ordered]@{
         Name = $file.FullName.Substring($payload.Length + 1)
@@ -567,6 +692,6 @@ $inventory = foreach ($file in $payloadFiles) {
         Sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
     }
 }
-$inventory | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $inventoryDir 'payload-inventory.json') -Encoding UTF8
+$inventory | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $inventoryDir 'payload-inventory.json') -Encoding UTF8
 
 Write-Host 'OMNIX PAYLOAD GATE: PASS -- all three Office hosts, OMNIX.Core, installed build identity and maintenance helpers are present.'

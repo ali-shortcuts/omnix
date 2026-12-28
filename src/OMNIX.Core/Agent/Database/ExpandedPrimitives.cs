@@ -132,7 +132,7 @@ namespace OMNIX.Core.Agent.Database
             P("recruitment","transaction","استخدام","Recruitment","Recruitment register: استخدام","استخدام","کاندید","Candidate"),
             P("training","time","آموزش‌ها","Training","Training register: آموزش","آموزش","موضوع","Topic"),
             P("performance_review","transaction","ارزیابی کارکرد","Performance reviews","Performance reviews register: ارزیابی","ارزیابی","کارمند","Employee"),
-            P("office_supply","thing","لوازم دفتری","Office supplies","Office supplies register: لوازم","لوازم","بخش مربوط","Department"),
+            P("office_supply","thing","لوازم دفتری","Office supplies","Office supplies register: لوازم","لوازم","نوع لوازم","Supply type"),
             P("meeting","time","جلسه‌ها","Meetings","Meetings register: جلسه","جلسه","موضوع","Subject"),
             P("task_item","transaction","وظیفه‌ها","Tasks","Tasks register: وظیفه","وظیفه","مسؤول","Owner"),
             P("project","thing","پروژه‌ها","Projects","Projects register: پروژه","پروژه","مدیر پروژه","Project manager"),

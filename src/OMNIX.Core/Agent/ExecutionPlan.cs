@@ -187,14 +187,14 @@ namespace OMNIX.Core.Agent
         private string SubmitCore(string json, HostType host, Func<string,bool> targetExists,
             int maxSteps, int maxChars, bool preserveProvenance = false)
         {
-            if (json == null || json.Length > maxChars) throw new ArgumentException("Plan exceeds " + maxChars + " characters.");
+            if (json == null || json.Length > maxChars) throw new ArgumentException("Plan exceeds " + maxChars + " characters. Split it: submit at most 12 steps per submit_execution_plan call under the cap, then append:true segments (36 steps total), or for Word/PowerPoint let each segment verify completely and submit the next as a fresh new plan; retain every step id and check exactly.");
             var plan = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(json);
             var steps = plan["steps"] as JArray;
             bool append = Truthy(plan["append"]);
             if (append)
             {
                 if (_plan == null || steps == null || steps.Count < 1 || steps.Count > 12)
-                    throw new ArgumentException("Append requires an existing plan and 1–12 new steps.");
+                    throw new ArgumentException("Append requires an existing plan and 1–12 new steps. Split a larger extension into append segments of at most 12 steps (36 total), or for Word/PowerPoint let each segment verify completely and submit the next as a fresh new plan.");
                 var merged = new JArray(Steps.Select(s => s.DeepClone()));
                 foreach (var step in steps) merged.Add(step.DeepClone());
                 plan = new JObject { ["steps"] = merged }; steps = merged;
@@ -225,7 +225,7 @@ namespace OMNIX.Core.Agent
                 : (_applied.Count > 0 || _started.Count > 0 ||
                    maxSteps != PlanLimits.MaxModelPlanSteps)
                     ? maxSteps : PlanLimits.MaxInitialModelSteps;
-            if (steps == null || steps.Count < 1 || steps.Count > stepLimit) throw new ArgumentException("Initial plan requires 1–12 steps; append at most 12 per segment, " + maxSteps + " total.");
+            if (steps == null || steps.Count < 1 || steps.Count > stepLimit) throw new ArgumentException("Plan step cap: initial plan 1–12 steps, then append:true segments of at most 12, " + maxSteps + " total; past that, for Word/PowerPoint let each segment verify completely and submit the next as a fresh new plan (no append), retaining every step id and check exactly.");
             var ids = new HashSet<string>(StringComparer.Ordinal);
             var destinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var priorStepIds = new HashSet<string>(
@@ -297,7 +297,15 @@ namespace OMNIX.Core.Agent
                         throw new ArgumentException("Do not change an already verified step.");
                 }
             }
-            if (plan.ToString(Formatting.None).Length > maxChars) throw new ArgumentException("Combined plan exceeds " + maxChars + " characters.");
+            // The per-submit cap already bounded the incoming
+            // segment (json.Length above); append segments
+            // each fit it while the combined plan legitimately
+            // exceeds it (segmented Word/deck plans), so the
+            // combined bound is the checkpoint cap — a plan
+            // that cannot be checkpointed cannot resume.
+            int combinedLimit = Math.Max(maxChars,
+                PlanLimits.MaxCheckpointChars);
+            if (plan.ToString(Formatting.None).Length > combinedLimit) throw new ArgumentException("Combined plan exceeds " + combinedLimit + " characters.");
             var priorIds = new HashSet<string>(
                 Steps.Select(x => (string)x["id"]));
             _currentStepId = null;

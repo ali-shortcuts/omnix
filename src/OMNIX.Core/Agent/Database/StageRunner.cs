@@ -8,7 +8,7 @@ namespace OMNIX.Core.Agent.Database
     public enum StageRunOutcome
     {
         Completed,
-        Rejected,           // plan machinery refused the next stage before any write
+        Rejected,           // seam refused before that phase's work (pre-write, or pre-verify after apply; Applied tells which)
         ApplyFailed,        // COM/write failure while applying a stage
         VerificationFailed, // applied, postconditions failed, bounded repair did not fix it
         Stopped             // user Stop / document-scope loss at a stage boundary
@@ -128,6 +128,9 @@ namespace OMNIX.Core.Agent.Database
                 // report must not claim an applied stage never ran.
                 bool applied = false;
                 bool attempted = false;
+                bool verifyStarted = false;
+                bool completedCounted = false;
+                bool warningSeam = false;
                 var stageWatch = System.Diagnostics.Stopwatch.StartNew();
                 try
                 {
@@ -152,9 +155,18 @@ namespace OMNIX.Core.Agent.Database
                     OnPhase?.Invoke(stage, "apply");
                     if (Pace != null) await Pace().ConfigureAwait(true);
                     EnsureScope?.Invoke();
+                    // MarkApplying (plan checkpoint/journal)
+                    // runs BEFORE the apply try: its throw
+                    // attempted no write, so the outer seam
+                    // handler classifies it rejected. Inside
+                    // the try it was retried and labelled
+                    // apply_failed with Attempted=0. (Retry
+                    // and repair MarkApplying stay inside
+                    // their tries: a write already attempted
+                    // or landed there.)
+                    MarkApplying?.Invoke();
                     try
                     {
-                        MarkApplying?.Invoke();
                         if (!attempted) { attempted = true; result.Attempted++; }
                         Apply(stage);
                         if (!applied) { applied = true; result.Applied++; }
@@ -211,6 +223,7 @@ namespace OMNIX.Core.Agent.Database
                     OnPhase?.Invoke(stage, "verify");
                     var paceVerify = PaceVerify ?? Pace;
                     if (paceVerify != null) await paceVerify().ConfigureAwait(true);
+                    verifyStarted = Verify != null;
                     string verification = Verify == null
                         ? ""
                         : await Verify(stage).ConfigureAwait(true) ?? "";
@@ -255,15 +268,38 @@ namespace OMNIX.Core.Agent.Database
                             result.Warnings.Add("stage " + stage.Id +
                                 " verification warning: " + verification);
                             result.WarningStageIds.Add(stage.Id);
+                            // Count completion BEFORE the seam:
+                            // a throwing OnWarningContinue
+                            // (journal/plan-order advance) left
+                            // the warned stage in Warnings and
+                            // Applied but out of Completed, so
+                            // the partial-state report the
+                            // rollback journal relies on
+                            // contradicted itself.
+                            result.Completed++;
+                            completedCounted = true;
+                            // The seam (plan-order advance /
+                            // journal) is what can stop the
+                            // build here, not the verification:
+                            // the warning is already recorded
+                            // and counted, so its throw is a
+                            // seam rejection (like PaceVerify),
+                            // never verification_failed — that
+                            // label blamed the stage's
+                            // postconditions for a journal/plan
+                            // failure and pointed the terminal
+                            // particle at the NEXT stage.
+                            warningSeam = true;
                             if (OnWarningContinue != null)
                                 OnWarningContinue(stage);
+                            warningSeam = false;
                         }
                     }
                     bool verifiedNow = Verify != null &&
                         verification.StartsWith(
                             "POSTCONDITIONS PASSED", StringComparison.Ordinal);
                     if (verifiedNow) result.Verified++;
-                    result.Completed++;
+                    if (!completedCounted) result.Completed++;
                     // Monitor particle must never fail the build it
                     // observes (a throwing journal turned a verified
                     // stage into verification_failed + a second end
@@ -295,11 +331,27 @@ namespace OMNIX.Core.Agent.Database
                     // apply failure: Applied already counts the stage.
                     if (attempted && !applied)
                         result.FailedStageMayHaveApplied = true;
+                    // A seam throw before any write attempt
+                    // (plan check, reveal, pace) is a
+                    // rejection, not an apply failure: the
+                    // monitor/partial report claimed a write
+                    // failure (and possibly-created sheet)
+                    // though Attempted stayed 0.
+                    // Applied but Verify never ran (verify
+                    // reveal / PaceVerify seam): rejected, not
+                    // verification_failed — no postcondition
+                    // was ever checked. Applied=1 stays exact.
+                    bool verifyFailed = applied && verifyStarted &&
+                                        !warningSeam;
                     EndFailed(stage, stageWatch,
-                        applied ? "verification_failed" : "apply_failed");
+                        verifyFailed ? "verification_failed"
+                        : attempted && !applied ? "apply_failed"
+                        : "rejected");
                     return Fail(result,
-                        applied ? StageRunOutcome.VerificationFailed
-                                : StageRunOutcome.ApplyFailed, stage,
+                        verifyFailed ? StageRunOutcome.VerificationFailed
+                        : attempted && !applied
+                            ? StageRunOutcome.ApplyFailed
+                            : StageRunOutcome.Rejected, stage,
                         "stage " + stage.Id + " (" + stage.Description +
                         ") failed: " + ex.Message);
                 }

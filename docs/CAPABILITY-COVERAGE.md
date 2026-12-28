@@ -9,7 +9,7 @@ After: **216** (92 Excel, 69 Word, 55 PowerPoint), then the Excel expansion
 lane added 69, the Word lane added 12 and the PowerPoint lane added 24, and
 the competitor lane added `review.accept_one`/`review.reject_one` (the one
 identity-key-guarded implementation, also served by the pane review list):
-**323** (161 Excel, 83 Word, 79 PowerPoint), with 425 localization keys fa+en.
+**323** (161 Excel, 83 Word, 79 PowerPoint), with 428 localization keys fa+en.
 Counts are registry descriptors only;
 the separate bounded read tools, Vision captures, `create_data_table`, `write_to_cell`,
 `insert_formula`, `format_range`, `rewrite_selected_text`, `insert_slide`,
@@ -159,7 +159,7 @@ graphics, footer, slide number and notes direction slide-state;
 notes append text-guarded. Group/ungroup, merge/split, section
 rename/delete, transition apply-to-all and animation.set have no
 faithful snapshot and keep Reject honestly disabled. Localization keys
-425 fa+en after the capabilities integration (competitor + UI lanes
+428 fa+en after the capabilities integration (competitor + UI lanes
 added the new UI strings); fa/en behaviour is also in the direction
 capabilities and bilingual previews.
 
@@ -250,7 +250,7 @@ in this doc, and no doc advertises an unregistered capability.
   revision list, `paragraph.write` guard).
 - **Confirm class.** `execute_office_capability` is a write tool: blocked in
   Ask, confirmed in Plan, and in Edit the high-risk subset still confirms —
-  149 of 323 host entries (keys 425 fa+en), including every
+  149 of 323 host entries (keys 428 fa+en), including every
   delete/protect/clear/remove/reject capability. The other 174 are routine
   in Edit only.
 - **Read-back class.** 20 host entries verify their own result and fail

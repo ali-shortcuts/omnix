@@ -209,7 +209,16 @@ for source in sorted((ROOT / "src").rglob("*.cs")):
 for view in sorted((ROOT / "src").rglob("*.xaml")):
     referenced |= set(re.findall(r"(?:Dynamic|Static)Resource ((?:S|Err)\.[A-Za-z0-9_.]+)",
                                  view.read_text(encoding="utf-8")))
-for key in sorted(referenced - set(en)):
+# ActivityLabels phase keys live in its BuiltIn fa/en
+# switch only (no XML key-count churn, by design): a
+# referenced key with a BuiltIn case is defined, not
+# missing. Without this the gate failed on the 11
+# BuiltIn-only keys and trained everyone to ignore it.
+activity = (ROOT / "src/OMNIX.Core/Localization"
+            / "ActivityLabels.cs").read_text(encoding="utf-8")
+builtin_keys = set(re.findall(
+    r'case "((?:S|Err)\.[A-Za-z0-9_.]+)":', activity))
+for key in sorted(referenced - set(en) - builtin_keys):
     errors.append(f"referenced key missing from dictionaries: {key}")
 for key in sorted(set(en) - referenced):
     errors.append(f"defined but never referenced: {key}")

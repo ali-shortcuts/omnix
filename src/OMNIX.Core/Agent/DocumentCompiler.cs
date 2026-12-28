@@ -40,6 +40,35 @@ namespace OMNIX.Core.Agent
             throw new ArgumentException("role must be title, heading or body.");
         }
 
+        // Mistyped content keys silently dropped slide title/body/
+        // notes (all optional): refuse unknown keys by name.
+        private static void RequireKnownKeys(JObject obj, string at,
+            params string[] known)
+        {
+            var seen = new System.Collections.Generic
+                .HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var prop in obj.Properties())
+            {
+                // Case-variant duplicates (title + Title)
+                // passed the known-key check and one value
+                // was silently dropped by exact lookup.
+                if (!seen.Add(prop.Name))
+                    throw new ArgumentException(at +
+                        ": duplicate key \"" + prop.Name +
+                        "\" (one value would be ignored).");
+                bool ok = false;
+                foreach (string k in known)
+                    if (string.Equals(k, prop.Name,
+                            StringComparison.OrdinalIgnoreCase))
+                    { ok = true; break; }
+                if (!ok)
+                    throw new ArgumentException(at + ": unknown key \"" +
+                        prop.Name + "\" (it would be ignored). " +
+                        "Fix: use one of: " + string.Join(", ", known) +
+                        ".");
+            }
+        }
+
         /// <summary>Word: title paragraph + heading/body section pairs,
         /// appended to a blank document (paragraph 1 requires blank).</summary>
         public static JArray CompileWordSections(string title, JArray sections, bool rtl)
@@ -47,13 +76,8 @@ namespace OMNIX.Core.Agent
             ValidateParagraphText(title, "title");
             if (sections == null || sections.Count < 1)
                 throw new ArgumentException("sections requires at least one {heading, body} object.");
-            // Budget before building: compiling 100k sections only to
-            // reject them at the end wastes the pane's time/memory.
-            if (1 + sections.Count * 2 > PlanLimits.MaxModelPlanSteps)
-                throw new ArgumentException(
-                    "Compiled Word document needs " + (1 + sections.Count * 2) +
-                    " steps; one plan holds at most " +
-                    PlanLimits.MaxModelPlanSteps + ". Split the content into two requests.");
+            RequireCountBudget(1 + 2L * sections.Count,
+                "Word document");
             var steps = new JArray();
             AddParagraph(steps, 1, title, "title", rtl, true);
             int paragraph = 2;
@@ -62,6 +86,8 @@ namespace OMNIX.Core.Agent
                 var section = sections[i] as JObject;
                 if (section == null)
                     throw new ArgumentException("sections[" + i + "] must be an object {heading, body}.");
+                RequireKnownKeys(section, "sections[" + i + "]",
+                    "heading", "body");
                 string heading = Text(section, "heading", "sections[" + i + "].heading");
                 string body = Text(section, "body", "sections[" + i + "].body");
                 ValidateParagraphText(heading, "sections[" + i + "].heading");
@@ -79,19 +105,20 @@ namespace OMNIX.Core.Agent
         {
             if (paragraphs == null || paragraphs.Count < 1)
                 throw new ArgumentException("paragraphs requires at least one {text, role} object.");
-            if (paragraphs.Count > PlanLimits.MaxModelPlanSteps)
-                throw new ArgumentException(
-                    "Compiled Word document needs " + paragraphs.Count +
-                    " steps; one plan holds at most " +
-                    PlanLimits.MaxModelPlanSteps + ". Split the content into two requests.");
+            RequireCountBudget(paragraphs.Count, "Word document");
             var steps = new JArray();
             for (int i = 0; i < paragraphs.Count; i++)
             {
                 var item = paragraphs[i] as JObject;
                 if (item == null)
                     throw new ArgumentException("paragraphs[" + i + "] must be an object {text, role}.");
+                RequireKnownKeys(item, "paragraphs[" + i + "]",
+                    "text", "role");
                 string text = Text(item, "text", "paragraphs[" + i + "].text");
-                string role = Text(item, "role", "paragraphs[" + i + "].role");
+                // Writer trims/lowercases role; mirror it so
+                // " Title " compiles instead of failing StyleId.
+                string role = Text(item, "role", "paragraphs[" + i + "].role")
+                    .Trim().ToLowerInvariant();
                 ValidateParagraphText(text, "paragraphs[" + i + "].text");
                 StyleId(role); // validates role
                 AddParagraph(steps, i + 1, text, role, rtl, i == 0);
@@ -108,21 +135,50 @@ namespace OMNIX.Core.Agent
         {
             if (slides == null || slides.Count < 1)
                 throw new ArgumentException("slides requires at least one {title, body} object.");
-            // Minimum steps = one per slide (notes add more, judged
-            // by RequireStepBudget after compiling).
-            if (slides.Count > PlanLimits.MaxModelPlanSteps)
-                throw new ArgumentException(
-                    "Compiled deck needs at least " + slides.Count +
-                    " steps; one plan holds at most " +
-                    PlanLimits.MaxModelPlanSteps + ". Split the content into two requests.");
+            // Minimum steps = one per slide (notes add more).
+            // The budget is the compiled bound, not the 36-step
+            // model-plan wall: fresh verified segments pass 36
+            // in one request, so refusing a 37-slide deck whole
+            // made that route unreachable (Word already used
+            // RequireCountBudget; the deck kept the old wall).
+            RequireCountBudget(slides.Count, "deck");
             if (startIndex < 1 || startIndex > 9997)
                 throw new ArgumentException("startIndex must be between 1 and 9997 (inspect the presentation first).");
+            // The last compiled index must stay inside the
+            // 10000 slide capability cap: startIndex 9997 with
+            // five slides compiled slide 10001, which no
+            // capability/read path accepts, so the plan could
+            // never execute its final slide.
+            // Notes add a step each: the floor must count
+            // visible-notes slides too, or a noted deck was
+            // fully built before the end-of-compile refusal
+            // (and a late malformed slide errored first).
+            // Whitespace-only notes add no step.
+            long notesFloor = 0;
+            foreach (var token in slides)
+            {
+                var slideObj = token as JObject;
+                if (slideObj == null) continue;
+                var notesToken = Lookup(slideObj, "notes");
+                if (notesToken != null &&
+                    notesToken.Type == JTokenType.String &&
+                    WordLane.HasVisibleText((string)notesToken))
+                    notesFloor++;
+            }
+            RequireCountBudget(slides.Count + notesFloor,
+                "deck");
+            if (startIndex + slides.Count - 1 > 10000)
+                throw new ArgumentException("slides would end at slide " +
+                    (startIndex + slides.Count - 1) +
+                    ", past the 10000 slide limit. Split the deck or start earlier.");
             var steps = new JArray();
             for (int i = 0; i < slides.Count; i++)
             {
                 var slide = slides[i] as JObject;
                 if (slide == null)
                     throw new ArgumentException("slides[" + i + "] must be an object {title, body, notes?}.");
+                RequireKnownKeys(slide, "slides[" + i + "]",
+                    "title", "body", "notes");
                 string title = OptionalText(slide, "title", "slides[" + i + "].title", 500);
                 // Body cap mirrors the native text-check bound (10000):
                 // a longer body compiled steps whose exact-text check
@@ -133,9 +189,11 @@ namespace OMNIX.Core.Agent
                 // Whitespace-only fields are empty: keeping them made
                 // insert_slide write spaces and the exact-text check
                 // fail plan validation (nonempty text required).
-                if (string.IsNullOrWhiteSpace(title)) title = null;
-                if (string.IsNullOrWhiteSpace(body)) body = null;
-                if (string.IsNullOrWhiteSpace(notes)) notes = null;
+                // Invisible-only (ZWNJ/ZWSP/marks) is empty too: it
+                // compiled an invisible title/notes step.
+                if (!WordLane.HasVisibleText(title)) title = null;
+                if (!WordLane.HasVisibleText(body)) body = null;
+                if (!WordLane.HasVisibleText(notes)) notes = null;
                 if (title == null && body == null)
                     throw new ArgumentException("slides[" + i + "] needs a title or a body; empty slides are not compiled.");
                 int index = startIndex + i;
@@ -198,12 +256,69 @@ namespace OMNIX.Core.Agent
             return steps;
         }
 
+        // Refuse over-budget content by count BEFORE compiling:
+        // building every step first duplicated huge content in
+        // memory and only then hit the budget at the end (deck
+        // notes only add steps, so the slide count is a floor).
+        // The budget is the compiled bound, not the 36-step
+        // model-plan wall: fresh verified Word/PPT segments
+        // pass 36 in one request, so refusing a 40-paragraph
+        // document whole made that route unreachable.
+        private static void RequireCountBudget(long minSteps,
+            string what)
+        {
+            if (minSteps > PlanLimits.MaxCompiledPlanSteps)
+                throw new ArgumentException(
+                    "Compiled " + what + " needs at least " +
+                    minSteps + " steps; compiled content holds at most " +
+                    PlanLimits.MaxCompiledPlanSteps + ". Split the content into two requests " +
+                    "(finish and verify the first part, then continue).");
+        }
+
+        /// <summary>Largest uniform submit segment (1..12 steps)
+        /// whose serialized plan fits the model-plan char cap.
+        /// Step count alone was not the only submit bound: 12
+        /// slides with 9000-char bodies compile fine (body
+        /// duplicated in args + exact check, ~216k chars) but
+        /// submit_execution_plan refuses any segment over
+        /// MaxModelPlanChars, so the playbook validator threw
+        /// the whole compiled plan away although 3-step
+        /// segments fit. Every consecutive chunk of the
+        /// returned size fits; a single compiled step always
+        /// fits (largest: 20000-char notes, not duplicated).</summary>
+        public static int SegmentSteps(JArray steps)
+        {
+            if (steps == null || steps.Count == 0)
+                return PlanLimits.MaxInitialModelSteps;
+            var sizes = new int[steps.Count];
+            for (int i = 0; i < steps.Count; i++)
+                sizes[i] = steps[i].ToString(
+                    Newtonsoft.Json.Formatting.None).Length + 1;
+            for (int segment = PlanLimits.MaxInitialModelSteps;
+                 segment > 1; segment--)
+            {
+                bool fits = true;
+                for (int at = 0; fits && at < steps.Count;
+                     at += segment)
+                {
+                    // {"steps":[...]} wrapper plus append flag.
+                    long chars = 32;
+                    for (int i = at; i < Math.Min(
+                             at + segment, steps.Count); i++)
+                        chars += sizes[i];
+                    fits = chars <= PlanLimits.MaxModelPlanChars;
+                }
+                if (fits) return segment;
+            }
+            return 1;
+        }
+
         private static void RequireStepBudget(JArray steps, string what)
         {
-            if (steps.Count > PlanLimits.MaxModelPlanSteps)
+            if (steps.Count > PlanLimits.MaxCompiledPlanSteps)
                 throw new ArgumentException(
-                    "Compiled " + what + " needs " + steps.Count + " steps; one plan holds at most " +
-                    PlanLimits.MaxModelPlanSteps + ". Split the content into two requests " +
+                    "Compiled " + what + " needs " + steps.Count + " steps; compiled content holds at most " +
+                    PlanLimits.MaxCompiledPlanSteps + ". Split the content into two requests " +
                     "(finish and verify the first part, then continue).");
         }
 
@@ -237,18 +352,13 @@ namespace OMNIX.Core.Agent
             });
         }
 
-        // U+202A-202E / U+2066-2069 are format chars, not controls, so
-        // IsControl misses them; they spoof displayed direction
-        // (e.g. "Report \u202Efdp.exe") and WordLane.CleanField already
-        // refuses them on the template path.
+        // Same spoof set as WordLane.IsBidiSpoof (overrides/isolates
+        // plus LRM/RLM/ALM/BOM/soft-hyphen): the narrower list here
+        // compiled text WordParagraphWriter then rejected mid-plan,
+        // leaving a half-built document.
         private static bool IsBidiOverride(char ch)
         {
-            // ALM (U+061C) and BOM/ZWNBSP (U+FEFF) spoof direction the
-            // same way; WordLane.CleanField and
-            // PowerPointFidelity.ValidatePlainText already refuse them.
-            return (ch >= '\u202A' && ch <= '\u202E') ||
-                   (ch >= '\u2066' && ch <= '\u2069') ||
-                   ch == '\u061C' || ch == '\uFEFF';
+            return WordLane.IsBidiSpoof(ch);
         }
 
         private static bool HasUnpairedSurrogate(string text)
@@ -265,9 +375,20 @@ namespace OMNIX.Core.Agent
             return false;
         }
 
+        // RequireKnownKeys accepts any case, so lookup must
+        // too: {"Title":..} compiled as an empty slide.
+        private static JToken Lookup(JObject obj, string key)
+        {
+            foreach (var prop in obj.Properties())
+                if (string.Equals(prop.Name, key,
+                        StringComparison.OrdinalIgnoreCase))
+                    return prop.Value;
+            return null;
+        }
+
         private static string Text(JObject obj, string key, string field)
         {
-            var token = obj[key];
+            var token = Lookup(obj, key);
             if (token == null || token.Type != JTokenType.String)
                 throw new ArgumentException(field + " must be text.");
             return (string)token;
@@ -275,7 +396,7 @@ namespace OMNIX.Core.Agent
 
         private static string OptionalText(JObject obj, string key, string field, int maxChars)
         {
-            var token = obj[key];
+            var token = Lookup(obj, key);
             if (token == null || token.Type == JTokenType.Null) return null;
             if (token.Type != JTokenType.String)
                 throw new ArgumentException(field + " must be text.");
@@ -290,12 +411,15 @@ namespace OMNIX.Core.Agent
         }
 
         // Mirrors WordParagraphWriter.Validate's text rule so compiled
-        // steps cannot fail its guard at apply time.
+        // steps cannot fail its guard at apply time: visible text
+        // required (ZWNJ-only is not a paragraph), tab allowed,
+        // bidi-spoof marks and unpaired surrogates refused.
         private static void ValidateParagraphText(string text, string field)
         {
-            if (string.IsNullOrWhiteSpace(text) || text.Length > 4000 ||
+            if (!WordLane.HasVisibleText(text) || text.Length > 4000 ||
                 HasUnpairedSurrogate(text) ||
-                text.Any(ch => char.IsControl(ch) || IsBidiOverride(ch)))
+                text.Any(ch => (char.IsControl(ch) && ch != '\t') ||
+                               IsBidiOverride(ch)))
                 throw new ArgumentException(field +
                     " must be one nonempty paragraph of at most 4000 characters without control characters (split long text into more sections/paragraphs).");
         }

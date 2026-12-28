@@ -517,7 +517,13 @@ namespace OMNIX.Core.Agent.Database
                         throw new InvalidOperationException("knowledge pack too large");
                     using (var stream = response.Content.ReadAsStreamAsync().GetAwaiter().GetResult())
                     {
-                        // HttpClient.Timeout covers headers; bound body reads too.
+                        // HttpClient.Timeout covers headers and
+                        // ReadTimeout each single read: a slow-drip
+                        // body (a chunk every 19s up to the byte
+                        // cap) hung the update check indefinitely.
+                        // One overall deadline bounds the whole body.
+                        var overallDeadline =
+                            DateTime.UtcNow.AddSeconds(30);
                         try { if (stream.CanTimeout) stream.ReadTimeout = 20000; } catch { }
                     using (var ms = new MemoryStream())
                     {
@@ -525,6 +531,9 @@ namespace OMNIX.Core.Agent.Database
                         int read;
                         while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
                         {
+                            if (DateTime.UtcNow > overallDeadline)
+                                throw new InvalidOperationException(
+                                    "knowledge pack download timed out");
                             // Byte cap for a char-capped document (UTF-8).
                             if (ms.Length + read > KnowledgePack.MaxPackChars * 3L)
                                 throw new InvalidOperationException("knowledge pack too large");

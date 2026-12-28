@@ -277,8 +277,11 @@ namespace OMNIX.Core.Agent.Database
         /// <summary>
         /// Numeric dotted comparison ("1.10.0" &gt; "1.9.9"). A prerelease
         /// suffix sorts below the same core version ("1.2.0-beta" &lt;
-        /// "1.2.0"), so a release pack can replace its own prerelease;
-        /// suffixes compare ordinally otherwise.
+        /// "1.2.0"), so a release pack can replace its own prerelease.
+        /// Suffix identifiers compare semver-style: numeric runs
+        /// numerically ("beta2" &lt; "beta10"; ordinal comparison
+        /// offered beta2 as an update over beta10), numeric below
+        /// alphanumeric, the rest ordinally.
         /// </summary>
         public static int CompareVersions(string a, string b)
         {
@@ -295,7 +298,60 @@ namespace OMNIX.Core.Agent.Database
             if (suffixA.Length == 0 && suffixB.Length == 0) return 0;
             if (suffixA.Length == 0) return 1;
             if (suffixB.Length == 0) return -1;
-            return string.CompareOrdinal(suffixA, suffixB);
+            return CompareSuffix(suffixA, suffixB);
+        }
+
+        private static int CompareSuffix(string a, string b)
+        {
+            string[] ia = a.Split('.');
+            string[] ib = b.Split('.');
+            for (int i = 0; i < Math.Max(ia.Length, ib.Length); i++)
+            {
+                if (i >= ia.Length) return -1;
+                if (i >= ib.Length) return 1;
+                int c = CompareSuffixIdentifier(ia[i], ib[i]);
+                if (c != 0) return c;
+            }
+            return 0;
+        }
+
+        // One dot-separated prerelease identifier, which may
+        // itself mix letters and digits ("beta10"): compare
+        // alternating non-digit/digit runs, digit runs by
+        // value (length after leading zeros, then ordinal, so
+        // no overflow), a digit run below a letter run.
+        private static int CompareSuffixIdentifier(string a, string b)
+        {
+            int x = 0, y = 0;
+            while (x < a.Length && y < b.Length)
+            {
+                bool digitA = a[x] >= '0' && a[x] <= '9';
+                bool digitB = b[y] >= '0' && b[y] <= '9';
+                if (digitA && digitB)
+                {
+                    int startA = x, startB = y;
+                    while (x < a.Length && a[x] >= '0' && a[x] <= '9') x++;
+                    while (y < b.Length && b[y] >= '0' && b[y] <= '9') y++;
+                    string numA = a.Substring(startA, x - startA)
+                        .TrimStart('0');
+                    string numB = b.Substring(startB, y - startB)
+                        .TrimStart('0');
+                    if (numA.Length != numB.Length)
+                        return numA.Length < numB.Length ? -1 : 1;
+                    int c = string.CompareOrdinal(numA, numB);
+                    if (c != 0) return c < 0 ? -1 : 1;
+                }
+                else if (digitA != digitB)
+                    return digitA ? -1 : 1;
+                else
+                {
+                    if (a[x] != b[y]) return a[x] < b[y] ? -1 : 1;
+                    x++; y++;
+                }
+            }
+            if (x < a.Length) return 1;
+            if (y < b.Length) return -1;
+            return 0;
         }
 
         private static string VersionSuffix(string version)
@@ -303,20 +359,30 @@ namespace OMNIX.Core.Agent.Database
             // Prerelease suffix only; "+build" metadata never orders.
             string text = (version ?? "").Trim().Split('+')[0];
             int dash = text.IndexOf('-');
-            return dash < 0 ? "" : text.Substring(dash + 1);
+            if (dash < 0) return "";
+            string suffix = text.Substring(dash + 1);
+            // "1.2.0-" / "1.2.0-+build": a present but empty
+            // suffix is still a prerelease, never the release.
+            // Case carries no ordering ("BETA2" is beta2):
+            // ordinal comparison split them.
+            return suffix.Length == 0 ? "0"
+                : suffix.ToLowerInvariant();
         }
 
         private static int[] ParseVersion(string version)
         {
-            if (string.IsNullOrWhiteSpace(version) || version.Length > 32) return null;
+            if (string.IsNullOrWhiteSpace(version) || version.Length > 48) return null;
             string core = version.Trim().Split('+')[0].Split('-')[0];
             var parts = core.Split('.');
-            if (parts.Length == 0 || parts.Length > 4) return null;
+            // More than four parts is still a version: the
+            // old cap read "1.2.3.4.5" as version 0, older
+            // than "1.2.3.4", so its update never offered.
+            if (parts.Length == 0 || parts.Length > 8) return null;
             var numbers = new int[parts.Length];
             for (int i = 0; i < parts.Length; i++)
             {
                 int n;
-                if (!int.TryParse(parts[i], NumberStyles.None, CultureInfo.InvariantCulture, out n) || n < 0 || n > 9999)
+                if (!int.TryParse(parts[i], NumberStyles.None, CultureInfo.InvariantCulture, out n) || n < 0 || n > 999999)
                     return null;
                 numbers[i] = n;
             }
@@ -553,7 +619,9 @@ namespace OMNIX.Core.Agent.Database
         private static string Short(string message)
         {
             message = (message ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
-            return message.Length > 160 ? message.Substring(0, 160) : message;
+            if (message.Length <= 160) return message;
+            int cut = char.IsHighSurrogate(message[159]) ? 159 : 160;
+            return message.Substring(0, cut);
         }
     }
 }

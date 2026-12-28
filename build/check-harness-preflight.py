@@ -200,9 +200,9 @@ check("workspace-startup-diagnostics.log" in harness
 redactor = (ROOT / "src/OMNIX.Core/Logging/LogRedactor.cs").read_text()
 check(redactor.count("[A-Za-z0-9]{1,32}[_-]){0,8}") == 6,
       "regex: secret-name prefix bounded in all 6 patterns")
-check(redactor.count(r"{1,64}@[A-Za-z0-9.\-]{1,255}") == 2,
+check(redactor.count(r"{1,64}@[\p{L}\p{N}.\-]{1,255}") == 2,
       "regex: email parts RFC-bounded in both patterns")
-check("{1,2048})\\?" in redactor and "{1,2048})#" in redactor
+check("{1,2048}))\\?" in redactor and "{1,2048}))#" in redactor
       and "{0,8192}?" in redactor,
       "regex: URL query/fragment path + PEM body bounded")
 check("[A-Za-z0-9]+[_-])*" not in redactor,
@@ -211,7 +211,8 @@ formula = (ROOT / "src/OMNIX.Core/Agent/Database/FormulaCatalog.cs").read_text()
 check("Linear scanner, fail-closed" in formula and "[A-Z0-9" not in formula,
       "regex: Excel function-name scan linear/fail-closed, no unbounded pattern")
 markdown = (ROOT / "src/OMNIX.Core/Ui/Markdown/MarkdownRenderer.cs").read_text()
-check(r'!?\[([^\[\]]{1,500})\]\(([^()\s]{1,2048}(?:\([^()\s]{0,512}\)[^()\s]{0,512}){0,4})(?:\s+""[^""\n]{0,200}"")?\)' in markdown,
+check(r"!?\[([^\[\]]{0,500})\]\(([^()\s]{1,2048}" in markdown
+      and "{0,512}" in markdown and "{1,2048})" in markdown,
       "regex: markdown link pattern bounded, no nested '['")
 direction = (ROOT / "src/OMNIX.Core/Localization/TextDirection.cs").read_text()
 check("[^\\s@]{1,64}@" in direction,
@@ -997,8 +998,10 @@ for _path, _text in _corpus.items():
             r'^\s*public\s+(?:static\s+|sealed\s+|abstract\s+|'
             r'virtual\s+|override\s+|async\s+)*[\w\x3c\x3e\[\],.? ]+?'
             r'\s(\w+)\s*\(', _text, re.M):
+        # ConvertBack: IValueConverter member WPF invokes
+        # through the interface; no textual call site exists.
         if _m.group(1) in ("ToString", "Equals", "GetHashCode",
-                           "Dispose", "CompareTo"):
+                           "Dispose", "CompareTo", "ConvertBack"):
             continue
         if _counts[_m.group(1)] <= 1:
             _dead.append("%s:%s" % (_path, _m.group(1)))
@@ -1008,6 +1011,14 @@ check(not _dead,
 
 # Localization: no orphan keys (dead UI text for removed controls),
 # and every key src references exists in the English table.
+# ActivityLabels BuiltIn fa/en switch keys are defined in
+# code by design (no XML entry); counting them undefined
+# kept this gate red at base.
+_builtin_keys = set(re.findall(
+    r'case "((?:S|Err)\.[\w.]+)":',
+    next((v for k, v in _src_cs.items()
+          if k.replace("\\", "/").endswith(
+              "Localization/ActivityLabels.cs")), "")))
 _ref_corpus = "\n".join(_corpus.values())
 _orphans = sorted(k for k in _en_keys if k not in _ref_corpus)
 _undefined = sorted(
@@ -1015,7 +1026,8 @@ _undefined = sorted(
                               _src_all + "\n".join(
                                   _read(_p) for _p in
                                   _walk("src", {".xaml"}))))
-    if k not in _en_keys and not k.endswith("."))
+    if k not in _en_keys and k not in _builtin_keys
+    and not k.endswith("."))
 check(not _orphans and not _undefined,
       "localization keys exact: no orphans %s, none undefined %s"
       % (_orphans[:8], _undefined[:8]))

@@ -11,7 +11,12 @@ $InstallDir=$InstallDir.Trim().Trim('"').Trim()
 if([string]::IsNullOrWhiteSpace($InstallDir)){throw 'InstallDir is empty; pass the OMNIX installation directory.'}
 if(-not [IO.Path]::IsPathRooted($InstallDir)){$InstallDir=[Environment]::ExpandEnvironmentVariables($InstallDir);if($InstallDir -match '(^|[\\/])%[^%\\/]+%'){throw "InstallDir contains an undefined environment variable: $InstallDir"}}
 $InstallDir=[IO.Path]::GetFullPath($InstallDir)
-$logRoot=if([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)){Join-Path $InstallDir 'logs'}else{Join-Path $env:LOCALAPPDATA 'OMNIX\logs'}
+# Known folder first (matches src/installer): an overridden
+# LOCALAPPDATA env var wrote logs into a split-brain tree the
+# uninstaller never sweeps.
+$knownLocalAppData=[Environment]::GetFolderPath('LocalApplicationData')
+# ui0837d27: env LOCALAPPDATA fully qualified (drive/UNC) only, else app logs fallback.
+$logRoot=if(-not [string]::IsNullOrWhiteSpace($knownLocalAppData) -and $knownLocalAppData -match '^[A-Za-z]:[\\/]|^\\\\'){Join-Path $knownLocalAppData 'OMNIX\logs'}elseif([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA) -or $env:LOCALAPPDATA -notmatch '^[A-Za-z]:[\\/]|^\\\\'){Join-Path $InstallDir 'logs'}else{Join-Path $env:LOCALAPPDATA 'OMNIX\logs'}
 [void][IO.Directory]::CreateDirectory($logRoot)
 $scriptStart=Get-Date
 
@@ -197,7 +202,9 @@ function Get-VstoInstallerIdentityDetail {
 }
 
 try {
-    if(Get-Process EXCEL,WINWORD,POWERPNT -ErrorAction SilentlyContinue){throw 'Close Office before installing add-ins.'}
+    # Session-scoped like the installer's IsProcessRunning: Office in
+    # another user's RDP session must not block this session.
+    if(Get-Process EXCEL,WINWORD,POWERPNT -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq [Diagnostics.Process]::GetCurrentProcess().SessionId }){throw 'Close Office before installing add-ins.'}
     # Microsoft's deployment installer owns its trust prompt. Never import a root certificate.
     $candidates=@()
     foreach($view in @([Microsoft.Win32.RegistryView]::Registry64,[Microsoft.Win32.RegistryView]::Registry32)) {
@@ -205,12 +212,14 @@ try {
         try {
             foreach($version in @('v4','v4R')) {
                 $key=$base.OpenSubKey('SOFTWARE\Microsoft\VSTO Runtime Setup\'+$version)
-                if($null -ne $key){try{$candidate=[Environment]::ExpandEnvironmentVariables(([string]$key.GetValue('InstallerPath')).Trim().Trim('"'));if($candidate -and [IO.Path]::IsPathRooted($candidate)){$candidates+=$candidate}}finally{$key.Dispose()}}
+                if($null -ne $key){try{$candidate=[Environment]::ExpandEnvironmentVariables(([string]$key.GetValue('InstallerPath')).Trim().Trim('"'));# ui1007d27: root-relative registry path resolved on the current drive (planted VSTOInstaller); fully-qualified only.
+                if($candidate -and $candidate -match '^[A-Za-z]:[\\/]|^\\\\'){$candidates+=$candidate}}finally{$key.Dispose()}}
             }
         }finally{$base.Dispose()}
     }
     foreach($folder in @($env:CommonProgramW6432,$env:CommonProgramFiles,${env:CommonProgramFiles(x86)})) {
-        if($folder){$candidates+=(Join-Path $folder 'Microsoft Shared\VSTO\10.0\VSTOInstaller.exe')}
+        # ui1007d27: relative CommonProgramFiles env folder planted VSTOInstaller in cwd; fully-qualified only.
+        if($folder -and $folder -match '^[A-Za-z]:[\\/]|^\\\\'){$candidates+=(Join-Path $folder 'Microsoft Shared\VSTO\10.0\VSTOInstaller.exe')}
     }
     # Setup runs this helper in 32-bit PowerShell (Inno {sys} is
     # SysWOW64), where CommonProgramFiles* can resolve differently

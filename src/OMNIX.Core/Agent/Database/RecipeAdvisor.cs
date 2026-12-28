@@ -447,9 +447,10 @@ namespace OMNIX.Core.Agent.Database
         private static string Bound(string text)
         {
             text = text ?? "";
-            return text.Length <= MaxAdviceChars
-                ? text
-                : text.Substring(0, MaxAdviceChars - 1).TrimEnd() + "…";
+            if (text.Length <= MaxAdviceChars) return text;
+            int cut = MaxAdviceChars - 1;
+            if (char.IsHighSurrogate(text[cut - 1])) cut--;
+            return text.Substring(0, cut).TrimEnd() + "…";
         }
     }
 }

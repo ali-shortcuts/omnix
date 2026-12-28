@@ -74,6 +74,22 @@ namespace OMNIX.Core.Agent.Database
                 return null;
             }
             parameters = parameters ?? new JObject();
+            // A mistyped parameter was silently dropped ("organzation"
+            // lost the org name, "sampledata" kept sample rows).
+            // "template" rides along in the tool args and is known.
+            foreach (var prop in parameters.Properties())
+            {
+                if (prop.Name == "template" ||
+                    prop.Name == "organization" ||
+                    prop.Name == "title" ||
+                    prop.Name == "sampleData" ||
+                    prop.Name == "capacity" ||
+                    prop.Name == "language") continue;
+                errors.Add("unknown template parameter \"" + prop.Name +
+                    "\" (it would be ignored). Fix: use one of: " +
+                    "organization, title, sampleData, capacity, language.");
+            }
+            if (errors.Count > 0) return null;
             if (parameters["organization"] != null &&
                 parameters["organization"].Type != JTokenType.String &&
                 parameters["organization"].Type != JTokenType.Null)
@@ -91,9 +107,22 @@ namespace OMNIX.Core.Agent.Database
             string organization = (string)parameters["organization"];
             if (!string.IsNullOrWhiteSpace(organization))
             {
-                if (organization.Length > 80 || organization.Any(char.IsControl))
+                // Bidi overrides/isolates and lone surrogates are
+                // format characters, not control chars: they passed
+                // here and surfaced as a "title" spec error the
+                // model could not act on (it never sent a title).
+                // An organization literally containing the
+                // placeholder left "{organization}" visible in the
+                // built title. Name organization in both errors.
+                if (organization.Length > 80 ||
+                    DatabaseSpecParser.HasUnsafeText(organization))
                 {
-                    errors.Add("organization must be at most 80 characters without control characters.");
+                    errors.Add("organization must be at most 80 characters of plain text (no control or bidi-override characters). Fix: e.g. \"organization\":\"مکتب نور\".");
+                    return null;
+                }
+                if (organization.Contains("{organization}"))
+                {
+                    errors.Add("organization must be the organization's name, not the {organization} placeholder. Fix: e.g. \"organization\":\"مکتب نور\".");
                     return null;
                 }
                 foreach (var value in root.Descendants().OfType<JValue>()
@@ -104,7 +133,16 @@ namespace OMNIX.Core.Agent.Database
             {
                 foreach (var value in root.Descendants().OfType<JValue>()
                              .Where(v => v.Type == JTokenType.String && ((string)v).Contains("{organization}")).ToList())
-                    value.Value = ((string)value).Replace("{organization}", "").Replace("  ", " ").Trim(' ', '—', '-');
+                {
+                    // Collapse every run of spaces the removed
+                    // placeholder leaves ("گزارش  {organization}  سالانه"
+                    // kept a double space after one Replace pass).
+                    string cleaned = ((string)value)
+                        .Replace("{organization}", "");
+                    while (cleaned.Contains("  "))
+                        cleaned = cleaned.Replace("  ", " ");
+                    value.Value = cleaned.Trim(' ', '—', '-');
+                }
             }
             // Templates are Dari systems; language:"en" only flipped the
             // province drop-down to English and failed sample validation
@@ -137,13 +175,14 @@ namespace OMNIX.Core.Agent.Database
             return DatabaseSpecParser.Parse(root, errors);
         }
 
-        // Same fa spellings DatabaseSpecParser.NormalizeLanguage accepts.
+        // Same fa spellings LanguageTag (UI) and
+        // DatabaseSpecParser.NormalizeLanguage accept: prs/per/farsi
+        // were Persian in the UI but rejected here.
         private static bool IsDariLanguage(string value)
         {
             string v = (value ?? "").Trim().ToLowerInvariant();
-            return v == "fa" || v.StartsWith("fa-") || v.StartsWith("fa_") ||
-                   v == "persian" || v == "dari" || v == "دری" ||
-                   v == "فارسی";
+            return Localization.LanguageTag.IsPersian(v) ||
+                   v == "دری" || v == "فارسی";
         }
 
         private static string ReadEmbedded(string fileName)

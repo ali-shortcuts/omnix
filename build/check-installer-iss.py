@@ -300,6 +300,10 @@ SUPPORT = {
     "getarraylength": (1, {0: "TArrayOfString"}), "getdatetimestring": (3, {}),
     "getexceptionmessage": (0, {}), "getenv": (1, {}),
     "getwindowsversionex": (1, {0: "TWindowsVersion"}),
+    # GetSHA256OfString: Inno support function since 6.1
+    # (jrsoftware.org is6.1 whatsnew: GetSHA256OfFile/String/
+    # UnicodeString added), AnsiString in, hex String out.
+    "getsha256ofstring": (1, {}),
     "inttostr": (1, {}),
     "isdotnetinstalled": (2, {}), "length": (1, {}), "log": (1, {}),
     "loadstringfromfile": (2, {1: "AnsiString"}),

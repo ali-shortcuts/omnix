@@ -21,13 +21,35 @@ namespace OMNIX.Core.AiGateway.Adapters
     /// </summary>
     public sealed class CustomOpenAiCompatibleAdapter : IProviderAdapter
     {
-        private ProviderCredentials _creds;
-        private string _baseUrl;
-        private CustomApiMode _mode = CustomApiMode.OpenAi;
+        // One immutable snapshot swapped by a single volatile write:
+        // separate creds/mode/baseUrl fields let a concurrent
+        // Configure pair one endpoint's key/model with another's URL.
+        private sealed class Snapshot
+        {
+            public readonly ProviderCredentials Creds;
+            public readonly string BaseUrl;
+            public readonly CustomApiMode Mode;
+            // Kind/AccessNotes ride the snapshot: mutating the shared
+            // Info before publishing let PrivacyGate read Local while
+            // the send still used the previous cloud snapshot (or
+            // Cloud over a loopback send). Info is never mutated
+            // after publication; Configure clones it instead.
+            public readonly ProviderInfo Info;
+            public Snapshot(ProviderCredentials creds, string baseUrl,
+                CustomApiMode mode, ProviderInfo info)
+            {
+                Creds = creds;
+                BaseUrl = baseUrl;
+                Mode = mode;
+                Info = info;
+            }
+        }
+        private volatile Snapshot _snapshot;
+        private volatile ProviderInfo _baseInfo;
 
         public CustomOpenAiCompatibleAdapter(string id = "custom")
         {
-            Info = new ProviderInfo
+            _baseInfo = new ProviderInfo
             {
                 Id = id,
                 DisplayName = "Custom Provider",
@@ -41,7 +63,36 @@ namespace OMNIX.Core.AiGateway.Adapters
             };
         }
 
-        public ProviderInfo Info { get; private set; }
+        public ProviderInfo Info
+        {
+            get
+            {
+                Snapshot snapshot = _snapshot;
+                return snapshot != null && snapshot.Info != null
+                    ? snapshot.Info : _baseInfo;
+            }
+        }
+
+        private ProviderInfo CloneInfo(ProviderKind kind, string notes)
+        {
+            ProviderInfo source = Info;
+            return new ProviderInfo
+            {
+                Id = source.Id,
+                DisplayName = source.DisplayName,
+                Kind = kind,
+                Vision = source.Vision,
+                DefaultModel = source.DefaultModel,
+                RequiresApiKey = source.RequiresApiKey,
+                Notes = source.Notes,
+                AccessProfile = source.AccessProfile,
+                AccessNotes = notes ?? source.AccessNotes,
+                OfficialWebsiteUrl = source.OfficialWebsiteUrl,
+                ApiKeyUrl = source.ApiKeyUrl,
+                AccessVerificationUrl = source.AccessVerificationUrl,
+                AccessVerifiedUtc = source.AccessVerifiedUtc
+            };
+        }
 
         public void Configure(ProviderCredentials credentials)
         {
@@ -50,14 +101,16 @@ namespace OMNIX.Core.AiGateway.Adapters
             // later SendAsync would ship key+document to the stale URL.
             var creds = credentials ?? new ProviderCredentials();
             string url = creds.BaseUrl;
-            // No saved-settings fallback: Configure receives either
-            // the gateway's BuildCredentials (which already supplies
-            // the saved endpoint/model) or Settings' transient
-            // displayed fields. Falling back here sent a typed key
-            // to the OLD saved endpoint when the displayed Base URL
-            // box was blank, and probed the saved model instead of
-            // the displayed one. Blank fails validation honestly.
-            var mode = ProviderProtocol.ParseMode(creds.ApiType);
+            var cp = SettingsManager.Instance.Settings.EndpointConfig(Info.Id);
+            // No saved-endpoint fallback for an empty URL: a transient
+            // probe with the URL box cleared kept the typed key and
+            // sent it to the previously saved endpoint. Empty fails
+            // closed in ValidateEndpoint; normal sends always carry
+            // the saved URL explicitly via BuildCredentials.
+
+            var mode = ProviderProtocol.ParseMode(
+                !string.IsNullOrWhiteSpace(creds.ApiType) ? creds.ApiType
+                : cp != null ? cp.ApiType : null);
             Uri parsed = new Uri(NormalizeBaseUrl(url, mode));
             string baseUrl = parsed.AbsoluteUri.TrimEnd('/');
             var kind = IsLoopbackEndpoint(parsed) ? ProviderKind.Local : ProviderKind.Cloud;
@@ -67,24 +120,31 @@ namespace OMNIX.Core.AiGateway.Adapters
                     ? "Private-LAN custom endpoint: data goes to that LAN server (clear-text HTTP allowed only because you configured it); OMNIX cloud privacy rules apply."
                     : "Remote HTTPS custom endpoint: treated as Cloud; OMNIX cloud privacy rules apply. Cost, retention and limits are defined by the endpoint owner.";
 
-            _creds = creds;
-            _mode = mode;
-            _baseUrl = baseUrl;
-            Info.Kind = kind;
-            Info.AccessNotes = notes;
+            // No saved-model fallback either: a transient probe
+            // with the model box cleared must not silently send
+            // under the saved model (same rule as the URL above).
+
+            _snapshot = new Snapshot(creds, baseUrl, mode,
+                CloneInfo(kind, notes));
         }
 
         public Task<ChatResponse> SendAsync(ChatRequest request, Action<string> onDelta, CancellationToken ct)
         {
-            string model = _creds != null ? _creds.Model : null;
+            Snapshot snapshot = _snapshot;
+            string model = snapshot != null && snapshot.Creds != null
+                ? snapshot.Creds.Model : null;
             if (string.IsNullOrWhiteSpace(model))
                 throw OmnixException.Model("Select or enter a model ID for the custom provider first.");
-            return ActiveClient().SendAsync(request, _creds.ApiKey, model.Trim(), onDelta, ct);
+            return ActiveClient(snapshot).SendAsync(request,
+                snapshot.Creds.ApiKey, model.Trim(), onDelta, ct);
         }
 
         public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct)
         {
-            return ActiveClient().ListModelsAsync(_creds != null ? _creds.ApiKey : null, ct);
+            Snapshot snapshot = _snapshot;
+            return ActiveClient(snapshot).ListModelsAsync(
+                snapshot != null && snapshot.Creds != null
+                    ? snapshot.Creds.ApiKey : null, ct);
         }
 
         public async Task<bool> TestConnectionAsync(CancellationToken ct)
@@ -112,21 +172,23 @@ namespace OMNIX.Core.AiGateway.Adapters
             bool flag;
             {
                 var cp = SettingsManager.Instance.Settings.EndpointConfig(Info.Id);
-                // Vision evidence is bound to the exact model+endpoint
-                // it was measured on: rotating either (row select, chat
-                // menu, pending apply, hand edit) must not carry the
-                // flag to a text-only model/host.
-                string currentModel = _creds != null
-                    ? (_creds.Model ?? "").Trim() : "";
+                // Evidence is for the probed model only: a model change
+                // via menu/pending/other host left SupportsVision=true
+                // claiming vision for an unprobed model.
+                Snapshot snapshot = _snapshot;
                 flag = cp != null && cp.SupportsVision == true &&
-                    string.Equals((cp.Model ?? "").Trim(), currentModel,
+                    snapshot != null && snapshot.Creds != null &&
+                    string.Equals((cp.Model ?? "").Trim(),
+                        (snapshot.Creds.Model ?? "").Trim(),
                         StringComparison.Ordinal) &&
                     string.Equals((cp.BaseUrl ?? "").Trim().TrimEnd('/'),
-                        (_baseUrl ?? "").Trim().TrimEnd('/'),
+                        (snapshot.BaseUrl ?? "").Trim().TrimEnd('/'),
                         StringComparison.OrdinalIgnoreCase);
             }
+            Snapshot current = _snapshot;
             return VisionCapability.Effective(Info.Id,
-                _creds != null ? _creds.Model : null, flag, false);
+                current != null && current.Creds != null
+                    ? current.Creds.Model : null, flag, false);
         }
 
         public static bool IsLoopbackEndpoint(string raw)
@@ -197,18 +259,35 @@ namespace OMNIX.Core.AiGateway.Adapters
             return value;
         }
 
-        private OpenAiCompatibleClient ActiveClient()
+        private OpenAiCompatibleClient ActiveClient(Snapshot snapshot)
         {
-            if (string.IsNullOrWhiteSpace(_baseUrl))
+            if (snapshot == null || string.IsNullOrWhiteSpace(snapshot.BaseUrl))
             {
-                // Same no-fallback rule as Configure: only the
-                // credentials this adapter was configured with.
-                string raw = _creds != null ? _creds.BaseUrl : null;
-                Uri parsed = new Uri(NormalizeBaseUrl(raw, _mode));
-                _baseUrl = parsed.AbsoluteUri.TrimEnd('/');
-                Info.Kind = IsLoopbackEndpoint(parsed) ? ProviderKind.Local : ProviderKind.Cloud;
+                var cp = SettingsManager.Instance.Settings.EndpointConfig(Info.Id);
+                ProviderCredentials creds = snapshot != null
+                    ? snapshot.Creds : null;
+                string raw = creds != null ? creds.BaseUrl : null;
+                // Same fail-closed rule as Configure: never pair a
+                // typed key with the saved endpoint on an empty URL.
+                CustomApiMode mode = snapshot != null
+                    ? snapshot.Mode : CustomApiMode.OpenAi;
+                if ((creds == null || string.IsNullOrWhiteSpace(creds.ApiType)) && cp != null)
+                    mode = ProviderProtocol.ParseMode(cp.ApiType);
+                Uri parsed = new Uri(NormalizeBaseUrl(raw, mode));
+                string baseUrl = parsed.AbsoluteUri.TrimEnd('/');
+                var kind = IsLoopbackEndpoint(parsed)
+                    ? ProviderKind.Local : ProviderKind.Cloud;
+                snapshot = new Snapshot(creds, baseUrl, mode,
+                    CloneInfo(kind, null));
+                // Publish only if no Configure raced us meanwhile;
+                // if it did, send with the winner so the endpoint
+                // and the published Kind always describe one state.
+                Snapshot winner = System.Threading.Interlocked
+                    .CompareExchange(ref _snapshot, snapshot, null);
+                if (winner != null) snapshot = winner;
             }
-            return new OpenAiCompatibleClient(_baseUrl, "Custom", null, false, null, false, _mode);
+            return new OpenAiCompatibleClient(snapshot.BaseUrl, "Custom",
+                null, false, null, false, snapshot.Mode);
         }
     }
 }

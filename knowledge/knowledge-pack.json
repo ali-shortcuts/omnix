@@ -3,289 +3,6 @@
   "generatedUtc": "2026-12-21T00:00:00Z",
   "recipes": [
     {
-      "hash": "0d1c95ce93583c570ed633d1c28b8a268c12fd5ad5569941c4446c810ee638b2",
-      "kind": "grocery",
-      "template": "grocery",
-      "language": "fa",
-      "entities": [
-        {
-          "key": "suppliers",
-          "fields": [
-            {
-              "key": "id",
-              "type": "id"
-            },
-            {
-              "key": "name",
-              "type": "text",
-              "traits": "required"
-            },
-            {
-              "key": "phone",
-              "type": "phone"
-            },
-            {
-              "key": "province",
-              "type": "choice",
-              "traits": "choices:34,provinces"
-            },
-            {
-              "key": "our_debt",
-              "type": "money",
-              "traits": "total"
-            }
-          ]
-        },
-        {
-          "key": "goods",
-          "fields": [
-            {
-              "key": "id",
-              "type": "id"
-            },
-            {
-              "key": "name",
-              "type": "text",
-              "traits": "required"
-            },
-            {
-              "key": "category",
-              "type": "choice",
-              "traits": "choices:7"
-            },
-            {
-              "key": "unit",
-              "type": "choice",
-              "traits": "choices:9,required"
-            },
-            {
-              "key": "buy_price",
-              "type": "money"
-            },
-            {
-              "key": "sell_price",
-              "type": "money"
-            },
-            {
-              "key": "opening_stock",
-              "type": "number"
-            },
-            {
-              "key": "stock",
-              "type": "formula",
-              "traits": "aggregate"
-            },
-            {
-              "key": "low_stock",
-              "type": "number"
-            },
-            {
-              "key": "expiry",
-              "type": "jalali-date"
-            },
-            {
-              "key": "supplier",
-              "type": "lookup",
-              "traits": "lookup:suppliers"
-            }
-          ]
-        },
-        {
-          "key": "customers",
-          "fields": [
-            {
-              "key": "id",
-              "type": "id"
-            },
-            {
-              "key": "name",
-              "type": "text",
-              "traits": "required"
-            },
-            {
-              "key": "phone",
-              "type": "phone"
-            },
-            {
-              "key": "province",
-              "type": "choice",
-              "traits": "choices:34,provinces"
-            },
-            {
-              "key": "district",
-              "type": "text"
-            },
-            {
-              "key": "address",
-              "type": "text"
-            },
-            {
-              "key": "previous_debt",
-              "type": "money",
-              "traits": "total"
-            }
-          ]
-        },
-        {
-          "key": "sales",
-          "fields": [
-            {
-              "key": "id",
-              "type": "id"
-            },
-            {
-              "key": "date",
-              "type": "jalali-date"
-            },
-            {
-              "key": "good",
-              "type": "lookup",
-              "traits": "lookup:goods"
-            },
-            {
-              "key": "customer",
-              "type": "lookup",
-              "traits": "lookup:customers"
-            },
-            {
-              "key": "qty",
-              "type": "number"
-            },
-            {
-              "key": "unit",
-              "type": "text",
-              "traits": "autofrom:goods,required"
-            },
-            {
-              "key": "unit_price_current",
-              "type": "money",
-              "traits": "autofrom:goods"
-            },
-            {
-              "key": "unit_price",
-              "type": "money",
-              "traits": "snapshotfrom:goods"
-            },
-            {
-              "key": "total",
-              "type": "formula",
-              "traits": "formula,total"
-            },
-            {
-              "key": "paid",
-              "type": "money",
-              "traits": "total"
-            },
-            {
-              "key": "balance",
-              "type": "formula",
-              "traits": "formula,total"
-            },
-            {
-              "key": "status",
-              "type": "choice",
-              "traits": "choices:3"
-            }
-          ]
-        },
-        {
-          "key": "purchases",
-          "fields": [
-            {
-              "key": "id",
-              "type": "id"
-            },
-            {
-              "key": "date",
-              "type": "jalali-date"
-            },
-            {
-              "key": "supplier",
-              "type": "lookup",
-              "traits": "lookup:suppliers"
-            },
-            {
-              "key": "good",
-              "type": "lookup",
-              "traits": "lookup:goods"
-            },
-            {
-              "key": "qty",
-              "type": "number"
-            },
-            {
-              "key": "unit",
-              "type": "text",
-              "traits": "autofrom:goods,required"
-            },
-            {
-              "key": "buy_price",
-              "type": "money"
-            },
-            {
-              "key": "total",
-              "type": "formula",
-              "traits": "formula,total"
-            },
-            {
-              "key": "paid",
-              "type": "money",
-              "traits": "total"
-            },
-            {
-              "key": "balance",
-              "type": "formula",
-              "traits": "formula,total"
-            },
-            {
-              "key": "status",
-              "type": "choice",
-              "traits": "choices:3"
-            }
-          ]
-        },
-        {
-          "key": "expenses",
-          "fields": [
-            {
-              "key": "id",
-              "type": "id"
-            },
-            {
-              "key": "date",
-              "type": "jalali-date"
-            },
-            {
-              "key": "category",
-              "type": "choice",
-              "traits": "choices:6"
-            },
-            {
-              "key": "description",
-              "type": "text"
-            },
-            {
-              "key": "amount",
-              "type": "money",
-              "traits": "total"
-            },
-            {
-              "key": "paid_to",
-              "type": "text"
-            }
-          ]
-        }
-      ],
-      "stageCount": 0,
-      "verified": true,
-      "corrections": 0,
-      "successCount": 1,
-      "failureCount": 0,
-      "appVersion": "0.2",
-      "firstSeenUtc": "2026-12-21T00:00:00Z",
-      "lastSeenUtc": "2026-12-21T00:00:00Z"
-    },
-    {
       "hash": "1851f7f63067a58f0e8a8f66b8234681219ba353d4c10714c69f39692a014b07",
       "kind": "correspondence",
       "template": "correspondence",
@@ -3186,6 +2903,289 @@
       "appVersion": "0.2",
       "firstSeenUtc": "2026-12-21T00:00:00Z",
       "lastSeenUtc": "2026-12-21T00:00:00Z"
+    },
+    {
+      "hash": "ec1e5a31228faee020eadf8222c6c9c5f578b52c4263b173925e368190e90710",
+      "kind": "grocery",
+      "template": "grocery",
+      "language": "fa",
+      "entities": [
+        {
+          "key": "suppliers",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "name",
+              "type": "text",
+              "traits": "required"
+            },
+            {
+              "key": "phone",
+              "type": "phone"
+            },
+            {
+              "key": "province",
+              "type": "choice",
+              "traits": "choices:34,provinces"
+            },
+            {
+              "key": "our_debt",
+              "type": "money",
+              "traits": "total"
+            }
+          ]
+        },
+        {
+          "key": "goods",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "name",
+              "type": "text",
+              "traits": "required"
+            },
+            {
+              "key": "category",
+              "type": "choice",
+              "traits": "choices:7"
+            },
+            {
+              "key": "unit",
+              "type": "choice",
+              "traits": "choices:9,required"
+            },
+            {
+              "key": "buy_price",
+              "type": "money"
+            },
+            {
+              "key": "sell_price",
+              "type": "money"
+            },
+            {
+              "key": "opening_stock",
+              "type": "number"
+            },
+            {
+              "key": "stock",
+              "type": "formula",
+              "traits": "aggregate"
+            },
+            {
+              "key": "low_stock",
+              "type": "number"
+            },
+            {
+              "key": "expiry",
+              "type": "jalali-date"
+            },
+            {
+              "key": "supplier",
+              "type": "lookup",
+              "traits": "lookup:suppliers"
+            }
+          ]
+        },
+        {
+          "key": "customers",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "name",
+              "type": "text",
+              "traits": "required"
+            },
+            {
+              "key": "phone",
+              "type": "phone"
+            },
+            {
+              "key": "province",
+              "type": "choice",
+              "traits": "choices:34,provinces"
+            },
+            {
+              "key": "district",
+              "type": "text"
+            },
+            {
+              "key": "address",
+              "type": "text"
+            },
+            {
+              "key": "previous_debt",
+              "type": "money",
+              "traits": "total"
+            }
+          ]
+        },
+        {
+          "key": "sales",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "date",
+              "type": "jalali-date"
+            },
+            {
+              "key": "good",
+              "type": "lookup",
+              "traits": "lookup:goods"
+            },
+            {
+              "key": "customer",
+              "type": "lookup",
+              "traits": "lookup:customers"
+            },
+            {
+              "key": "qty",
+              "type": "number"
+            },
+            {
+              "key": "unit",
+              "type": "text",
+              "traits": "autofrom:goods"
+            },
+            {
+              "key": "unit_price_current",
+              "type": "money",
+              "traits": "autofrom:goods"
+            },
+            {
+              "key": "unit_price",
+              "type": "money",
+              "traits": "snapshotfrom:goods"
+            },
+            {
+              "key": "total",
+              "type": "formula",
+              "traits": "formula,total"
+            },
+            {
+              "key": "paid",
+              "type": "money",
+              "traits": "total"
+            },
+            {
+              "key": "balance",
+              "type": "formula",
+              "traits": "formula,total"
+            },
+            {
+              "key": "status",
+              "type": "choice",
+              "traits": "choices:3"
+            }
+          ]
+        },
+        {
+          "key": "purchases",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "date",
+              "type": "jalali-date"
+            },
+            {
+              "key": "supplier",
+              "type": "lookup",
+              "traits": "lookup:suppliers"
+            },
+            {
+              "key": "good",
+              "type": "lookup",
+              "traits": "lookup:goods"
+            },
+            {
+              "key": "qty",
+              "type": "number"
+            },
+            {
+              "key": "unit",
+              "type": "text",
+              "traits": "autofrom:goods"
+            },
+            {
+              "key": "buy_price",
+              "type": "money"
+            },
+            {
+              "key": "total",
+              "type": "formula",
+              "traits": "formula,total"
+            },
+            {
+              "key": "paid",
+              "type": "money",
+              "traits": "total"
+            },
+            {
+              "key": "balance",
+              "type": "formula",
+              "traits": "formula,total"
+            },
+            {
+              "key": "status",
+              "type": "choice",
+              "traits": "choices:3"
+            }
+          ]
+        },
+        {
+          "key": "expenses",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "date",
+              "type": "jalali-date"
+            },
+            {
+              "key": "category",
+              "type": "choice",
+              "traits": "choices:6"
+            },
+            {
+              "key": "description",
+              "type": "text"
+            },
+            {
+              "key": "amount",
+              "type": "money",
+              "traits": "total"
+            },
+            {
+              "key": "paid_to",
+              "type": "text"
+            }
+          ]
+        }
+      ],
+      "stageCount": 0,
+      "verified": true,
+      "corrections": 0,
+      "successCount": 1,
+      "failureCount": 0,
+      "appVersion": "0.2",
+      "firstSeenUtc": "2026-12-21T00:00:00Z",
+      "lastSeenUtc": "2026-12-21T00:00:00Z"
     }
   ],
   "templateDefaults": {
@@ -3218,5 +3218,5 @@
     "warehouse.capacity": "200",
     "warehouse.language": "fa"
   },
-  "checksum": "3a7c6752730ae055de0a8e9fee359c3c48cdd110139b61204ccf4ec714b4d043"
+  "checksum": "c258216879e220f74ea78ddadecdf6fcfc9862b332f8efffc5fb7c754e5dc02e"
 }

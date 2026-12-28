@@ -139,11 +139,17 @@ namespace OMNIX.Core.Agent.Database
                 throw new ArgumentException(
                     "sheet name is not one Excel allows: \"" + sheet + "\"", param);
             foreach (char c in sheet)
+                // '|' too: formula safety reads 'a|b'!A1 as DDE
+                // (see DatabaseSpecParser.IsValidSheetName).
                 if (c < 0x20 || c == 0x7F || c == '[' || c == ']' || c == ':' ||
-                    c == '*' || c == '?' || c == '/' || c == '\\')
+                    c == '*' || c == '?' || c == '/' || c == '\\' || c == '|')
                     throw new ArgumentException(
                         "sheet name contains a character Excel forbids: " + sheet,
                         param);
+            if (DatabaseSpecParser.HasUnsafeText(sheet))
+                throw new ArgumentException(
+                    "sheet name contains bidi-override or unpaired-surrogate characters: " + sheet,
+                    param);
             return sheet;
         }
 
@@ -258,30 +264,12 @@ namespace OMNIX.Core.Agent.Database
                    EscapedText(cellRef) + ")>" +
                    (MaxCriteriaChars - prefixChars) + ")";
         }
-
-        /// <summary>True-in-Excel condition for a TEXT key cell
-        /// whose *IF(S) criteria Excel would type-parse: "=001"
-        /// also matches text "1" and numeric 1, "=TRUE" matches
-        /// boolean TRUE, a date-shaped code matches its serial.
-        /// Such keys must take the SUMPRODUCT "=" twin, which is
-        /// literal and type-sensitive.</summary>
-        public static string TypedTextCriteriaCondition(string cell)
-        {
-            string cellRef = ValidateCellReference(cell, "cell");
-            // Excel text "=" is case-insensitive, so no UPPER
-            // (also outside the formula catalogue) is needed.
-            return "AND(ISTEXT(" + cellRef +
-                   "),OR(IFERROR(ISNUMBER(VALUE(" + cellRef +
-                   ")),FALSE)," + cellRef + "=\"TRUE\"," +
-                   cellRef + "=\"FALSE\"))";
-        }
-
         /// <summary>Compile-time twin for a literal excluded value
         /// ("&lt;&gt;لغو"): true when its escaped criteria exceeds 255,
         /// so no *IFS branch can ever evaluate it.</summary>
         public static bool ExcludedValueTooLong(string value)
         {
-            return CriteriaTooLong("<>" + (value ?? ""), true);
+            return CriteriaTooLong(Exclude(value), true);
         }
 
         /// <summary>ExactTextCriteria for SUMIFS/COUNTIFS, where a text
@@ -300,6 +288,86 @@ namespace OMNIX.Core.Agent.Database
                    EscapedText(cellRef) + "," + cellRef + ")";
         }
 
+        /// <summary>OR-condition: this key cell must use the exact
+        /// SUMPRODUCT twin instead of *IF(S) criteria. Criteria are
+        /// type-loose both ways — numeric/date/bool key 123/TRUE also
+        /// matches text "123"/"TRUE" rows, and numeric-looking text
+        /// "=001" matches 1 — while "=" comparison (and the code
+        /// mirror) is type-sensitive. The escaped criteria ("=" +
+        /// ~-escapes) must also fit Excel's 255-char limit: LEN>240
+        /// alone missed a 200-char asterisk key escaping to 401
+        /// chars, whose SUMIFS #VALUE! was swallowed blank.</summary>
+        public static string ExactTwinCondition(string cell)
+        {
+            string c = ValidateCellReference(cell, "cell");
+            string escapedLength =
+                "LEN(" + c + ")" +
+                "+(LEN(" + c + ")-LEN(SUBSTITUTE(" + c + ",\"~\",\"\")))" +
+                "+(LEN(" + c + ")-LEN(SUBSTITUTE(" + c + ",\"*\",\"\")))" +
+                "+(LEN(" + c + ")-LEN(SUBSTITUTE(" + c + ",\"?\",\"\")))+1";
+            // Operator-leading text (">5"): "="&cell criteria reads
+            // "=>5", a >= comparison, not literal text. Padded
+            // "TRUE " likewise parses as the boolean in criteria.
+            return "LEN(" + c + ")>240," + escapedLength + ">255," +
+                   "ISNUMBER(" + c + "),ISLOGICAL(" + c + ")," +
+                   "IFERROR(ISNUMBER(VALUE(" + c + ")),FALSE)," +
+                   "AND(ISTEXT(" + c + "),OR(LEFT(" + c +
+                   ",1)=\">\",LEFT(" + c + ",1)=\"<\",LEFT(" + c +
+                   ",1)=\"=\"))," +
+                   "AND(ISTEXT(" + c + "),OR(TRIM(UPPER(" + c +
+                   "))=\"TRUE\",TRIM(UPPER(" + c + "))=\"FALSE\"))," +
+                   // Error-shaped key text ("#N/A"): "="&cell
+                   // criteria parse as the error value and
+                   // match error cells, never the text rows.
+                   "AND(ISTEXT(" + c + "),OR(TRIM(UPPER(" + c + "))=\"#N/A\",TRIM(UPPER(" + c + "))=\"#VALUE!\",TRIM(UPPER(" + c + "))=\"#DIV/0!\",TRIM(UPPER(" + c + "))=\"#REF!\",TRIM(UPPER(" + c + "))=\"#NAME?\",TRIM(UPPER(" + c + "))=\"#NUM!\",TRIM(UPPER(" + c + "))=\"#NULL!\",TRIM(UPPER(" + c + "))=\"#GETTING_DATA\",TRIM(UPPER(" + c + "))=\"#SPILL!\",TRIM(UPPER(" + c + "))=\"#CALC!\",TRIM(UPPER(" + c + "))=\"#FIELD!\",TRIM(UPPER(" + c + "))=\"#BLOCKED!\",TRIM(UPPER(" + c + "))=\"#CONNECT!\",TRIM(UPPER(" + c + "))=\"#UNKNOWN!\"))";
+        }
+
+        /// <summary>INDEX of an empty matched value cell displays 0,
+        /// not blank (a price/stock pull showed 0 for "not entered
+        /// yet", and totals/averages then counted a real zero).
+        /// INDEX returns a reference, so INDEX(...)="" is true exactly
+        /// when the matched cell is empty; wrap it so empty pulls
+        /// blank. LET would avoid the repeated MATCH but is not in
+        /// old Excel, so the expression repeats.</summary>
+        private static string BlankIfEmpty(string indexExpression)
+        {
+            return "IF(" + indexExpression + "=\"\",\"\"," +
+                   indexExpression + ")";
+        }
+
+
+        /// <summary>Excel expression mapping Dari (۰-۹), Arabic-Indic
+        /// (٠-٩) and fullwidth (０-９) digits to ASCII, so text
+        /// equality sees the canonical stored form (Jalali dates
+        /// typed in Persian digits match ASCII catalogue rows).</summary>
+        public static string CanonicalDigitsExpr(string rangeExpr)
+        {
+            string expr = rangeExpr;
+            string[] alphabets =
+            {
+                "۰۱۲۳۴۵۶۷۸۹", "٠١٢٣٤٥٦٧٨٩", "０１２３４５６７８９"
+            };
+            foreach (string alphabet in alphabets)
+                for (int d = 0; d < 10; d++)
+                    expr = "SUBSTITUTE(" + expr + ",\"" +
+                           alphabet[d] + "\",\"" + d + "\")";
+            return expr;
+        }
+
+        private static string DimEquals(string range, string key,
+            bool canonicalDigits)
+        {
+            // Blank equals 0/FALSE in Excel comparison: a lookup
+            // for key 0 pulled the first blank-key catalogue row.
+            // The non-blank factor excludes capacity blanks.
+            return canonicalDigits
+                ? "((" + range + "<>\"\")*(" +
+                  CanonicalDigitsExpr(range) + "=" +
+                  CanonicalDigitsExpr(key) + "))"
+                : "((" + range + "<>\"\")*(" + range + "=" +
+                  key + "))";
+        }
+
         /// <summary>Lookup pull: value from another sheet where match column equals this row's key.
         /// A text key longer than 255 characters makes MATCH return
         /// #VALUE! (Microsoft: the *IF/MATCH criteria engine cannot
@@ -314,15 +382,33 @@ namespace OMNIX.Core.Agent.Database
         public static string LookupValue(string keyCell, string targetSheet,
             string matchColumn, string valueColumn, int dataStartRow, int dataEndRow)
         {
+            return LookupValue(keyCell, targetSheet, matchColumn,
+                valueColumn, dataStartRow, dataEndRow, false);
+        }
+
+        public static string LookupValue(string keyCell, string targetSheet,
+            string matchColumn, string valueColumn, int dataStartRow,
+            int dataEndRow, bool canonicalDigits)
+        {
             string key = ValidateCellReference(keyCell, "keyCell");
             string valueRange = Range(targetSheet, valueColumn, dataStartRow, dataEndRow);
             string matchRange = Range(targetSheet, matchColumn, dataStartRow, dataEndRow);
-            return "=IF(" + key + "=\"\",\"\",IFERROR(IF(" +
-                   LongTextCriteriaCondition(key) + ",INDEX(" + valueRange +
-                   ",MATCH(1,INDEX(IFERROR(--(" + matchRange + "=" + key + "),0),0),0)),INDEX(" +
-                   valueRange + ",MATCH(" + ExactTextCriteria(key) + "," + matchRange +
-                   ",0))),\"\"))";
+            string index = canonicalDigits
+                ? "INDEX(" + valueRange +
+                   ",MATCH(1,INDEX(IFERROR(--(" +
+                   DimEquals(matchRange, key, true) +
+                   "),0),0),0))"
+                : "IF(" + LongTextCriteriaCondition(key) +
+                   ",INDEX(" + valueRange +
+                   ",MATCH(1,INDEX(IFERROR(--(" +
+                   DimEquals(matchRange, key, false) +
+                   "),0),0),0)),INDEX(" + valueRange +
+                   ",MATCH(" + ExactTextCriteria(key) + "," +
+                   matchRange + ",0)))";
+            return "=IF(" + key + "=\"\",\"\",IFERROR(" +
+                   BlankIfEmpty(index) + ",\"\"))";
         }
+
 
         /// <summary>Excel's criteria-string limit: COUNTIF/COUNTIFS/
         /// SUMIF/SUMIFS/AVERAGEIFS (and MATCH) return #VALUE! or wrong
@@ -413,15 +499,29 @@ namespace OMNIX.Core.Agent.Database
             string alsoColumn, string valueColumn, int dataStartRow,
             int dataEndRow)
         {
+            return LookupValueComposite(keyCell, alsoCell, targetSheet,
+                matchColumn, alsoColumn, valueColumn, dataStartRow,
+                dataEndRow, false, false);
+        }
+
+        public static string LookupValueComposite(string keyCell,
+            string alsoCell, string targetSheet, string matchColumn,
+            string alsoColumn, string valueColumn, int dataStartRow,
+            int dataEndRow, bool canonicalKey, bool canonicalAlso)
+        {
             string key = ValidateCellReference(keyCell, "keyCell");
             string also = ValidateCellReference(alsoCell, "alsoCell");
-            return "=IF(OR(" + key + "=\"\"," + also + "=\"\"),\"\",IFERROR(INDEX(" +
+            string index = "INDEX(" +
                    Range(targetSheet, valueColumn, dataStartRow, dataEndRow) +
-                   ",MATCH(1,INDEX((" +
-                   Range(targetSheet, matchColumn, dataStartRow, dataEndRow) +
-                   "=" + key + ")*(" +
-                   Range(targetSheet, alsoColumn, dataStartRow, dataEndRow) +
-                   "=" + also + "),0),0)),\"\"))";
+                   ",MATCH(1,INDEX(" +
+                   DimEquals(Range(targetSheet, matchColumn,
+                       dataStartRow, dataEndRow), key, canonicalKey) +
+                   "*" +
+                   DimEquals(Range(targetSheet, alsoColumn,
+                       dataStartRow, dataEndRow), also, canonicalAlso) +
+                   ",0),0))";
+            return "=IF(OR(" + key + "=\"\"," + also + "=\"\"),\"\",IFERROR(" +
+                   BlankIfEmpty(index) + ",\"\"))";
         }
 
         /// <summary>Three-dimension composite lookup (name+unit+batch):
@@ -432,19 +532,36 @@ namespace OMNIX.Core.Agent.Database
             string matchColumn, string alsoColumn, string also2Column,
             string valueColumn, int dataStartRow, int dataEndRow)
         {
+            return LookupValueComposite3(keyCell, alsoCell, also2Cell,
+                targetSheet, matchColumn, alsoColumn, also2Column,
+                valueColumn, dataStartRow, dataEndRow,
+                false, false, false);
+        }
+
+        public static string LookupValueComposite3(string keyCell,
+            string alsoCell, string also2Cell, string targetSheet,
+            string matchColumn, string alsoColumn, string also2Column,
+            string valueColumn, int dataStartRow, int dataEndRow,
+            bool canonicalKey, bool canonicalAlso, bool canonicalAlso2)
+        {
             string key = ValidateCellReference(keyCell, "keyCell");
             string also = ValidateCellReference(alsoCell, "alsoCell");
             string also2 = ValidateCellReference(also2Cell, "also2Cell");
-            return "=IF(OR(" + key + "=\"\"," + also + "=\"\"," +
-                   also2 + "=\"\"),\"\",IFERROR(INDEX(" +
+            string index = "INDEX(" +
                    Range(targetSheet, valueColumn, dataStartRow, dataEndRow) +
-                   ",MATCH(1,INDEX((" +
-                   Range(targetSheet, matchColumn, dataStartRow, dataEndRow) +
-                   "=" + key + ")*(" +
-                   Range(targetSheet, alsoColumn, dataStartRow, dataEndRow) +
-                   "=" + also + ")*(" +
-                   Range(targetSheet, also2Column, dataStartRow, dataEndRow) +
-                   "=" + also2 + "),0),0)),\"\"))";
+                   ",MATCH(1,INDEX(" +
+                   DimEquals(Range(targetSheet, matchColumn,
+                       dataStartRow, dataEndRow), key, canonicalKey) +
+                   "*" +
+                   DimEquals(Range(targetSheet, alsoColumn,
+                       dataStartRow, dataEndRow), also, canonicalAlso) +
+                   "*" +
+                   DimEquals(Range(targetSheet, also2Column,
+                       dataStartRow, dataEndRow), also2, canonicalAlso2) +
+                   ",0),0))";
+            return "=IF(OR(" + key + "=\"\"," + also + "=\"\"," +
+                   also2 + "=\"\"),\"\",IFERROR(" +
+                   BlankIfEmpty(index) + ",\"\"))";
         }
 
         public static string Sum(string sheet, string column, int dataStartRow, int dataEndRow)
@@ -723,6 +840,9 @@ namespace OMNIX.Core.Agent.Database
         public static string CountIf(string sheet, string column, int dataStartRow, int dataEndRow, string criteria)
         {
             string range = Range(sheet, column, dataStartRow, dataEndRow);
+            if (NeedsExactLiteral(criteria))
+                return "=SUMPRODUCT(--" +
+                       ExactCondition(range, criteria, false) + ")";
             if (CriteriaTooLong(criteria, false))
                 return "=SUMPRODUCT(--" + ConditionFactor(range, criteria, false) + ")";
             return "=COUNTIF(" + range + "," + Quote(criteria) + ")";
@@ -746,6 +866,10 @@ namespace OMNIX.Core.Agent.Database
         {
             string criteriaRange = Range(sheet, criteriaColumn, dataStartRow, dataEndRow);
             string sumRange = Range(sheet, sumColumn, dataStartRow, dataEndRow);
+            if (NeedsExactLiteral(criteria))
+                return "=SUMPRODUCT(--" +
+                       ExactCondition(criteriaRange, criteria, false) +
+                       "," + sumRange + ")";
             if (CriteriaTooLong(criteria, false))
                 return "=" + ConditionalSum("--" +
                        ConditionFactor(criteriaRange, criteria ?? "", false),
@@ -755,16 +879,48 @@ namespace OMNIX.Core.Agent.Database
         }
 
         /// <summary>
-        /// SUMIFS over criteria (column -> literal, "<>لغو" excludes).
+        /// SUMIFS over criteria (column -> literal; wrap a value in
+        /// Exclude(...) to exclude it). A literal choice that itself
+        /// starts with "<>" (e.g. "<>30") is data, not an operator:
+        /// the old "<>"+value convention inverted such a metric into
+        /// not-equal, so exclusions carry a control-char marker no
+        /// choice text can contain (spec validation rejects it).
         /// Derived stock and accounting totals share this: cancelled rows
         /// and other currencies never enter a sum. Excel 2007+.
         /// </summary>
+        private const string ExcludeMarker = "\u0001<>";
+
+        /// <summary>Criteria value meaning "not equal to this literal"
+        /// for the *Ifs family; plain values are exact literals.</summary>
+        public static string Exclude(string value)
+        {
+            return ExcludeMarker + (value ?? "");
+        }
+
+        internal static bool IsExclude(string value, out string literal)
+        {
+            literal = value ?? "";
+            // Ordinal: culture-sensitive StartsWith treats the
+            // control char as ignorable, so a literal "<>30" would
+            // match the marker and lose its first characters.
+            if (!literal.StartsWith(ExcludeMarker,
+                    StringComparison.Ordinal)) return false;
+            literal = literal.Substring(ExcludeMarker.Length);
+            return true;
+        }
+
         public static string SumIfs(string sheet, string sumColumn,
             int dataStartRow, int dataEndRow,
             IList<KeyValuePair<string, string>> criteria,
             bool literalCriteria = false)
         {
             RequireCriteria(criteria);
+            if (AnyExactLiteral(criteria))
+                return "=SUMPRODUCT(--" +
+                       ExactConditions(sheet, dataStartRow,
+                           dataEndRow, criteria) + "," +
+                       Range(sheet, sumColumn, dataStartRow,
+                           dataEndRow) + ")";
             string sumRange = Range(sheet, sumColumn, dataStartRow, dataEndRow);
             if (AnyCriteriaTooLong(criteria, literalCriteria))
                 return "=" + ConditionalSum(ConditionProduct(sheet,
@@ -781,6 +937,10 @@ namespace OMNIX.Core.Agent.Database
             bool literalCriteria = false)
         {
             RequireCriteria(criteria);
+            if (AnyExactLiteral(criteria))
+                return "=SUMPRODUCT(--" +
+                       ExactConditions(sheet, dataStartRow,
+                           dataEndRow, criteria) + ")";
             if (AnyCriteriaTooLong(criteria, literalCriteria))
                 return "=SUMPRODUCT(" + ConditionProduct(sheet, dataStartRow,
                            dataEndRow, criteria, literalCriteria) + ")";
@@ -807,6 +967,11 @@ namespace OMNIX.Core.Agent.Database
             string guard = "SUMPRODUCT(ISNUMBER(" + range + ")*" +
                 ConditionFactors(sheet, dataStartRow, dataEndRow, criteria,
                     literalCriteria) + ")";
+            if (AnyExactLiteral(criteria))
+                return "=IF(" + guard + "=0,\"\",SUMPRODUCT(--" +
+                       ExactConditions(sheet, dataStartRow,
+                           dataEndRow, criteria) + "," + range +
+                       ")/" + guard + ")";
             if (AnyCriteriaTooLong(criteria, literalCriteria))
                 return "=IF(" + guard + "=0,\"\"," +
                        ConditionalSum(ConditionProduct(sheet, dataStartRow,
@@ -824,6 +989,12 @@ namespace OMNIX.Core.Agent.Database
             IList<KeyValuePair<string, string>> criteria)
         {
             RequireCriteria(criteria);
+            if (AnyExactLiteral(criteria))
+                return "=SUMPRODUCT(--" +
+                       ExactConditions(null, dataStartRow,
+                           dataEndRow, criteria) + "," +
+                       LocalRange(sumColumn, dataStartRow,
+                           dataEndRow) + ")";
             string sumRange = LocalRange(sumColumn, dataStartRow, dataEndRow);
             if (AnyCriteriaTooLong(criteria))
                 return "=" + ConditionalSum(ConditionProduct(null,
@@ -849,6 +1020,167 @@ namespace OMNIX.Core.Agent.Database
                     "at least one criteria pair is required.", "criteria");
         }
 
+        // A literal choice Excel's *IF(S) criteria parser re-reads
+        // as something else: operator-leading (">5" with the "="
+        // exact prefix reads "=>5", a >= comparison), numeric /
+        // date / time / percent text ("001" also matches number 1
+        // and text "1"), padded TRUE/FALSE (parses as boolean),
+        // and Persian/Arabic/fullwidth-digit numbers (numeric in
+        // fa locales). "=" comparison in a SUMPRODUCT twin is
+        // literal and type-sensitive, matching the code mirror;
+        // over-triggering only costs the twin, never semantics.
+        private static bool NeedsExactLiteral(string criteria)
+        {
+            string literal;
+            ParseCriteria(criteria, true, out literal);
+            return NeedsExactLiteralCore(literal);
+        }
+
+        // Unified criteria convention: Exclude(v) marker always
+        // excludes; the legacy plain "<>لغو" also excludes when
+        // exclusionAware, unless the remainder is itself a typed
+        // literal ("<>30", "<>TRUE", "<>>5") which stays a literal
+        // choice. literalCriteria callers pass exclusionAware=false.
+        private static bool ParseCriteria(string criteria,
+            bool exclusionAware, out string literal)
+        {
+            if (IsExclude(criteria, out literal)) return true;
+            literal = criteria ?? "";
+            if (exclusionAware &&
+                literal.StartsWith("<>", StringComparison.Ordinal))
+            {
+                string rest = literal.Substring(2);
+                if (rest.Length > 0 && !NeedsExactLiteralCore(rest))
+                { literal = rest; return true; }
+            }
+            return false;
+        }
+
+        private static bool NeedsExactLiteralCore(string literal)
+        {
+            literal = literal ?? "";
+            string trimmed = literal.Trim();
+            if (trimmed.Length == 0) return false;
+            if (trimmed[0] == '>' || trimmed[0] == '<' ||
+                trimmed[0] == '=') return true;
+            if (IsErrorLiteral(trimmed)) return true;
+            string upper = trimmed.ToUpperInvariant();
+            if (upper == "TRUE" || upper == "FALSE") return true;
+            string canonical = CanonicalDigits(trimmed);
+            string probe = canonical.EndsWith("%",
+                    StringComparison.Ordinal)
+                ? canonical.Substring(0, canonical.Length - 1)
+                : canonical;
+            double number;
+            if (double.TryParse(probe,
+                    System.Globalization.NumberStyles.Any,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out number)) return true;
+            DateTime moment;
+            return DateTime.TryParse(canonical,
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None,
+                out moment);
+        }
+
+        internal static bool IsErrorLiteral(string value)
+        {
+            string v = (value ?? "").Trim();
+            foreach (string error in new[]
+                { "#N/A", "#VALUE!", "#DIV/0!", "#REF!", "#NAME?",
+                  "#NUM!", "#NULL!", "#GETTING_DATA", "#SPILL!",
+                  "#CALC!", "#FIELD!", "#BLOCKED!", "#CONNECT!",
+                  "#UNKNOWN!" })
+                if (string.Equals(v, error,
+                        StringComparison.OrdinalIgnoreCase))
+                    return true;
+            return false;
+        }
+
+        private static string CanonicalDigits(string text)
+        {
+            var chars = text.ToCharArray();
+            for (int i = 0; i < chars.Length; i++)
+            {
+                char c = chars[i];
+                if (c >= '۰' && c <= '۹')
+                    chars[i] = (char)('0' + (c - '۰'));
+                else if (c >= '٠' && c <= '٩')
+                    chars[i] = (char)('0' + (c - '٠'));
+                else if (c >= '０' && c <= '９')
+                    chars[i] = (char)('0' + (c - '０'));
+            }
+            return new string(chars);
+        }
+
+        private static bool AnyExactLiteral(
+            IList<KeyValuePair<string, string>> criteria)
+        {
+            if (criteria == null) return false;
+            foreach (var pair in criteria)
+                if (NeedsExactLiteral(pair.Value)) return true;
+            return false;
+        }
+
+        /// <summary>Quoted literal for an "=" comparison, chunked
+        /// into &lt;=200-char string constants joined by &amp;:
+        /// Excel caps each quoted string (and *IF(S) criteria) at
+        /// 255 chars, not the concatenated comparison, so a
+        /// 300-char choice still matches exactly. Surrogate pairs
+        /// are never split across chunks.</summary>
+        internal static string QuoteLiteral(string literal)
+        {
+            literal = literal ?? "";
+            if (literal.Length > 3000)
+                throw new ArgumentException(
+                    "criteria text exceeds 3000 characters; the " +
+                    "generated formula would pass Excel's formula " +
+                    "length limit. Fix: shorten the criteria value.",
+                    "criteria");
+            if (literal.Length == 0) return "\"\"";
+            var sb = new System.Text.StringBuilder();
+            for (int at = 0; at < literal.Length;)
+            {
+                int take = Math.Min(200, literal.Length - at);
+                if (at + take < literal.Length &&
+                    char.IsHighSurrogate(literal[at + take - 1]))
+                    take--;
+                if (sb.Length > 0) sb.Append('&');
+                sb.Append('"')
+                  .Append(literal.Substring(at, take)
+                      .Replace("\"", "\"\""))
+                  .Append('"');
+                at += take;
+            }
+            return sb.ToString();
+        }
+
+        private static string ExactCondition(string range,
+            string criteria, bool exclude)
+        {
+            return "(" + range + (exclude ? "<>" : "=") +
+                   QuoteLiteral(criteria) + ")";
+        }
+
+        private static string ExactConditions(string sheet,
+            int start, int end,
+            IList<KeyValuePair<string, string>> criteria)
+        {
+            var parts = new List<string>();
+            foreach (var pair in criteria)
+            {
+                string literal;
+                bool exclude = ParseCriteria(pair.Value, true,
+                    out literal);
+                parts.Add(ExactCondition(
+                    sheet == null
+                        ? LocalRange(pair.Key, start, end)
+                        : Range(sheet, pair.Key, start, end),
+                    literal, exclude));
+            }
+            return string.Join("*", parts.ToArray());
+        }
+
         private static string CriteriaArgs(string sheet, int start, int end,
             IList<KeyValuePair<string, string>> criteria,
             bool literalCriteria = false)
@@ -867,10 +1199,12 @@ namespace OMNIX.Core.Agent.Database
         // literal); its length is what the 255 limit applies to.
         private static string EscapedCriteria(string criteria, bool exclusionAware)
         {
-            criteria = criteria ?? "";
             string prefix = "";
-            if (exclusionAware && criteria.StartsWith("<>"))
-            { prefix = "<>"; criteria = criteria.Substring(2); }
+            string excludedLiteral;
+            if (ParseCriteria(criteria, exclusionAware,
+                    out excludedLiteral))
+            { prefix = "<>"; criteria = excludedLiteral; }
+            criteria = criteria ?? "";
             string literal = criteria
                 .Replace("~", "~~").Replace("*", "~*").Replace("?", "~?");
             if (prefix.Length == 0 && literal.Length > 0 &&
@@ -908,10 +1242,9 @@ namespace OMNIX.Core.Agent.Database
             if (criteria != null)
                 foreach (var pair in criteria)
                 {
-                    string value = pair.Value ?? "";
-                    bool exclude = !literalCriteria &&
-                        value.StartsWith("<>");
-                    if (exclude) value = value.Substring(2);
+                    string value;
+                    bool exclude = ParseCriteria(pair.Value,
+                        !literalCriteria, out value);
                     factors.Add(ConditionFactor(sheet == null
                             ? LocalRange(pair.Key, start, end)
                             : Range(sheet, pair.Key, start, end),
@@ -920,57 +1253,27 @@ namespace OMNIX.Core.Agent.Database
             return string.Join("*", factors);
         }
 
-        // One SUMPRODUCT factor with COUNTIF/SUMIFS meaning. Every
-        // factor is IFERROR-wrapped: a single error value in a
-        // criteria/status column propagated through the comparison
-        // array and poisoned the whole SUMPRODUCT summary, while
-        // the COUNTIFS/SUMIFS form simply does not match that row
-        // (positive or exclusion criteria alike). The sum range
-        // itself stays unwrapped: an error in a MATCHING row must
-        // still surface, exactly as SUMIFS propagates it. A numeric
-        // criteria ("5", from a JSON-number summary metric on صنف/سال)
-        // is coerced by the *IFS engine and matches numeric 5 and
-        // text "5"; the bare SUMPRODUCT form (range="5") never matches
-        // a numeric cell, so the same metric silently counted 0 the
-        // moment another criteria pushed it into SUMPRODUCT (and the
-        // AverageIfs guard always is SUMPRODUCT). Match both shapes;
-        // the range<>"" term keeps blank capacity rows out of a "0"
-        // match (blank=0 in Excel, COUNTIF "0" does not count them),
-        // and the exclusion keeps blanks in, as COUNTIFS "<>5" does.
+        // One SUMPRODUCT factor with literal-criteria meaning.
+        // Every factor is IFERROR-wrapped: a single error value
+        // in a criteria/status column propagated through the
+        // comparison array and poisoned the whole SUMPRODUCT
+        // summary, while the COUNTIFS/SUMIFS form simply does
+        // not match that row (positive or exclusion criteria
+        // alike). Criteria here are literal text (db0807/
+        // db2307 contract: "001" is a code, "<>30" a choice,
+        // Exclude(v) the only exclusion spelling); typed
+        // numeric/date summary criteria are routed by the
+        // compiler to its exact typed form before reaching
+        // this catalogue. The factor must stay literal so the
+        // AverageIfs guard counts exactly the rows its exact
+        // twin sums — the old numeric-coercion branch made the
+        // guard exclude numeric-0 rows the value included,
+        // inflating the average.
         private static string ConditionFactor(string range, string value,
             bool exclude)
         {
-            double number;
-            if (!TryCriteriaNumber(value, out number))
-                return "(IFERROR((" + range + (exclude ? "<>" : "=") +
-                       TextLiteral(value) + "),0))";
-            string literal = number.ToString("R",
-                System.Globalization.CultureInfo.InvariantCulture);
-            string match = "((ISNUMBER(" + range + ")*(" + range + "=" +
-                           literal + "))+(" + range + "=" +
-                           TextLiteral(value) + "))";
-            return exclude
-                ? "(IFERROR((" + match + "=0),0))"
-                : "(IFERROR((" + match + ">0),0))";
-        }
-
-        private static bool TryCriteriaNumber(string value, out double number)
-        {
-            number = 0;
-            string v = (value ?? "").Trim();
-            bool percent = v.EndsWith("%");
-            if (percent) v = v.Substring(0, v.Length - 1).Trim();
-            if (!Regex.IsMatch(v, @"^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$"))
-                return false;
-            if (!double.TryParse(v,
-                    System.Globalization.NumberStyles.Float,
-                    System.Globalization.CultureInfo.InvariantCulture,
-                    out number) ||
-                double.IsNaN(number) || double.IsInfinity(number) ||
-                Math.Abs(number) > 999999999999999d)
-                return false;
-            if (percent) number = number / 100.0;
-            return true;
+            return "(IFERROR((" + range + (exclude ? "<>" : "=") +
+                   TextLiteral(value) + "),0))";
         }
 
         private static string ConditionProduct(string sheet, int start, int end,

@@ -25,7 +25,7 @@ facts are stored; Microsoft prose is not copied into the product.
   Counted separately from native capabilities; together >10x the native
   323 operation surface.
 - Bundled skill packs: **165** (5 core + 160 domain/technique packs).
-- Training/knowledge corpus: **9,543 records** in
+- Training/knowledge corpus: **19,557 records** in
   `knowledge/excel-training-corpus.jsonl`, embedded in the program and
   searched by `search_office_reference` (521 functions, 126 formula
   recipes, 183 Word/PowerPoint/Excel techniques, 323 capabilities,

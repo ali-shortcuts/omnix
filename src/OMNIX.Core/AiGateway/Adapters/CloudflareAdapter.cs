@@ -7,8 +7,21 @@ namespace OMNIX.Core.AiGateway.Adapters
 {
     public sealed class CloudflareAdapter : IProviderAdapter
     {
-        private OpenAiCompatibleClient _client;
-        private ProviderCredentials _credentials;
+        // One immutable snapshot swapped by a single volatile write:
+        // separate _client/_credentials fields let a concurrent
+        // Configure pair account A's key with account B's endpoint.
+        private sealed class Snapshot
+        {
+            public readonly OpenAiCompatibleClient Client;
+            public readonly ProviderCredentials Credentials;
+            public Snapshot(OpenAiCompatibleClient client,
+                ProviderCredentials credentials)
+            {
+                Client = client;
+                Credentials = credentials;
+            }
+        }
+        private volatile Snapshot _snapshot;
         public ProviderInfo Info { get; private set; }
         public CloudflareAdapter()
         {
@@ -22,26 +35,23 @@ namespace OMNIX.Core.AiGateway.Adapters
             var creds = credentials ?? new ProviderCredentials();
             // Friendly, key-safe failure instead of ArgumentException
             // from the client constructor when the account ID (which
-            // BuildCredentials turns into the base URL) is missing;
-            // and the key may only ever go to Cloudflare's own host.
+            // BuildCredentials turns into the base URL) is missing.
+            // Exact base shape only: host-only validation let the key
+            // go to an arbitrary path/port on api.cloudflare.com.
             string baseUrl = (creds.BaseUrl ?? "").Trim().TrimEnd('/');
-            Uri parsed;
-            if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out parsed) ||
-                parsed.Scheme != Uri.UriSchemeHttps ||
-                !string.Equals(parsed.Host, "api.cloudflare.com",
-                    StringComparison.OrdinalIgnoreCase))
+            if (!ProviderProtocol.IsCloudflareBaseUrl(baseUrl))
                 throw Errors.OmnixException.Model(
                     "Enter your Cloudflare account ID first (32 hexadecimal characters).");
             var client = new OpenAiCompatibleClient(baseUrl, "Cloudflare", catalogPath:
                 "../models/search?format=openrouter&task=Text%20Generation&per_page=100", pagedCatalog:true);
-            _credentials = creds;
-            _client = client;
+            _snapshot = new Snapshot(client, creds);
         }
         public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct)
         {
-            if (_client == null || _credentials == null)
+            Snapshot snapshot = _snapshot;
+            if (snapshot == null)
                 throw Errors.OmnixException.Model("Enter your Cloudflare account ID first.");
-            return _client.ListModelsAsync(_credentials.ApiKey,ct);
+            return snapshot.Client.ListModelsAsync(snapshot.Credentials.ApiKey,ct);
         }
         public async Task<bool> TestConnectionAsync(CancellationToken ct)
         {
@@ -59,10 +69,16 @@ namespace OMNIX.Core.AiGateway.Adapters
         }
         public Task<ChatResponse> SendAsync(ChatRequest request,Action<string> delta,CancellationToken ct)
         {
-            if (_client == null || _credentials == null || string.IsNullOrWhiteSpace(_credentials.Model))
+            Snapshot snapshot = _snapshot;
+            if (snapshot == null || string.IsNullOrWhiteSpace(snapshot.Credentials.Model))
                 throw Errors.OmnixException.Model("Select a model first.");
-            return _client.SendAsync(request,_credentials.ApiKey,_credentials.Model.Trim(),delta,ct);
+            return snapshot.Client.SendAsync(request,snapshot.Credentials.ApiKey,snapshot.Credentials.Model.Trim(),delta,ct);
         }
-        public bool SupportsVisionNow() { return VisionCapability.Effective(Info.Id, _credentials != null ? _credentials.Model : null, false, false); }
+        public bool SupportsVisionNow()
+        {
+            Snapshot snapshot = _snapshot;
+            return VisionCapability.Effective(Info.Id,
+                snapshot != null ? snapshot.Credentials.Model : null, false, false);
+        }
     }
 }

@@ -1634,20 +1634,43 @@ namespace OMNIX.Core.Agent.Database
             // lowest-scored optional digits, never payment/customer/product/
             // employee/gov_employee (payment used to be appended last and
             // then cut by Take(max + 2)).
-            int cap = Math.Max(1, max + 2);
+            // Never teach a compose list the parser must reject:
+            // max+2 = 9 exceeded MaxEntities (8), so following the
+            // slice exactly burned a spec-repair attempt.
+            int cap = Math.Min(Math.Max(1, max + 2),
+                DatabaseSpecParser.MaxEntities);
             var essential = new HashSet<string>
                 { "payment", "customer", "supplier", "product",
                   "employee", "gov_employee" };
             while (selected.Count > cap)
             {
+                // Livestock beside product+inventory is the same
+                // stock represented twice (the worked composition
+                // is product+inventory+sale+purchase+expense):
+                // drop the duplicate thing digit before expense,
+                // mirroring RenderSlice's compose-list policy.
+                // The generic money-first drop below cut expense
+                // and the slice stopped teaching it.
                 int drop = -1;
-                for (int i = selected.Count - 1; i >= 0; i--)
+                if (selected.Any(p => p.Id == "product") &&
+                    selected.Any(p => p.Id == "inventory"))
+                    drop = selected.FindIndex(p => p.Id == "livestock");
+                // Drop generic time/status/money digits before the
+                // domain thing/actor digits (vehicle/inventory for a
+                // repair workshop were cut while generic companions
+                // stayed, so the slice stopped teaching the domain).
+                for (int i = selected.Count - 1; i >= 0 && drop < 0; i--)
+                    if (!essential.Contains(selected[i].Id) &&
+                        selected[i].Category != "transaction" &&
+                        selected[i].Category != "thing" &&
+                        selected[i].Category != "actor")
+                        drop = i;
+                for (int i = selected.Count - 1; i >= 0 && drop < 0; i--)
                     if (!essential.Contains(selected[i].Id) &&
                         selected[i].Category != "transaction")
-                    { drop = i; break; }
-                if (drop < 0)
-                    for (int i = selected.Count - 1; i >= 0; i--)
-                        if (!essential.Contains(selected[i].Id)) { drop = i; break; }
+                        drop = i;
+                for (int i = selected.Count - 1; i >= 0 && drop < 0; i--)
+                    if (!essential.Contains(selected[i].Id)) drop = i;
                 if (drop < 0) break; // all essential: keep, slice is token-bounded
                 selected.RemoveAt(drop);
             }
@@ -1844,10 +1867,15 @@ namespace OMNIX.Core.Agent.Database
                           "headings, formulas, lookups, design and گزارش summary. " +
                           "On SPEC ERRORS fix exactly what each error names " +
                           "(it quotes the primitive), max 3 retries.";
-            // Budget tiers: examples and field detail yield first; every
-            // selected digit, its NEVER rule and the build instruction are
-            // reserved and never truncated away (the old tail-cut dropped
-            // payment + the build line exactly on wide requests).
+            // Budget tiers: field detail yields first, then examples;
+            // every selected digit, its NEVER rule and the build
+            // instruction are reserved and never truncated away (the old
+            // tail-cut dropped payment + the build line exactly on wide
+            // requests). Examples survive the key-only tier: they teach
+            // domain digits keyword selection missed (vehicle/inventory
+            // for a repair workshop, whose selected digits are generic
+            // service/ticket ones) — dropping them with field detail
+            // left that slice teaching no vehicle or stock sheet.
             for (int tier = 0; tier < 5; tier++)
             {
                 var sb = new StringBuilder();
@@ -1873,7 +1901,7 @@ namespace OMNIX.Core.Agent.Database
                                   (persian ? p.TitleFa : p.TitleEn) +
                                   "): " + fields + " | NEVER: " + p.Forbidden);
                 }
-                if (tier == 0)
+                if (tier <= 1)
                 {
                     sb.AppendLine("Worked compositions (novel domains, copy the pattern):");
                     foreach (string[] example in PickExamples(requestText, selected))

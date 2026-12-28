@@ -594,12 +594,14 @@ namespace OMNIX.Core.Agent.Database
         internal static string SanitizeVersion(string value)
         {
             string version = (value ?? "").Trim();
-            if (version.Length == 0 || version.Length > 32) return "";
+            if (version.Length == 0 || version.Length > 48) return "";
             int suffixAt = version.IndexOfAny(new[] { '-', '+' });
             string core = suffixAt < 0 ? version : version.Substring(0, suffixAt);
             string suffix = suffixAt < 0 ? "" : version.Substring(suffixAt + 1);
             var parts = core.Split('.');
-            if (parts.Length > 4) return "";
+            // Aligned with KnowledgePack.ParseVersion: up
+            // to eight parts, each up to six digits.
+            if (parts.Length > 8) return "";
             foreach (string part in parts)
             {
                 if (part.Length == 0 || part.Length > 6) return "";

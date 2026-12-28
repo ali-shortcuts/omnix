@@ -407,7 +407,14 @@ namespace OMNIX.Core.Agent.Database
         private static readonly HashSet<string> ForbiddenSuffixes =
             new HashSet<string>(StringComparer.Ordinal)
             {
-                "ها", "های", "م", "ش", "مان", "تان", "شان", "ای", "ی"
+                "ها", "های", "م", "ش", "مان", "تان", "شان", "ای", "ی",
+                "ام", "ات", "اش", "یان", "هایی", "هایم", "هایت", "هایش",
+                "هایمان", "هایتان", "هایشان",
+                // Glued compounds (no space/ZWNJ): خودروسازی,
+                // مغازهدار, بنزینفروشی shipped Iranian terms past
+                // the guard because the remainder was no suffix.
+                "سازی", "ساز", "دار", "داری", "فروشی", "فروش", "چی",
+                "گاه", "خانه"
             };
 
         /// <summary>First forbidden term found in text (normalized), or null.
@@ -420,7 +427,14 @@ namespace OMNIX.Core.Agent.Database
             string hay = " " + Normalize(text) + " ";
             for (int i = 0; i < ForbiddenTerms.GetLength(0); i++)
             {
-                string term = ForbiddenNormalized[i];
+              // Spaced form, plus the glued form of a multiword term
+              // (پمپبنزین / بنزینفروشی typed without space or ZWNJ).
+              foreach (string term in new[]
+              {
+                  ForbiddenNormalized[i],
+                  ForbiddenNormalized[i].Replace(" ", "")
+              }.Distinct())
+              {
                 int at = 0;
                 while ((at = hay.IndexOf(term, at, StringComparison.Ordinal)) >= 0)
                 {
@@ -443,6 +457,7 @@ namespace OMNIX.Core.Agent.Database
                     }
                     at++;
                 }
+              }
             }
             return null;
         }
@@ -584,7 +599,13 @@ namespace OMNIX.Core.Agent.Database
                 // (Normalize runs over the full request text).
                 if (c < 128)
                 {
-                    if (c == ' ' || AsciiSeparator[c])
+                    // Tab/CR/LF/VT/FF are whitespace too: keeping
+                    // them verbatim broke space-padded intent,
+                    // heading and forbidden-term matching on text
+                    // pasted with tabs/newlines.
+                    if (c == ' ' || c == '\t' || c == '\r' ||
+                        c == '\n' || c == '\v' || c == '\f' ||
+                        AsciiSeparator[c])
                     {
                         pendingSpace = sb.Length > 0;
                         continue;
@@ -627,7 +648,8 @@ namespace OMNIX.Core.Agent.Database
                     sb.Append(c);
                     continue;
                 }
-                if (c == '\u200C' || c == '\u200D' || c == '\uFEFF' ||
+                if (c == '\u200B' ||
+                    c == '\u200C' || c == '\u200D' || c == '\uFEFF' ||
                     c == '\u200E' || c == '\u200F' || c == '\u061C' ||
                     c == '\u00A0' || char.IsPunctuation(c) ||
                     char.IsSymbol(c))

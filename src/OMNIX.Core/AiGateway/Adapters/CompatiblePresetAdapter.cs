@@ -16,7 +16,7 @@ namespace OMNIX.Core.AiGateway.Adapters
     {
         private readonly ProviderPreset _preset;
         private readonly OpenAiCompatibleClient _client;
-        private ProviderCredentials _credentials = new ProviderCredentials();
+        private volatile ProviderCredentials _credentials = new ProviderCredentials();
         public ProviderInfo Info { get; private set; }
 
         public CompatiblePresetAdapter(ProviderPreset preset)
@@ -59,15 +59,26 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public async Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct)
         {
-            var live = await _client.ListModelsAsync(_credentials.ApiKey, ct).ConfigureAwait(false);
+            // Snapshot once: a concurrent Configure (another pane) must
+            // not swap the key mid-call, and a key-requiring preset with
+            // no key fails friendly instead of a raw 401 catalog error.
+            var credentials = _credentials;
+            if (_preset.RequiresApiKey &&
+                string.IsNullOrWhiteSpace(credentials.ApiKey))
+                throw Errors.OmnixException.Auth(
+                    "Enter your " + _preset.DisplayName + " API key first.");
+            var live = await _client.ListModelsAsync(credentials.ApiKey, ct).ConfigureAwait(false);
             return ProviderPresets.OrderModels(_preset, live);
         }
 
         public Task<ChatResponse> SendAsync(ChatRequest request, Action<string> onDelta, CancellationToken ct)
         {
-            if (string.IsNullOrWhiteSpace(Model))
+            var credentials = _credentials;
+            string model = string.IsNullOrWhiteSpace(credentials.Model)
+                ? "" : credentials.Model.Trim();
+            if (string.IsNullOrWhiteSpace(model))
                 throw Errors.OmnixException.Model("Select a model first.");
-            return _client.SendAsync(request, _credentials.ApiKey, Model, onDelta, ct);
+            return _client.SendAsync(request, credentials.ApiKey, model, onDelta, ct);
         }
 
         public async Task<bool> TestConnectionAsync(CancellationToken ct)

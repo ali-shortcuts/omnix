@@ -65,7 +65,20 @@ namespace OMNIX.Core.Agent.Database
         {
             year = month = day = 0;
             if (string.IsNullOrWhiteSpace(text)) return false;
-            string normalized = NormalizeDigits(text.Trim());
+            // Paste artefacts at the edges (BOM/ZWNJ/ZWSP) and
+            // fullwidth separators are the same date; internal
+            // spaces/mixed separators stay rejected below.
+            string normalized = NormalizeDigits(text
+                // Bidi marks/isolates wrap dates pasted from
+                // RTL UI (WhatsApp/Excel): LRM/RLM/ALM and
+                // U+2066-2069 are paste artefacts, not content.
+                .Trim('\uFEFF', '\u200C', '\u200B', '\u200D',
+                    '\u200E', '\u200F', '\u061C',
+                    '\u2066', '\u2067', '\u2068', '\u2069',
+                    ' ', '\t')
+                .Trim()
+                .Replace('／', '/').Replace('－', '-')
+                .Replace('．', '.'));
             // One uniform separator: "1403/07-15" is two shapes glued
             // together, not a date anyone typed on purpose.
             char separator = '\0';

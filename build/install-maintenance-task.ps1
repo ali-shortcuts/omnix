@@ -37,6 +37,42 @@ if (-not $script:taskMutexHeld) {
     Write-Host '{"Pass":false,"Error":"Another OMNIX maintenance-task operation is running."}'
     exit 1
 }
+# With LOCALAPPDATA unset the ReportPath default collapses to the
+# root-relative \OMNIX\logs path. Rebuild it from USERPROFILE, and
+# fail closed when neither variable exists.
+# Known folder first (matches src/installer): the env-derived
+# default wrote into a split-brain tree when LOCALAPPDATA was
+# overridden. An explicitly passed custom path is untouched.
+$knownLocalAppData = [Environment]::GetFolderPath('LocalApplicationData')
+# ui0907d27: fully-qualified (drive/UNC) only. IsPathRooted
+# accepts a root-relative known folder, and a relative or
+# drive-relative env LOCALAPPDATA/USERPROFILE rebuilt the
+# report path relative to the logon cwd (split-brain tree).
+if (-not [string]::IsNullOrWhiteSpace($knownLocalAppData) -and
+    $knownLocalAppData -match '^[A-Za-z]:[\\/]|^\\\\' -and
+    ($ReportPath -eq "$env:LOCALAPPDATA\OMNIX\logs\office-maintenance-task.json" -or $ReportPath -like '\*')) {
+    $ReportPath = Join-Path $knownLocalAppData 'OMNIX\logs\office-maintenance-task.json'
+}
+if (($env:LOCALAPPDATA -notmatch '^[A-Za-z]:[\\/]|^\\\\') -and
+    ($ReportPath -eq "$env:LOCALAPPDATA\OMNIX\logs\office-maintenance-task.json" -or $ReportPath -like '\*')) {
+    if ($env:USERPROFILE -notmatch '^[A-Za-z]:[\\/]|^\\\\') {
+        throw 'LOCALAPPDATA and USERPROFILE are both unset; cannot resolve the OMNIX report path.'
+    }
+    $ReportPath = Join-Path $env:USERPROFILE 'AppData\Local\OMNIX\logs\office-maintenance-task.json'
+}
+
+function ConvertFrom-ExtendedPath([string]$Path) {
+    # Extended-length / device forms of the SAME folder
+    # (\\?\UNC\server\share\OMNIX, \\?\C:\OMNIX, \\.\UNC\...)
+    # must canonicalize to the plain form the installer wrote:
+    # System.Uri throws on \\?\UNC\... (every logon scan failed),
+    # and the task-action ownership token / manifest URI derived
+    # from the extended form never matched the installer's, so
+    # repair looped and uninstall stranded the registration.
+    if ($Path -match '^\\\\[?.]\\UNC\\(.+)$') { return '\\' + $Matches[1] }
+    if ($Path -match '^\\\\[?.]\\([A-Za-z]:\\.*)$') { return $Matches[1] }
+    $Path
+}
 
 function Resolve-InstallDir([string]$Dir) {
     # The resolved path is PERSISTED in the scheduled-task action and
@@ -55,7 +91,7 @@ function Resolve-InstallDir([string]$Dir) {
         $expanded -match '(^|[\\/])%[^%\\/]+%') {
         throw "InstallDir contains an undefined environment variable: $trimmed"
     }
-    [IO.Path]::GetFullPath($expanded)
+    ConvertFrom-ExtendedPath ([IO.Path]::GetFullPath($expanded))
 }
 
 $taskName = 'OMNIX Office Registration Maintenance'

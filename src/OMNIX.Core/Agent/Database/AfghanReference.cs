@@ -57,10 +57,23 @@ namespace OMNIX.Core.Agent.Database
         public static bool IsProvince(string value)
         {
             if (string.IsNullOrWhiteSpace(value)) return false;
-            string v = value.Trim();
+            // Arabic-keyboard كابل/هرات spellings are the same
+            // provinces (ي/ك fold, as everywhere else).
+            // FoldFa maps ZWNJ to space, so سر‌پل/دای‌کندی (the
+            // common written forms) folded to "سر پل" and never
+            // matched stored سرپل/دایکندی. Compare with spaces
+            // removed on both sides.
+            string v = AccountingSemantics.FoldFa(value)
+                .Replace(" ", "").Trim();
             for (int i = 0; i < ProvinceData.GetLength(0); i++)
-                if (string.Equals(ProvinceData[i, 0], v, StringComparison.Ordinal) ||
-                    string.Equals(ProvinceData[i, 1], v, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(
+                        ProvinceData[i, 0].Replace(" ", ""), v,
+                        StringComparison.Ordinal) ||
+                    string.Equals(
+                        ProvinceData[i, 1].Replace(" ", "")
+                            .Replace("-", ""),
+                        v.Replace("-", ""),
+                        StringComparison.OrdinalIgnoreCase))
                     return true;
             return false;
         }
@@ -71,10 +84,47 @@ namespace OMNIX.Core.Agent.Database
         /// <summary>Afghan mobile shape: 07XX XXX XXX or +93 7XX XXX XXX.</summary>
         public static bool IsPhone(string value)
         {
-            if (string.IsNullOrWhiteSpace(value)) return false;
+            return CanonicalPhone(value) != null;
+        }
+
+        /// <summary>Canonical stored form 07XXXXXXXX, or null when
+        /// not an Afghan mobile. IsPhone accepted Persian digits,
+        /// +93/0093 and separators, but rows were stored verbatim:
+        /// the same customer as ۰۷۰۰۱۲۳۴۵۶ and +93 700 123 456 never
+        /// matched in lookup or the unique guard.</summary>
+        public static string CanonicalPhone(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return null;
             string compact = JalaliCalendar.NormalizeDigits(value)
-                .Replace(" ", "").Replace("-", "").Replace("(", "").Replace(")", "");
-            return PhoneRegex.IsMatch(compact);
+                // Fullwidth plus and dot grouping are the same
+                // number pasted from other keyboards/apps.
+                .Replace("\uFF0B", "+").Replace(".", "")
+                .Replace(" ", "").Replace("-", "").Replace("(", "").Replace(")", "")
+                .Replace("\u00A0", "").Replace("\u200C", "")
+                .Replace("\u200B", "").Replace("\t", "")
+                // Bidi marks/isolates + narrow NBSP grouping
+                // from RTL paste (WhatsApp/Excel) around +93…
+                .Replace("\u200E", "").Replace("\u200F", "")
+                .Replace("\u061C", "").Replace("\u202F", "")
+                .Replace("\u2066", "").Replace("\u2067", "")
+                .Replace("\u2068", "").Replace("\u2069", "");
+            // Trunk-in-parentheses international form
+            // +93 (0)700…: the (0) is the national trunk, not
+            // part of the number after the country code.
+            if (compact.StartsWith("+9307", StringComparison.Ordinal))
+                compact = "+93" + compact.Substring(4);
+            else if (compact.StartsWith("009307",
+                         StringComparison.Ordinal))
+                compact = "0093" + compact.Substring(5);
+            if (!PhoneRegex.IsMatch(compact)) return null;
+            string national = compact.StartsWith("+93")
+                ? compact.Substring(3)
+                : compact.StartsWith("0093")
+                    ? compact.Substring(4)
+                    : compact.StartsWith("0")
+                        ? compact.Substring(1)
+                        : compact;
+            return "0" + national;
         }
     }
 }

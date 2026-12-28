@@ -61,8 +61,8 @@ if ($privacyIndex -lt 0 -or $sendIndex -lt 0 -or $privacyIndex -gt $sendIndex) {
     $failures.Add('AiGateway privacy ordering changed: privacy confirmation must remain before provider SendAsync.')
 }
 
-Require $router 'Math.Max(_health.GetRoutingPenalty(x.Info.Id, LocalModel(x.Info.Id)),' 'compatible local providers must be health-ranked.'
-Require $router '_health.IsCircuitOpen(provider.Info.Id, LocalModel(provider.Info.Id))' 'router must exclude local providers with an open circuit.'
+Require $router 'PreferLocalWhenAvailable must never substitute' 'selected provider stays; no health-ranked local substitution.'
+Require $router '_health.IsCircuitOpen(ProviderHealthTracker.HostKey(id, cp.BaseUrl))' 'router must exclude a loopback endpoint provider with an open circuit.'
 Require $resilience 'IsRetryable(OmnixException ex)' 'retry classification must remain centralized.'
 Require $resilience 'provider_response_body=REDACTED' 'unexpected transport diagnostics must remain redacted.'
 Require 'src/OMNIX.Core/OMNIX.Core.csproj' 'AiGateway\ProviderHealth.cs' 'adaptive provider source must compile into OMNIX.Core.'

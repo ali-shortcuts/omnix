@@ -34,6 +34,9 @@ $root=Split-Path -Parent $PSScriptRoot
 $folder=Join-Path $root 'build\artifact\runtime-policy-test'
 New-Item -ItemType Directory -Force $folder | Out-Null
 $policy=Join-Path $root 'installer\runtime-policy.iss'
+# ui1007d27: relative/root-relative env ProgramFiles(x86)
+# executed a planted ISCC.exe in the cwd; fully-qualified only.
+if (${env:ProgramFiles(x86)} -notmatch '^[A-Za-z]:[\\/]|^\\\\') { throw 'ProgramFiles(x86) is not fully qualified; refusing to run ISCC.exe from it.' }
 $iscc=Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
 $source=@"
 [Setup]

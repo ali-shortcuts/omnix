@@ -15,7 +15,7 @@ namespace OMNIX.Core.AiGateway.Adapters
     public sealed class CerebrasAdapter : IProviderAdapter
     {
         private readonly OpenAiCompatibleClient _client;
-        private ProviderCredentials _creds;
+        private volatile ProviderCredentials _creds;
 
         public CerebrasAdapter()
         {
@@ -60,7 +60,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                 throw Errors.OmnixException.Model("Select a Cerebras model from Load Models first (no model is selected).");
             if (request != null && request.HasImages)
                 throw Errors.OmnixException.Model(
-                    "Cerebras is configured as text-only in this OMNIX build. Use a Vision-capable provider for image analysis.");
+                    "Cerebras is configured as text-only in this OMNIX build, so the selected model cannot analyse images. Send text-only context.");
 
             return _client.SendAsync(request, ApiKey, Model, onDelta, ct);
         }

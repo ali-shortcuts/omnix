@@ -27,7 +27,7 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         private readonly OpenAiCompatibleClient _client;
         private readonly HttpClient _catalogClient;
-        private ProviderCredentials _creds;
+        private volatile ProviderCredentials _creds;
         private HashSet<string> _visionModels;
         private DateTime _visionModelsAtUtc;
 
@@ -125,15 +125,17 @@ namespace OMNIX.Core.AiGateway.Adapters
                         {
                             string err = await SseLineReader.ReadErrorBodyAsync(response, ct).ConfigureAwait(false);
                             throw HttpStatusMapper.Map((int)response.StatusCode, err, "Hugging Face",
-                                OpenAiCompatibleClient.RetryAfterSeconds(response));
+                                OpenAiCompatibleClient.RetryAfterSeconds(response),
+                                false, false);
                         }
 
                         string json = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxCatalogBytes, ct).ConfigureAwait(false);
-                        var root = ProviderProtocol.ParseObjectBounded(json);
+                        var root = ProviderProtocol.ParseCatalogRoot(json);
                         int? catalogError = ProviderProtocol.EmbeddedErrorStatus(root);
                         if (catalogError.HasValue)
                             throw HttpStatusMapper.Map(catalogError.Value, "", "Hugging Face",
-                                ProviderProtocol.EmbeddedRetryAfterSeconds(root));
+                                ProviderProtocol.EmbeddedRetryAfterSeconds(root),
+                                false, false);
                         if (ProviderProtocol.HasEmbeddedError(root))
                             throw OmnixException.Provider(
                                 "Hugging Face model catalog returned an embedded error." +
@@ -142,49 +144,61 @@ namespace OMNIX.Core.AiGateway.Adapters
                         var freeRoutes = new HashSet<string>(StringComparer.Ordinal);
                         var vision = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-                        var data = root["data"] as JArray;
+                        // {value}-wrapped data/entry/id is the
+                        // same catalog; bare casts emptied it
+                        // and lost vision/free-route metadata.
+                        var data = ProviderProtocol.NavArray(root["data"]) ??
+                            ProviderProtocol.ValueArray(root["data"]);
                         var seenBase = new HashSet<string>(StringComparer.Ordinal);
                         if (data != null)
-                        foreach (var m in data.OfType<JObject>())
+                        foreach (JToken entryToken in data)
                         {
+                            var m = ProviderProtocol.CatalogEntryObject(entryToken);
+                            if (m == null) continue;
                             if (baseModels.Count >= MaxModels) break;
                             string id = ProviderProtocol.NormalizeModelId(
-                                ProviderProtocol.SafeString(m["id"]));
+                                ProviderProtocol.CatalogEntryId(m));
                             if (id == null) continue;
-                            // Dedupe during the scan (seenBase was
-                            // declared but never used): duplicates
-                            // counted toward MaxModels and truncated
-                            // the catalog before real models.
-                            // Duplicate entries still contribute
-                            // vision/free-route evidence below; only
-                            // the base list dedupes.
                             if (seenBase.Add(id)) baseModels.Add(id);
 
                             bool visionCapable = false;
                             try
                             {
-                                var modalities = m.SelectToken("architecture.input_modalities") as JArray;
+                                var architecture = ProviderProtocol
+                                    .NavObject(m["architecture"]);
+                                var modalities = architecture == null
+                                    ? null : ProviderProtocol.NavArray(
+                                        architecture["input_modalities"]);
                                 visionCapable = modalities != null && modalities.Any(x =>
-                                    string.Equals(ProviderProtocol.SafeString(x), "image", StringComparison.OrdinalIgnoreCase));
+                                    string.Equals(ProviderProtocol.ScalarText(x), "image", StringComparison.OrdinalIgnoreCase));
                                 if (visionCapable) vision.Add(id);
                             }
                             catch { }
 
                             try
                             {
-                                var providers = m["providers"] as JArray;
-                                if (providers == null) continue;
+                                var providers = ProviderProtocol
+                                    .NavArray(m["providers"]);
+                                if (providers == null)
+                                {
+                                    var single = ProviderProtocol
+                                        .NavObject(m["providers"]);
+                                    if (single == null) continue;
+                                    providers = new JArray(single);
+                                }
                                 // Bound per-model provider scan and total
                                 // routes: MaxModels alone does not stop one
                                 // model carrying a huge providers array.
-                                foreach (var provider in providers.OfType<JObject>().Take(64))
+                                foreach (var provider in providers
+                                             .Select(ProviderProtocol.NavObject)
+                                             .Where(x => x != null).Take(64))
                                 {
                                     if (freeRoutes.Count >= MaxModels) break;
-                                    if (!string.Equals(ProviderProtocol.SafeString(provider["status"]), "live", StringComparison.OrdinalIgnoreCase) ||
+                                    if (!string.Equals(ProviderProtocol.ScalarText(provider["status"]), "live", StringComparison.OrdinalIgnoreCase) ||
                                         ProviderProtocol.SafeBool(provider["is_free"]) != true)
                                         continue;
 
-                                    string providerId = (ProviderProtocol.SafeString(provider["provider"]) ?? "").Trim();
+                                    string providerId = (ProviderProtocol.ScalarText(provider["provider"]) ?? "").Trim();
                                     if (providerId.Length == 0 || providerId.Length > 128 ||
                                         providerId.IndexOfAny(new[] { ' ', '\t', '\r', '\n' }) >= 0) continue;
                                     string route = id + ":" + providerId;
@@ -216,12 +230,17 @@ namespace OMNIX.Core.AiGateway.Adapters
                         ordered.AddRange(freeRoutes.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
                         ordered.AddRange(baseModels.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
 
-                        // The catalog is only what the endpoint listed:
-                        // injecting the typed/selected model made an
-                        // empty catalog report "1 model" discovered
-                        // (and TestConnection succeed) when nothing
-                        // was listed. Settings already keeps the typed
-                        // model as its own selectable/testable row.
+                        // Catalog lists only what the endpoint listed:
+                        // never invent a row for the selected/empty
+                        // model the endpoint did not return. A selected
+                        // model the endpoint DID return goes first so
+                        // the cap cannot drop the user's selection.
+                        if (!string.IsNullOrWhiteSpace(Model) &&
+                            ordered.Contains(Model))
+                        {
+                            ordered.Remove(Model);
+                            ordered.Insert(0, Model);
+                        }
                         return ordered.Distinct(StringComparer.Ordinal).Take(MaxModels).ToList();
                     }
                 }

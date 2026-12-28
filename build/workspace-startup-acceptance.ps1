@@ -2,6 +2,9 @@
 Set-StrictMode -Version Latest
 $root = Split-Path -Parent $PSScriptRoot
 $bin = Join-Path $root 'src\OMNIX.Core\bin\Release'
+# ui1007d27: relative/root-relative env WINDIR executed a
+# planted csc.exe in the cwd; fully-qualified only.
+if ($env:WINDIR -notmatch '^[A-Za-z]:[\\/]|^\\\\') { throw 'WINDIR is not fully qualified; refusing to run csc.exe from it.' }
 $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $wpf = Join-Path $framework 'WPF'
 $source = @'

@@ -25,6 +25,10 @@ namespace OMNIX.Core.Agent.Database
         public bool SampleData = true;
         public List<DbEntity> Entities = new List<DbEntity>();
         public DbSummary Summary;
+        /// <summary>Non-fatal omissions the user must see before
+        /// approving (e.g. auto summary metrics dropped at the cap).
+        /// Surfaced in the build preview; never silent.</summary>
+        public List<string> Warnings = new List<string>();
 
         public bool IsPersian { get { return Language != "en"; } }
         public DbEntity Entity(string key)
@@ -32,6 +36,29 @@ namespace OMNIX.Core.Agent.Database
             if (Entities == null) return null;
             return Entities.FirstOrDefault(e => e != null &&
                 string.Equals(e.Key, key, StringComparison.Ordinal));
+        }
+
+        /// <summary>The type of the VALUES a field carries, following
+        /// indirection: a text autoFrom pulling a jalali-date value
+        /// and a lookup offering jalali-date values both carry Jalali
+        /// text verbatim (digit script included), so every Jalali
+        /// guard keyed on the direct Type alone missed them and the
+        /// summary/aggregate counted zero cross-script.</summary>
+        public string EffectiveType(DbField field)
+        {
+            var seen = new HashSet<DbField>();
+            while (field != null && seen.Add(field))
+            {
+                string targetKey = field.AutoFromEntity ??
+                    (field.Type == "lookup" ? field.LookupEntity : null);
+                string targetField = field.AutoFromEntity != null
+                    ? field.AutoFromValueField : field.LookupField;
+                if (targetKey == null || targetField == null)
+                    return field.Type;
+                var target = Entity(targetKey);
+                field = target == null ? null : target.Field(targetField);
+            }
+            return field == null ? null : field.Type;
         }
     }
 
@@ -82,6 +109,26 @@ namespace OMNIX.Core.Agent.Database
         public bool Unique;
         public List<string> Choices;   // null unless choice; "provinces" resolved at parse time
         public bool ChoicesAreProvinces;
+        /// <summary>Kept spelling when 2+ synonym/fold choices
+        /// collapsed to one (افغانی/AFN, کیلو/kg, كابل/کابل):
+        /// that one-entry drop-down is a single currency/unit,
+        /// not the dead one-option control a spec that simply
+        /// lists one choice is refused for. Set only by
+        /// CanonicalizeStoredValues; the exemption below holds
+        /// only while the single choice is still this spelling,
+        /// so mutating the list to a lone other value is refused
+        /// again. Row membership stays enforced either way, so
+        /// an unlisted دالر row cannot slip into an AFN total.</summary>
+        public string ChoicesCollapsedTo;
+        public bool ChoicesCollapsedToOne
+        {
+            get
+            {
+                return Choices != null && Choices.Count == 1 &&
+                    ChoicesCollapsedTo != null &&
+                    Choices[0] == ChoicesCollapsedTo;
+            }
+        }
         public string LookupEntity;    // lookup: target entity key
         public string LookupPrimitive; // lookup: target primitive id (resolved in Normalize)
         public string[] LookupPrimitiveAlternatives; // fallback digits, e.g. attendance -> employee|gov_employee
@@ -187,18 +234,511 @@ namespace OMNIX.Core.Agent.Database
             "لغو", "لغوشده", "لغو‌شده", "لغو شده", "برگشتی", "برگشت",
             "مسترد", "فسخ‌شده", "فسخ شده", "فسخ", "باطل", "نامعتبر", "کنسل", "رد",
             "ردشده", "رد شده", "رد‌شده", "تأیید نشده", "تأییدنشده", "منظور نشده",
+            // Formal-register rejection (Afghan office writing):
+            // منظور نگردید / تأیید نشد matched nothing and read
+            // as the approval marker itself.
+            "منظور نگردید", "منظور نگردیده", "منظور نشد",
+            "تأیید نگردید", "تأیید نگردیده", "تأیید نشد",
             "مرجوعی", "حذف‌شده", "حذف شده", "حذف",
             // Departed staff / dead assets: منفک/تقاعدی/ترک وظیفه
             // salaries inflated مجموع معاش like لغو rows once did.
             "منفک", "تقاعدی", "ترک وظیفه", "از کار افتاده",
+            // Same departed-staff family in the other common
+            // spellings: استعفا/بازنشسته/برکنار/وفات salaries
+            // entered مجموع معاش while منفک/تقاعدی were excluded.
+            "استعفا", "بازنشسته", "برکنار", "وفات", "فوت", "فوتی",
+            // Dari twins of inactive/suspended/failed/blocked:
+            // غیرفعال staff, ناموفق payments, معلق/مسدود accounts
+            // entered totals while inactive/suspended were excluded.
+            "غیرفعال", "غیر فعال", "ناموفق", "پرداخت ناموفق",
+            "معلق", "تعلیق‌شده", "تعلیق شده", "تعلیق", "مسدود",
+            // Returned goods / annulled / written off: مرجوعی
+            // sales and ابطال‌شده documents entered totals while
+            // برگشتی/باطل were excluded. Bare سوخت is fuel, so
+            // only سوخت‌شده (written off) counts.
+            "مرجوعی", "مرجوع", "عودتی", "عودت", "ابطال", "ملغی",
+            "غیرقابل وصول", "سوخت‌شده", "سوخت شده",
+            // Dismissed / bankrupt / dissolved / deceased:
+            // اخراج‌شده staff and منحل‌شده firms entered totals
+            // while منفک/برکنار were excluded.
+            "اخراج", "معزول", "ورشکسته", "ورشکست", "منحل", "متوفی",
+            "dismissed", "bankrupt", "dissolved", "deceased",
+            "expelled",
+            // Resigned/scrapped/out-of-service twins: مستعفی
+            // staff, اسقاطی assets, فاقد اعتبار documents entered
+            // totals while استعفا/نامعتبر were excluded; the
+            // concatenated برکنارشده typing matched nothing.
+            "مستعفی", "اسقاطی", "از رده خارج", "فاقد اعتبار",
+            "ضایع", "برکنارشده", "منفکشده", "اخراجشده",
+            "scrapped", "decommissioned", "written-off",
+            "written off", "uncollectible",
+            // Frozen/dormant accounts, halted projects,
+            // shut-down branches entered totals while مسدود/
+            // معلق were excluded. Bare تعطیل is a holiday, so
+            // only تعطیل‌شده counts.
+            "منجمد", "راکد", "متوقف", "تعطیل‌شده", "تعطیل شده",
+            "frozen", "dormant", "halted",
+            // Seized/confiscated assets, expired documents,
+            // spoiled goods entered totals while مسدود/ضایع/
+            // expired were excluded.
+            "توقیف", "ضبط", "مصادره", "منقضی", "فاسد",
+            "seized", "confiscated", "impounded", "spoiled",
+            // Lost/stolen/damaged/defective/abandoned assets
+            // and goods entered totals while ضایع/اسقاطی/
+            // scrapped were excluded. گم covers گم‌شده (folded
+            // to گم شده); گمشده is the concatenated typing.
+            "گمشده", "گم", "مفقود", "سرقت", "دزدیده",
+            "آسیب", "خراب", "معیوب", "متروکه",
+            "غیرقابل استفاده",
+            "lost", "stolen", "damaged", "defective",
+            "abandoned", "missing",
+            // Destroyed/burnt/quarantined/recalled/condemned
+            // goods entered totals while ضایع/فاسد/spoiled were
+            // excluded. Bare سوخت is fuel; سوخته is burnt
+            // goods, and نابود covers نابودشده via the suffix
+            // rule in IsExcludedChoice.
+            "نابود", "سوخته", "قرنطینه", "فراخوان", "تحریم",
+            "غیرقابل فروش", "غیرقابل ترمیم",
+            "destroyed", "burnt", "burned", "quarantined",
+            "recalled", "condemned", "unsellable",
+            // Draft/duplicate/obsolete/sealed/disposed/on-hold
+            // rows entered totals while لغو/حذف were excluded;
+            // Dari twins پیش‌نویس/مسوده/تکراری/منسوخ/پلمپ/امحا.
+            // Bare اسقاط beside اسقاطی (اسقاط‌شده matched
+            // neither). سفارش تکراری (repeat order) starts
+            // with سفارش, so the prefix rule keeps it counted.
+            "پیش‌نویس", "پیشنویس", "مسوده", "تکراری", "منسوخ",
+            "پلمپ", "امحا", "اسقاط",
+            "draft", "duplicate", "duplicated", "obsolete",
+            "sealed", "disposed", "on hold", "on-hold", "held",
+            "detained", "repossessed", "foreclosed",
+            // English noun forms of the excluded verbs below:
+            // cancellation/termination matched no verb entry.
+            "cancellation", "termination", "resignation",
+            "retirement", "suspension", "deletion", "rejection",
+            "refund", "expiry", "failure", "withdrawal",
+            "reversal", "annulment", "dissolution", "bankruptcy",
+            "dismissal", "expulsion", "confiscation", "seizure",
+            "quarantine", "recall", "destruction", "abandonment",
+            "damage", "defect", "theft",
+            // Archived/superseded/deprecated rows entered
+            // totals while obsolete/duplicate were excluded;
+            // Dari بایگانی/جایگزین‌شده likewise. Bare جایگزین
+            // is a substitute (active), so only the شده form.
+            "بایگانی", "جایگزین‌شده", "جایگزین شده",
+            "archived", "trashed", "superseded", "deprecated",
+            "deactivated", "discontinued",
+            // Revoked/blacklisted/defaulted/charged-off rows
+            // entered totals while suspended/written-off were
+            // excluded; Dari محروم/ممنوع likewise.
+            "محروم", "ممنوع",
+            "revoked", "blacklisted", "defaulted",
+            "charged-off", "charged off", "chargeback",
+            "delisted",
+            // Noun forms of the newer excluded verbs/Dari
+            // adjectives: revocation/foreclosure/محرومیت
+            // entered totals while revoked/محروم were out.
+            "محرومیت", "ممنوعیت", "ورشکستگی", "انحلال",
+            "بازنشستگی", "برکناری",
+            "revocation", "blacklisting", "delisting",
+            "foreclosure", "repossession", "detention",
+            "disposal", "duplication", "obsolescence",
+            "deactivation", "discontinuation", "deprecation",
+            "archiving", "charge-off", "in default",
+            // More noun/adjective twins: انفصال/عزل staff,
+            // تعطیلی branches, رکود/انجماد accounts and
+            // banned/disqualified/forfeited rows entered
+            // totals while برکنار/مسدود/revoked were out.
+            // Bare توقف is the halt noun (متوقف was in).
+            "انفصال", "عزل", "منع", "تعطیلی", "رکود",
+            "انجماد", "توقف",
+            "banned", "barred", "debarred", "disqualified",
+            "excluded", "evicted", "forfeited", "forfeiture",
+            "insolvency", "liquidation", "sanctioned",
+            "impoundment",
+            // Invalid/counterfeit/broken goods, withdrawn/
+            // retired/separated staff, annulled/disqualified/
+            // absconded rows entered totals while نامعتبر/
+            // استعفا/منفک/ملغی/disqualified were out. Bare
+            // تلف is a telephone, so only تلف‌شده (perished
+            // livestock); bare تعطیل/سوخت traps stay out.
+            "بی‌اعتبار", "تقلبی", "جعلی", "شکسته", "پوسیده",
+            "ناقص", "غیرمجاز", "قاچاق", "انصراف", "تقاعد",
+            "انفکاک", "الغا", "الغاء", "ردصلاحیت",
+            "سلب صلاحیت", "خلع", "فراری", "تلف‌شده",
+            "تلف شده", "مرده", "ازکارافتاده", "موقوف",
+            "معطل", "درگذشته", "مرحوم", "مفقودالاثر",
+            "دزدی", "عیب", "نقص", "ممنوعه", "قطع‌شده",
+            "قطع شده", "خارج از خدمت", "خارج از رده",
+            "invalid", "ineligible", "unqualified",
+            "counterfeit", "forged", "fake", "broken",
+            "cracked", "rusted", "rotten", "incomplete",
+            "unauthorized", "unauthorised", "contraband",
+            "smuggled", "absconded", "fugitive", "ousted",
+            "deposed", "lapsed", "defunct", "struck-off",
+            "struck off", "deregistered", "inoperative",
+            "unenforceable", "perished", "dead",
+            "disconnected", "out of service",
+            "out-of-service", "disqualification",
+            "exclusion", "eviction", "ban", "sanction",
+            "forfeit", "separation",
+            // Loan/HR twins from the 2307 salvage: انسداد/
+            // اعسار/قطع خدمت and write-off/default/bounced/
+            // laid-off rows entered totals.
+            "انسداد", "اعسار", "قطع خدمت",
+            "write-off", "write off", "default", "defaulted",
+            "rescinded", "rescission", "dishonoured",
+            "dishonored", "bounced", "laid off", "layoff",
+            "non-performing", "nonperforming", "bad debt",
+            "surrendered",
+            // Absent/imprisoned staff, rotten/rusted/cracked
+            // goods, fraud/forgery/embezzlement and the
+            // ـنامه noun forms entered totals while their
+            // twins منفک/تقلبی/جعلی were out. Traps: حاضر/
+            // بیمار/مرخصی staff are still paid, معوق/arrears
+            // debt is still owed.
+            "غایب", "غیبت", "زندانی", "محبوس", "گندیده",
+            "زنگ‌زده", "زنگ زده", "ترک‌خورده", "ترک خورده",
+            "شکستگی", "پوسیدگی", "تقلب", "جعل", "اختلاس",
+            "فساد", "استعفانامه", "لغونامه", "فسخنامه", "فرار",
+            "absent", "absence", "imprisoned", "jailed",
+            "fraud", "fraudulent", "forgery", "embezzled",
+            "embezzlement", "expiration", "invalidity",
+            "charged back",
+            // Detained/convicted/hostage/exiled staff,
+            // death nouns, contaminated/poisoned/rottenness
+            // goods, default noun نکول and bounced-cheque
+            // rows entered totals while زندانی/متوفی/فاسد/
+            // default were out. Traps stay counted: سالم/
+            // تازه/دست‌دوم/کهنه/تعمیرشده goods still sell,
+            // بدهکار/قرضدار still owe, حاضر/مرخصی still paid.
+            "بازداشت", "محکوم", "محکومیت", "اسیر", "گروگان",
+            "مرگ", "هلاکت", "شهید", "تبعید", "آلوده", "مسموم",
+            "گندیدگی", "زنگ‌زدگی", "زنگ زدگی", "ترک‌خوردگی",
+            "ترک خوردگی", "فرسوده", "مستهلک", "نکول",
+            "چک برگشتی",
+            "imprisonment", "conviction", "convicted",
+            "hostage", "exile", "exiled", "contaminated",
+            "poisoned", "spoilage", "corrosion", "corroded",
+            "breakage", "depreciated", "mortality", "death",
+            // Torn/leaking/mouldy/worn/depreciated goods,
+            // fire/destruction/loss nouns, holed/melted/
+            // frozen/wilted/worm-eaten/soured stock entered
+            // totals while شکسته/فاسد/فرسوده were out.
+            // Traps stay counted: بیمه‌شده/گارانتی‌دار/
+            // تخفیف‌دار/حراجی/قسطی/کرایی/قابل تعمیر goods
+            // still sell or owe.
+            "پارگی", "نشتی", "کپک", "فرسودگی", "استهلاک",
+            "تخریب", "آتش‌سوزی", "آتش سوزی", "گمشدگی",
+            "مسدودیت", "سوراخ", "ذوب", "یخ‌زده", "یخ زده",
+            "خشکیده", "پژمرده", "کرم‌خورده", "کرم خورده",
+            "آفت‌زده", "آفت زده", "ترشیده",
+            "moldy", "mouldy", "leakage", "torn",
+            "punctured", "infested", "demolished",
+            "melted", "wilted", "unsubscribed", "churned",
+            // Burst/damp/musty/crushed/spilled goods and
+            // منفصل (separated) staff entered totals while
+            // شکسته/کپک/منفک were out. Traps stay counted:
+            // معوق/overdue still owe, فرورفته/خم‌شده/چروک
+            // (dented/bent/wrinkled) goods still sell.
+            "منفصل", "ترکیده", "نم‌زده", "نم زده", "بوگرفته",
+            "بو گرفته", "له‌شده", "له شده", "خردشده",
+            "خرد شده", "ریخته‌شده", "ریخته شده",
+            "burst", "crushed", "waterlogged", "musty",
+            "shattered", "frayed", "burned-out",
+            // Capsized/sunken/incinerated/vanished goods
+            // and ناپدید staff entered totals while
+            // غرق/نابود/مفقود were out. Traps stay
+            // counted: تعمیرشده/repaired, لنگرانداخته/
+            // anchored, حاضر/present.
+            "واژگون‌شده", "واژگون شده", "غرق‌شده",
+            "غرق شده", "معدوم", "ناپدید", "خاکسترشده",
+            "خاکستر شده",
+            "capsized", "sunken", "incinerated",
+            "vanished", "ashen",
             "cancelled", "canceled", "returned", "refunded", "rejected", "void",
-            "voided", "annulled", "deleted"
+            "voided", "annulled", "deleted", "resigned", "terminated",
+            "retired", "inactive", "suspended", "declined",
+            "withdrawn", "reversed", "expired", "failed", "blocked"
         };
+
+        private static readonly string[] FoldedExcludedValues =
+            ExcludedValues.Select(v => Fold(v)).ToArray();
         private static readonly string[] CurrencyValues =
             { "افغانی", "دالر", "دلار", "کلدار", "روپیه", "یورو", "درهم", "تومان",
               "ریال", "پوند", "afn", "usd", "pkr", "eur", "aed", "gbp",
-              "euro", "dirham",
+              "euro", "dirham", "یوان", "yuan", "qar", "sgd", "cny",
               "toman", "pound", "afghani", "dollar", "rupee", "؋", "$",
+              // 3-decimal dinar/rial family: دینار کویت named no
+              // currency, so AFN/KWD choices summed together.
+              "دینار", "dinar", "omr", "kwd", "bhd", "jod",
+              "iqd", "tnd", "lyd",
+              // Regional trade currencies named none either
+              // (افغانی/فرانک summed together). Bare سوم/درام are
+              // NOT here: سومین/درآمد contain them as substrings.
+              "فرانک", "لیره", "روبل", "تنگه", "سومونی", "منات",
+              "وون", "سوم ازبکستان", "سوم قرقیزستان",
+              "chf", "try", "rub", "kzt", "tjs", "jpy", "krw",
+              "azn", "tmt", "uzs", "kgs", "yer", "lbp", "syp",
+              "twd", "jmd", "lkr", "npr", "dzd",
+              // CFA francs collapsed under CHF, Armenian dram
+              // (qualifier-only: bare درام hides in درآمد) and
+              // the krone family named no currency at all.
+              "فرانک آفریقای مرکزی", "فرانک آفریقای غربی",
+              "درام ارمنستان", "درام ارمنی", "کرون",
+              "xaf", "xof", "amd", "dram",
+              "sek", "nok", "dkk", "czk", "isk",
+              // Other qualified francs collapsed under CHF and
+              // the peso family named no currency at all.
+              "فرانک کنگو", "فرانک جیبوتی", "فرانک کومور",
+              "فرانک بوروندی", "فرانک رواندا", "فرانک گینه",
+              "فرانک اقیانوسیه", "پزو", "peso",
+              "cdf", "djf", "kmf", "bif", "rwf", "gnf", "xpf",
+              "mxn", "php", "clp", "cop", "ars",
+              // Shilling (KES/UGX/TZS/SOS) and leu (RON/MDL)
+              // families named no currency at all. لیو is the
+              // folded spelling of لئو (ئ folds to ی).
+              "شیلینگ", "shilling", "لیو", "leu",
+              "kes", "ugx", "tzs", "sos", "ron", "mdl",
+              // ZAR/THB/VND/MYR/IDR/UAH/HUF/PLN/BGN named no
+              // currency (IDR collapsed into PKR). Bare رند/
+              // بات/لف hide inside برند/ارتباط/تلفن, so only
+              // qualified Dari forms here, like درام. افریقای
+              // is the folded spelling of آفریقای.
+              "رند افریقای جنوبی", "بات تایلند", "دونگ",
+              "رینگیت", "روپیه اندونزیا", "گریونا", "فورینت",
+              "زلوتی", "لف بلغاریا",
+              "rand", "baht", "dong", "ringgit", "rupiah",
+              "hryvnia", "forint", "zloty", "lev",
+              "zar", "thb", "vnd", "myr", "idr",
+              "uah", "huf", "pln", "bgn",
+              "฿", "₫", "₴", "zł",
+              // GEL/ALL named no currency (MKD/RSD collapsed
+              // into DINAR, BYN into RUB). Bare لاری is a truck
+              // and bare لک a spot/lakh, so only qualified Dari
+              // forms here, like درام; البانی is the folded
+              // spelling of آلبانی. The code ALL is the English
+              // word "all", so it is NOT here — IsCurrencyChoice
+              // accepts only the uppercase token.
+              "لاری گرجستان", "لک البانی", "دینار مقدونیه",
+              "دینار صربستان", "روبل بلاروس",
+              "lari", "lek", "denar",
+              "gel", "mkd", "rsd", "byn",
+              "₾",
+              // BAM/MGA/MRU/STN/AOA/MZN/ZMW named no currency.
+              // Bare مارک is a brand and bare "mark" a generic
+              // word, so only qualified forms here, like درام;
+              // اریاری is the folded spelling of آریاری. Bare
+              // کواچا/kwacha is Zambia and Malawi both.
+              "مارک بوسنیا", "اریاری", "اوگویا", "دوبرا",
+              "کوانزا", "متیکال", "کواچا",
+              "convertible mark", "ariary", "ouguiya",
+              "dobra", "kwanza", "metical", "kwacha",
+              "bam", "mga", "mru", "stn", "aoa", "mzn", "zmw",
+              // MWK/GHS/NGN/ETB/GMD/BWP named no currency.
+              // Bare سدی hides in اسدی, bare بیر in بیرون,
+              // bare پولا in پولاد, so only qualified Dari
+              // forms here, like درام; نایرا/دالاسی and the
+              // English names are unambiguous. کواچا above
+              // already covers کواچا مالاوی as a choice.
+              "سدی غنا", "نایرا", "بیر اتیوپیا", "دالاسی",
+              "پولا بوتسوانا",
+              "cedi", "naira", "birr", "dalasi", "pula",
+              "mwk", "ghs", "ngn", "etb", "gmd", "bwp",
+              // SDG/SSP/LSL/SZL/ERN/CVE/BRL + dollar
+              // qualifiers named none / collapsed into
+              // GBP/USD/IRR. Folded spellings: رئال is ریال,
+              // برونئی is برونیی. Bare لوتی needs لسوتو;
+              // English bare "real" is the adjective.
+              "لوتی لسوتو", "لیلانگنی", "ناکفا", "اسکودو",
+              "ریال برزیل",
+              "loti", "maloti", "lilangeni", "emalangeni",
+              "nakfa", "escudo", "brazilian real",
+              "sdg", "ssp", "lsl", "szl", "ern", "cve", "brl",
+              "xcd", "fjd", "ttd", "bbd", "bsd", "bzd",
+              "bnd", "kyd",
+              // GYD/LRD/NAD/SBD/SRD dollars collapsed into
+              // USD, FKP/GIP/SHP pounds into GBP, MUR/SCR
+              // rupees into PKR; ZWG named none. Bare طلا
+              // is gold metal, so only qualified ZWG forms.
+              "دالر گویانا", "دالر لیبریا", "دالر نامیبیا",
+              "دالر جزایر سلیمان", "دالر سورینام",
+              "زیگ زیمبابوی", "دالر زیمبابوی",
+              "پوند فالکلند", "پوند جبل الطارق",
+              "پوند سنت هلنا",
+              "روپیه موریس", "روپیه سیشل",
+              "guyanese dollar", "liberian dollar",
+              "namibian dollar", "solomon islands dollar",
+              "surinamese dollar", "zimbabwe gold",
+              "falkland pound", "gibraltar pound",
+              "saint helena pound",
+              "mauritian rupee", "seychellois rupee",
+              "gyd", "lrd", "nad", "sbd", "srd", "zwg",
+              "fkp", "gip", "shp", "mur", "scr",
+              // Latin-American qualifiers collapsed into
+              // generic PESO or named none. Bare سول/کولون/
+              // فلورین/کوردوبا are traps, qualified only.
+              "پزو کوبا", "پزو دومینیکن", "پزو اروگویه",
+              "کتزال", "سول پرو", "بولیویانو",
+              "گوارانی پاراگویه", "کولون کاستاریکا",
+              "بالبوا پاناما", "لمپیرا",
+              "کوردوبا نیکاراگویه", "گورد هاییتی",
+              "فلورین اروبا",
+              "cuban peso", "dominican peso",
+              "uruguayan peso", "quetzal", "peruvian sol",
+              "boliviano", "guarani", "costa rican colon",
+              "panamanian balboa", "honduran lempira",
+              "nicaraguan cordoba", "haitian gourde",
+              "aruban florin",
+              "cup", "dop", "uyu", "gtq", "pen", "bob",
+              "pyg", "crc", "pab", "hnl", "nio", "htg",
+              "awg",
+              // VES + Asian unique names and the ISO
+              // remainder named none. Bare ریل (rail)/کیپ
+              // (cap)/گیلدر (historical Dutch) are traps,
+              // qualified Dari only, like درام.
+              "بولیوار", "ریل کامبوج", "کیپ لایوس", "کیات",
+              "توگریک", "نگولتروم", "روفیه", "تاکا",
+              "پاتاکا", "پانگا", "واتو وانواتو", "تالا",
+              "گیلدر انتیل",
+              "bolivar", "cambodian riel", "lao kip",
+              "kyat", "tugrik", "ngultrum", "rufiyaa",
+              "taka", "pataca", "paanga", "vatu", "tala",
+              "netherlands antillean guilder",
+              "ves", "khr", "lak", "mmk", "mnt", "btn",
+              "mvr", "bdt", "mop", "top", "vuv", "wst",
+              "ang",
+              // Circulating ISO remainder: BMD collapsed
+              // into USD, XCG/SVC/ILS/KPW/PGK/SLE named
+              // none. Folded: کارائیب is کاراییب, لئون is
+              // لیون. Bare English franc/krone/lira/ruble/
+              // manat/yen/won/tenge/somoni/riyal choices
+              // named no currency either.
+              "دالر برمودا", "گیلدر کاراییب",
+              "کولون السالوادور", "شیکل", "وون کره شمالی",
+              "کینا", "لیون", "لیون قدیم",
+              "bermudian dollar", "caribbean guilder",
+              "salvadoran colon", "shekel",
+              "north korean won", "kina", "leone",
+              "old leone", "franc", "krone", "krona",
+              "koruna", "lira", "ruble", "rouble",
+              "manat", "yen", "won", "tenge", "somoni",
+              "riyal",
+              "bmd", "xcg", "svc", "ils", "kpw", "pgk",
+              "sle", "sll", "₪",
+              "cad", "aud", "nzd", "hkd", "sgd",
+              "egp", "sar", "qar", "mad", "inr",
+              // Metal/historical codes: انس طلا/نقره named
+              // no currency, لیره قدیم/سدی قدیم collapsed
+              // into TRY/GHS. Bare طلا/نقره/gold/silver are
+              // the metal, never here. سوم ازبکی/قرقیزی
+              // adjective forms likewise named none.
+              "انس طلا", "انس نقره", "لیره قدیم",
+              "سدی قدیم", "سوم ازبکی", "سوم قرقیزی",
+              "gold ounce", "silver ounce",
+              "old turkish lira", "old ghana cedi",
+              "xau", "xag", "trl", "ghc",
+              // Historical DEM/FRF/ITL/VEB/ZWL + metals
+              // XPT/XPD named none / collapsed into CHF/
+              // TRY/VES/ZWG. Bare مارک/پلاتین/پالادیوم are
+              // brand/metal, never here. المان is folded
+              // آلمان.
+              "مارک المان", "مارک المانی", "فرانک فرانسه",
+              "فرانک فرانسوی", "لیره ایتالیا",
+              "لیره ایتالیایی", "بولیوار قدیم",
+              "دالر قدیم زیمبابوی", "انس پلاتین",
+              "انس پالادیوم",
+              "german mark", "deutsche mark",
+              "french franc", "italian lira",
+              "old bolivar", "old zimbabwe dollar",
+              "platinum ounce", "palladium ounce",
+              "dem", "frf", "itl", "veb", "zwl",
+              "xpt", "xpd",
+              // Pre-euro ESP/NLG/BEF/ATS/PTE/GRD + HRK/XDR
+              // named none or collapsed into CHF/SHILLING/
+              // CVE. Bare گیلدر/ویژه are traps, never here;
+              // پزتا/دراخما/کونا are unique names.
+              "پزتا", "گیلدر هالند", "گیلدر هالندی",
+              "فلورین هالند", "فرانک بلژیک", "فرانک بلژیکی",
+              "شیلینگ اتریش", "شیلینگ اتریشی",
+              "اسکودو پرتغال", "اسکودوی پرتغالی",
+              "دراخما", "کونا", "حق برداشت ویژه",
+              "peseta", "spanish peseta", "dutch guilder",
+              "netherlands guilder", "dutch florin",
+              "belgian franc", "austrian schilling",
+              "portuguese escudo", "drachma",
+              "greek drachma", "kuna", "croatian kuna",
+              "special drawing right",
+              "special drawing rights",
+              "esp", "nlg", "bef", "ats", "pte", "grd",
+              "hrk", "xdr", "sdr",
+              // Legacy FIM/IEP/LUF/MTL/CYP/SIT/SKK/EEK/
+              // LVL/LTL/SUR/CSK/ROL/BGL named none or
+              // collapsed into GBP/CHF/TRY/CZK/RUB/RON/
+              // BGN. Bare مارکا/پونت/punt are traps, never
+              // here; تولار/لاتس/لیتاس are unique names.
+              // Folded لئو قدیم is لیو قدیم.
+              "مارکا فنلند", "مارکای فنلندی", "پوند ایرلند",
+              "پوند ایرلندی", "پونت ایرلند",
+              "فرانک لوکزامبورگ", "فرانک لوکزامبورگی",
+              "لیره مالت", "لیره مالتی", "پوند قبرس",
+              "پوند قبرسی", "تولار", "کرون اسلواکی",
+              "کرون استونی", "کرون استونیایی", "لاتس",
+              "لیتاس", "روبل شوروی", "کرون چکسلواکی",
+              "لیو قدیم", "لف قدیم",
+              "finnish markka", "markka", "irish pound",
+              "irish punt", "luxembourg franc",
+              "maltese lira", "cyprus pound",
+              "cypriot pound", "tolar", "slovenian tolar",
+              "slovak koruna", "estonian kroon", "kroon",
+              "latvian lats", "lats", "lithuanian litas",
+              "litas", "soviet ruble", "soviet rouble",
+              "czechoslovak koruna", "old romanian leu",
+              "old leu", "old bulgarian lev", "old lev",
+              "fim", "iep", "luf", "mtl", "cyp", "sit",
+              "skk", "eek", "lvl", "ltl", "sur", "csk",
+              "rol", "bgl",
+              // Legacy ADF/ADP/YUM/YUD/RUR/BYB/BYR/TMM/
+              // MZM/AON/AOR/SDD/SRG/MGF named none or
+              // collapsed into CHF/ESP/DINAR/RUB/BYN/
+              // TMT/MZN/AOA. Folded: آندورا is اندورا,
+              // آنگولا is انگولا, ZWNJ is a space.
+              "فرانک اندورا", "فرانک اندورایی",
+              "پزتا اندورا", "پزتای اندورایی",
+              "دینار یوگسلاوی", "دینار قدیم یوگسلاوی",
+              "روبل قدیم", "روبل قدیم بلاروس",
+              "روبل بلاروس ۱۹۹۴", "منات قدیم ترکمنستان",
+              "متیکال قدیم", "کوانزا جدید",
+              "کوانزای جدید انگولا", "کوانزا تعدیل شده",
+              "کوانزای تعدیل شده انگولا", "دینار سودان",
+              "گیلدر سورینام", "فرانک ماداگاسکار",
+              "andorran franc", "andorran peseta",
+              "yugoslav dinar", "old yugoslav dinar",
+              "old ruble", "old russian ruble",
+              "old belarusian ruble",
+              "belarusian ruble 1994",
+              "old turkmen manat", "old metical",
+              "old mozambican metical", "new kwanza",
+              "novo kwanza", "kwanza reajustado",
+              "readjusted kwanza", "sudanese dinar",
+              "surinamese guilder", "malagasy franc",
+              "adf", "adp", "yum", "yud", "rur", "byb",
+              "byr", "tmm", "mzm", "aon", "aor", "sdd",
+              "srg", "mgf",
+              // Legacy AFA/ALK/AOK/YUN/YUR/VEF (all real
+              // ISO 4217 historic codes) collapsed into
+              // AFN/ALL/AOA/YUM/VES. Bare لک stays a trap;
+              // اصلاح‌شده folds to اصلاح شده.
+              "افغانی قدیم", "لک قدیم", "کوانزا قدیم",
+              "کوانزای قدیم", "دینار جدید یوگسلاوی",
+              "دینار اصلاح شده یوگسلاوی", "بولیوار قوی",
+              "old afghani", "old lek", "old albanian lek",
+              "old kwanza", "old angolan kwanza",
+              "yugoslav new dinar", "new yugoslav dinar",
+              "yugoslav reformed dinar",
+              "reformed yugoslav dinar", "bolivar fuerte",
+              "bolívar fuerte",
+              "afa", "alk", "aok", "yun", "yur", "vef",
               "€", "£" };
         private static readonly HashSet<string> MoneyValueTokens =
             new HashSet<string>(StringComparer.Ordinal)
@@ -234,17 +774,69 @@ namespace OMNIX.Core.Agent.Database
                    DatabaseSpecParser.FoldKey(b ?? "");
         }
 
+        /// <summary>Arabic-keyboard spellings are the same Dari words:
+        /// ي/ك/ة/ى fold to ی/ک/ه/ی (برگشتي entered every total because
+        /// exclusion matched only برگشتی), and NBSP/ZWSP are word
+        /// boundaries like space (لغو شده typed with NBSP).</summary>
+        internal static string FoldFa(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return text ?? "";
+            var chars = text.ToCharArray();
+            for (int i = 0; i < chars.Length; i++)
+            {
+                switch (chars[i])
+                {
+                    case 'ي': case 'ى': case 'ئ': chars[i] = 'ی'; break;
+                    // Hamza/madda spellings are the same Dari words:
+                    // تایید نشده (hamza-less, the common typing) matched
+                    // no excluded entry, so rejected+pending rows
+                    // entered every money total.
+                    case 'أ': case 'إ': case 'آ': case 'ٱ':
+                        chars[i] = 'ا'; break;
+                    case 'ؤ': chars[i] = 'و'; break;
+                    case 'ك': chars[i] = 'ک'; break;
+                    case 'ة': chars[i] = 'ه'; break;
+                    case '\u00A0': case '\u200B': case '\u200C': case '\u200D':
+                    case '\t': chars[i] = ' '; break;
+                }
+            }
+            return new string(chars);
+        }
+
         /// <summary>One status choice is cancelled-like: folded
         /// exact, or the cancelled word followed by a qualifier
         /// (لغو‌شده توسط مشتری, Cancelled by user). Word-boundary
         /// prefix only, so ردیف/مردود never match رد.</summary>
+        // Choice vocabulary recurs across compiles; the
+        // fold+scan per choice was a fifth of a catalogue
+        // compile. Bounded cache, exact result.
+        private static readonly System.Collections.Generic
+            .Dictionary<string, bool> ExcludedChoiceCache =
+            new System.Collections.Generic
+                .Dictionary<string, bool>();
+
         private static bool IsExcludedChoice(string choice)
         {
+            string key = choice ?? "";
+            bool cached;
+            lock (ExcludedChoiceCache)
+                if (ExcludedChoiceCache.TryGetValue(key,
+                        out cached)) return cached;
+            bool result = IsExcludedChoiceCore(choice);
+            lock (ExcludedChoiceCache)
+                if (ExcludedChoiceCache.Count < 8192)
+                    ExcludedChoiceCache[key] = result;
+            return result;
+        }
+
+        private static bool IsExcludedChoiceCore(string choice)
+        {
             string f = Fold((choice ?? "").Trim());
+            string c = f;
             if (f.Length == 0) return false;
-            foreach (string v in ExcludedValues)
+            foreach (string v in FoldedExcludedValues)
             {
-                string fv = Fold(v);
+                string fv = v;
                 if (f == fv) return true;
                 if (f.StartsWith(fv) &&
                     f.Length > fv.Length &&
@@ -266,8 +858,55 @@ namespace OMNIX.Core.Agent.Database
                         continue;
                     return true;
                 }
+                // Concatenated ـشده and adjective ـی/ـای/ـیی
+                // typings of the same stems (مسدودشده، توقیفی،
+                // استعفایی): the suffix must end the word or
+                // meet a boundary, so ردیف never matches رد.
+                if (c.Length > v.Length &&
+                    c.StartsWith(v, StringComparison.OrdinalIgnoreCase))
+                {
+                    string rest = c.Substring(v.Length);
+                    // ـگردیده/ـگردید concatenated typings too
+                    // (لغوگردیده); نشده is negation (لغونشده =
+                    // NOT cancelled) and must never join here.
+                    foreach (string suffix in
+                        new[] { "شده", "گردیده", "گردید",
+                                "یی", "ای", "ی" })
+                    {
+                        if (!rest.StartsWith(suffix,
+                                StringComparison.Ordinal))
+                            continue;
+                        int end = suffix.Length;
+                        if (end >= rest.Length ||
+                            rest[end] == ' ' || rest[end] == '-' ||
+                            rest[end] == '(' || rest[end] == '،' ||
+                            rest[end] == ',' || rest[end] == ':' ||
+                            rest[end] == ';' || rest[end] == '/')
+                            return true;
+                    }
+                }
             }
             return false;
+        }
+
+        /// <summary>One choice names a currency: exact, or containing
+        /// the currency word (دالر آمریکا, USD ($)) — weak models write
+        /// those, and exact-only matching summed افغانی+دالر together.</summary>
+        public static bool IsCurrencyChoice(string choice)
+        {
+            string c = FoldFa(choice).Trim();
+            if (c.Length == 0) return false;
+            // ALL is the Albanian lek code AND the English word
+            // "all": only the uppercase token names the currency.
+            if (Regex.IsMatch(choice ?? "",
+                    @"(?<![A-Za-z])ALL(?![A-Za-z])"))
+                return true;
+            // Latin codes need word boundaries (try inside entry,
+            // eur inside European are not currencies); Persian
+            // words keep substring matching (دالر آمریکا).
+            return CurrencyValues.Any(v => v.All(ch => ch < 128)
+                ? ContainsCurrencyWord(c, v)
+                : c.IndexOf(v, StringComparison.OrdinalIgnoreCase) >= 0);
         }
 
         /// <summary>Excluded (cancelled-like) choices of one field, or empty.</summary>
@@ -280,46 +919,113 @@ namespace OMNIX.Core.Agent.Database
             // request is not yet money. Dari forms تأیید‌شده/ردشده/
             // در انتظار تأیید are the common spellings; تأیید نشده is
             // rejected, never the approval.
-            bool approval = field.Choices.Any(c =>
+            bool marker = field.Choices.Any(c =>
                 {
-                    string t = (c ?? "").Trim();
+                    string t = FoldFa(c).Trim();
                     return !t.Contains("نشده") &&
-                        (t.Contains("تأیید") || t.Contains("منظور") ||
+                        !t.Contains("نشد") &&
+                        !t.Contains("نگردید") &&
+                        (t.Contains("تایید") || t.Contains("منظور") ||
                          t.IndexOf("approved",
                              StringComparison.OrdinalIgnoreCase) >= 0);
-                }) && field.Choices.Any(IsExcludedChoice);
+                });
+            // منتظر تأیید / awaiting approval names the approval
+            // workflow itself, even with no رد choice beside it.
+            bool approval = marker &&
+                (field.Choices.Any(IsExcludedChoice) ||
+                 field.Choices.Any(c => IsPendingChoice(c) &&
+                     (FoldFa(c).Contains("تایید") ||
+                      FoldFa(c).Contains("منظور") ||
+                      (c ?? "").IndexOf("approval",
+                          StringComparison.OrdinalIgnoreCase) >= 0)));
             if (approval)
                 foreach (string c in field.Choices)
-                    if (((c ?? "").Trim().StartsWith("در انتظار",
-                             StringComparison.Ordinal) ||
-                         (c ?? "").Trim().StartsWith("pending",
-                             StringComparison.OrdinalIgnoreCase)) &&
-                        !found.Contains(c))
+                    if (IsPendingChoice(c) && !found.Contains(c))
                         found.Add(c);
             return found.ToArray();
+        }
+
+        /// <summary>ISO minor unit is 3 (fils/baisa): stored
+        /// rounding and display must keep the third decimal.</summary>
+        public static bool IsThreeDecimalCurrency(string code)
+        {
+            // DINAR = bare دینار, country unknown: most dinars
+            // are 3-decimal, and rounding to 3 never loses a
+            // 2-decimal dinar, so keep fils rather than guess.
+            return code == "OMR" || code == "KWD" || code == "BHD" ||
+                   code == "JOD" || code == "IQD" || code == "TND" ||
+                   code == "LYD" || code == "DINAR";
+        }
+
+        /// <summary>ISO minor unit is 0: display must not show
+        /// .00 fractions stored rounding can never hold.</summary>
+        public static bool IsWholeUnitCurrency(string code)
+        {
+            return code == "JPY" || code == "KRW" ||
+                   code == "XAF" || code == "XOF" ||
+                   code == "ISK" || code == "DJF" ||
+                   code == "KMF" || code == "BIF" ||
+                   code == "RWF" || code == "GNF" ||
+                   code == "XPF" || code == "CLP" ||
+                   code == "UGX" || code == "VND" ||
+                   code == "PYG" || code == "VUV" ||
+                   // Pre-euro whole-unit exponents.
+                   code == "ESP" || code == "BEF" ||
+                   code == "PTE" || code == "GRD" ||
+                   // Legacy whole-unit exponents.
+                   code == "LUF" || code == "ROL" ||
+                   code == "BGL" ||
+                   // Legacy whole-unit exponents.
+                   code == "ADP" || code == "BYR" ||
+                   code == "AON" || code == "AOR" ||
+                   code == "MGF";
+        }
+
+        /// <summary>Pending forms in either language: در انتظار /
+        /// منتظر / در حال بررسی / تحت بررسی, pending / awaiting /
+        /// under review. Only excluded inside an approval flow
+        /// (see ExcludedValuesFor); a plain order's در حال بررسی
+        /// keeps counting.</summary>
+        private static bool IsPendingChoice(string choice)
+        {
+            string t = FoldFa(choice).Trim();
+            if (t.StartsWith("در انتظار", StringComparison.Ordinal) ||
+                t.StartsWith("منتظر", StringComparison.Ordinal) ||
+                t.StartsWith("در حال بررسی", StringComparison.Ordinal) ||
+                t.StartsWith("تحت بررسی", StringComparison.Ordinal))
+                return true;
+            string raw = (choice ?? "").Trim();
+            return raw.StartsWith("pending",
+                       StringComparison.OrdinalIgnoreCase) ||
+                   raw.StartsWith("awaiting",
+                       StringComparison.OrdinalIgnoreCase) ||
+                   raw.StartsWith("under review",
+                       StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>Known excluded/pending vocabulary in either
         /// language (exact list entry or pending form).</summary>
         public static bool IsKnownExcludedValue(string value)
         {
-            string v = (value ?? "").Trim();
+            string v = FoldFa(value).Trim();
             if (v.Length == 0) return false;
-            if (ExcludedValues.Any(e => string.Equals(e, v,
+            if (ExcludedValues.Any(e => string.Equals(FoldFa(e), v,
                     StringComparison.OrdinalIgnoreCase))) return true;
-            return v.StartsWith("در انتظار", StringComparison.Ordinal) ||
-                v.StartsWith("pending", StringComparison.OrdinalIgnoreCase);
+            return IsPendingChoice(value);
         }
 
         private static bool IsStatusLike(DbField field)
         {
-            return field.Key == "status" || field.Key == "state" ||
-                field.Key.EndsWith("_status") ||
-                field.Key.EndsWith("_state") ||
-                field.Key == "approved" ||
-                Fold(field.Label ?? "").Contains("حالت") ||
-                Fold(field.Label ?? "").Contains("وضعیت") ||
-                Fold(field.Label ?? "").Contains("اجراات");
+            if (field == null) return false;
+            string key = field.Key ?? "";
+            string label = Fold(field.Label ?? "");
+            return key == "status" || key == "state" ||
+                key == "approved" ||
+                key.EndsWith("_status", StringComparison.Ordinal) ||
+                key.EndsWith("_state", StringComparison.Ordinal) ||
+                label.Contains("حالت") || label.Contains("وضعیت") ||
+                label.Contains("اجراات") || label.Contains("status") ||
+                label.Contains("state");
         }
 
         /// <summary>ALL status fields + their excluded values. An entity can
@@ -355,7 +1061,12 @@ namespace OMNIX.Core.Agent.Database
             foreach (var pair in ExcludedStatusFields(entity))
             {
                 var token = row[pair.Key.Key];
+                // Raw compare: the exclusion criteria "<>لغو"
+                // is space-significant in Excel, so a padded
+                // status cell is NOT excluded there; trimming
+                // here excluded it in every mirror (db0137d27).
                 if (token != null && pair.Value.Any(v =>
+                        token.ToString() == token.ToString().Trim() &&
                         FoldEquals(token.ToString(), v)))
                     return true;
             }
@@ -363,28 +1074,56 @@ namespace OMNIX.Core.Agent.Database
         }
 
         /// <summary>Currency choice field, or null when single-currency.</summary>
-        public static bool IsCurrencyChoice(string choice)
-        {
-            string c = (choice ?? "").Trim();
-            if (c.Length == 0) return false;
-            return CurrencyValues.Any(v =>
-                Fold(c).Contains(Fold(v)));
-        }
-
         public static DbField CurrencyField(DbEntity entity)
         {
             if (entity == null || entity.Fields == null) return null;
             foreach (var field in entity.Fields)
             {
-                if (field.Type != "choice" || field.Choices == null) continue;
-                // Two currency choices ARE a currency field whatever
-                // a weak model keyed/labelled it (unit / نوع پول / ارز
-                // escaped the old key+label gate and AFN+USD summed).
-                // Contained, not whole-string: دالر امریکایی / USD $
-                // are still دالر/USD rows.
-                int known = field.Choices.Count(c =>
-                    CurrencyValues.Any(v =>
-                        Fold(c).Contains(Fold(v))));
+                if (field == null || field.Type != "choice" ||
+                    field.Choices == null) continue;
+                bool currencyLike = field.Key == "currency" ||
+                    (field.Key ?? "").StartsWith("currency",
+                        StringComparison.Ordinal) ||
+                    field.Key == "money_type" || field.Key == "arz" ||
+                    (field.Key ?? "").StartsWith("arz_",
+                        StringComparison.Ordinal) ||
+                    (field.Key ?? "").StartsWith("curr",
+                        StringComparison.Ordinal) ||
+                    (field.Label ?? "").Contains("اسعار") ||
+                    (field.Label ?? "").Contains("پول") ||
+                    (field.Label ?? "").Contains("واحد پول") ||
+                    (field.Label ?? "").Contains("نوع پول") ||
+                    (field.Label ?? "").Trim() == "ارز" ||
+                    (field.Label ?? "").Contains("نوع ارز") ||
+                    (field.Label ?? "").ToLowerInvariant().Contains("currency");
+                // Two unambiguous known currencies in the choices
+                // are a dimension whatever the key/label wording
+                // (pay_currency labelled نوع پرداخت added افغانی
+                // and دالر in one SUM). نقد/قرضی names no known
+                // currency and stays a payment kind.
+                var choiceCodes = field.Choices
+                    .SelectMany(c => CurrenciesNamedInLabel(c))
+                    .Distinct(StringComparer.Ordinal).Count();
+                if (choiceCodes >= 2) return field;
+                if (!currencyLike) continue;
+                // Synonym choices for ONE currency (افغانی/AFN,
+                // دالر/USD) are not a dimension: splitting totals
+                // per spelling showed each row only part of the
+                // same money. Every choice must name exactly the
+                // same single currency to collapse; an unlisted
+                // second currency (افغانی/وان) still splits.
+                var distinctChoices = field.Choices
+                    .Select(c => (c ?? "").Trim())
+                    .Where(c => c.Length > 0)
+                    .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                if (distinctChoices.Count >= 2 &&
+                    distinctChoices.All(c =>
+                        CurrenciesNamedInLabel(c).Length == 1) &&
+                    distinctChoices
+                        .SelectMany(c => CurrenciesNamedInLabel(c))
+                        .Distinct(StringComparer.Ordinal).Count() == 1)
+                    continue;
+                int known = field.Choices.Count(IsCurrencyChoice);
                 if (known >= 2) return field;
                 // Explicitly a currency field (ارز / واحد پول / key
                 // currency) with 2+ distinct choices and at least one
@@ -403,12 +1142,851 @@ namespace OMNIX.Core.Agent.Database
 
         private static readonly string[] UnitValues =
         {
-            "دانه", "کیلو", "سیر", "چارک", "پاو", "کارتن", "بوجی",
-            "لیتر", "متر", "پته", "بوتل", "بسته", "گرام", "تن",
-            "piece", "pieces", "kg", "seer", "charak", "carton",
-            "sack", "litre", "liter", "metre", "meter", "pack",
-            "bottle", "gram", "grams", "tonne", "box", "bag"
+            "کیلو", "کیلوگرام", "سیر", "چارک", "پاو", "کارتن", "دانه", "عدد", "لیتر", "بسته",
+            "بوجی", "پته", "بوتل", "متر", "گرام", "گرم", "تن", "گالن", "جوره", "جفت",
+            "خروار", "جریب", "قیراط", "بسوه",
+            "kg", "litre", "liter", "piece", "pieces", "carton", "sack", "seer",
+            "charak", "metre", "meter", "gram", "grams", "tonne", "gallon", "pack",
+            "bottle", "pair", "box", "bag"
         };
+
+        // fa/en spellings of the same measurement unit.
+        private static string CanonicalUnit(string choice)
+        {
+            string c = FoldFa(choice).Trim().ToLowerInvariant();
+            switch (c)
+            {
+                case "کیلو": case "کیلوگرام": case "kg": return "kg";
+                case "سیر": case "seer": return "seer";
+                case "چارک": case "charak": return "charak";
+                case "کارتن": case "carton": return "carton";
+                case "دانه": case "عدد": case "piece": case "pieces": return "piece";
+                case "لیتر": case "litre": case "liter": return "litre";
+                case "بسته": case "pack": return "pack";
+                case "بوجی": case "sack": return "sack";
+                case "بوتل": case "bottle": return "bottle";
+                case "متر": case "metre": case "meter": return "metre";
+                case "گرام": case "گرم": case "gram": case "grams": return "gram";
+                case "تن": case "tonne": return "tonne";
+                case "گالن": case "gallon": return "gallon";
+                case "جوره": case "جفت": case "pair": return "pair";
+                default: return null;
+            }
+        }
+
+        /// <summary>Canonical key when a choice is EXACTLY one
+        /// currency/unit synonym spelling (افغانی/AFN, کیلو/kg), else
+        /// null. Beside another dimension value (افغانی/AFN/دالر) the
+        /// per-choice totals split per spelling and the افغانی total
+        /// silently missed AFN rows; Normalize collapses synonyms to
+        /// the first spelling. Qualified choices (نقد افغانی) are not
+        /// pure synonyms and stay distinct.</summary>
+        public static string CanonicalDimensionChoice(string choice)
+        {
+            // ALL (lek) vs all (the English word): case decides,
+            // before the lowercasing below erases it. Bare لاری
+            // (truck) / لک (spot) are likewise never canonical.
+            if ((choice ?? "").Trim() == "ALL") return "cur:ALL";
+            string c = FoldFa(choice).Trim().ToLowerInvariant();
+            switch (c)
+            {
+                case "افغانی": case "afn": case "afghani": case "؋":
+                    return "cur:AFN";
+                case "دالر": case "دلار": case "usd": case "dollar":
+                case "$": return "cur:USD";
+                case "کلدار": case "روپیه": case "pkr": case "rupee":
+                    return "cur:PKR";
+                case "یورو": case "eur": case "euro": case "€":
+                    return "cur:EUR";
+                case "درهم": case "aed": case "dirham":
+                    return "cur:AED";
+                case "پوند": case "gbp": case "pound": case "£":
+                    return "cur:GBP";
+                case "تومان": case "toman": return "cur:IRT";
+                case "ریال": case "rial": return "cur:IRR";
+                case "ریال عمان": case "omr": return "cur:OMR";
+                case "دینار کویت": case "kwd": return "cur:KWD";
+                case "دینار بحرین": case "bhd": return "cur:BHD";
+                case "دینار اردن": case "jod": return "cur:JOD";
+                case "دینار عراق": case "iqd": return "cur:IQD";
+                case "دینار تونس": case "tnd": return "cur:TND";
+                case "دینار لیبیا": case "lyd": return "cur:LYD";
+                // Bare ambiguous names are their own currency,
+                // never a guessed country (دینار != دینار کویت).
+                case "دینار": case "dinar": return "cur:DINAR";
+                case "دینار الجزایر": case "dzd": return "cur:DZD";
+                case "ریال یمن": case "yer": return "cur:YER";
+                case "پوند لبنان": case "لیره لبنان": case "lbp":
+                    return "cur:LBP";
+                case "پوند سوریه": case "لیره سوریه": case "syp":
+                    return "cur:SYP";
+                case "دالر تایوان": case "twd": return "cur:TWD";
+                case "دالر جامائیکا": case "jmd": return "cur:JMD";
+                case "روپیه سریلانکا": case "lkr": return "cur:LKR";
+                case "روپیه نپال": case "npr": return "cur:NPR";
+                case "فرانک": case "chf": return "cur:CHF";
+                case "لیره": case "لیره ترکیه": case "try":
+                    return "cur:TRY";
+                case "روبل": case "rub": return "cur:RUB";
+                case "تنگه": case "kzt": return "cur:KZT";
+                case "سومونی": case "tjs": return "cur:TJS";
+                case "ین": case "ین ژاپن": case "jpy":
+                    return "cur:JPY";
+                case "وون": case "وون کره": case "krw":
+                    return "cur:KRW";
+                case "منات": return "cur:MANAT";
+                case "منات اذربایجان": case "azn": return "cur:AZN";
+                case "منات ترکمنستان": case "tmt": return "cur:TMT";
+                case "سوم ازبکستان": case "uzs": return "cur:UZS";
+                case "سوم قرقیزستان": case "kgs": return "cur:KGS";
+                case "فرانک افریقای مرکزی": case "xaf":
+                    return "cur:XAF";
+                case "فرانک افریقای غربی": case "xof":
+                    return "cur:XOF";
+                case "درام ارمنستان": case "درام ارمنی":
+                case "amd": case "dram": return "cur:AMD";
+                case "کرون": return "cur:KRONE";
+                case "کرون سوید": case "sek": return "cur:SEK";
+                case "کرون نروژ": case "nok": return "cur:NOK";
+                case "کرون دانمارک": case "dkk": return "cur:DKK";
+                case "کرون چک": case "czk": return "cur:CZK";
+                case "کرون ایسلند": case "isk": return "cur:ISK";
+                case "فرانک کنگو": case "cdf": return "cur:CDF";
+                case "فرانک جیبوتی": case "djf": return "cur:DJF";
+                case "فرانک کومور": case "فرانک جزایر قمر":
+                case "kmf": return "cur:KMF";
+                case "فرانک بوروندی": case "bif": return "cur:BIF";
+                case "فرانک رواندا": case "rwf": return "cur:RWF";
+                case "فرانک گینه": case "gnf": return "cur:GNF";
+                case "فرانک اقیانوسیه": case "xpf":
+                    return "cur:XPF";
+                case "پزو": case "peso": return "cur:PESO";
+                case "پزو مکزیک": case "mxn": return "cur:MXN";
+                case "پزو فیلیپین": case "php": return "cur:PHP";
+                case "پزو شیلی": case "clp": return "cur:CLP";
+                case "پزو کلمبیا": case "cop": return "cur:COP";
+                case "پزو ارژانتین": case "ars": return "cur:ARS";
+                case "شیلینگ": case "shilling":
+                    return "cur:SHILLING";
+                case "شیلینگ کنیا": case "kes": return "cur:KES";
+                case "شیلینگ اوگاندا": case "ugx":
+                    return "cur:UGX";
+                case "شیلینگ تانزانیا": case "tzs":
+                    return "cur:TZS";
+                case "شیلینگ سومالیا": case "شیلینگ سومالی":
+                case "sos": return "cur:SOS";
+                // Folded لئو is لیو.
+                case "لیو": case "leu": return "cur:LEU";
+                case "لیو رومانیا": case "لیو رومانی":
+                case "ron": return "cur:RON";
+                case "لیو مولداوی": case "لیو مولداویا":
+                case "mdl": return "cur:MDL";
+                case "رند": case "رند افریقای جنوبی":
+                case "rand": case "zar": return "cur:ZAR";
+                case "بات": case "بات تایلند":
+                case "baht": case "thb": case "฿":
+                    return "cur:THB";
+                case "دونگ": case "دونگ ویتنام":
+                case "dong": case "vnd": case "₫":
+                    return "cur:VND";
+                case "رینگیت": case "رینگیت مالیزیا":
+                case "ringgit": case "myr": return "cur:MYR";
+                case "روپیه اندونزیا": case "روپیه اندونزی":
+                case "rupiah": case "idr": return "cur:IDR";
+                case "گریونا": case "گریونا اوکراین":
+                case "hryvnia": case "uah": case "₴":
+                    return "cur:UAH";
+                case "فورینت": case "فورینت مجارستان":
+                case "forint": case "huf": return "cur:HUF";
+                case "زلوتی": case "زلوتی پولند":
+                case "zloty": case "pln": case "zł":
+                    return "cur:PLN";
+                case "لف": case "لف بلغاریا":
+                case "lev": case "bgn": return "cur:BGN";
+                case "لاری گرجستان": case "لاری گرجی":
+                case "lari": case "gel": case "₾":
+                    return "cur:GEL";
+                // Folded آلبانی is البانی.
+                case "لک البانی": case "lek":
+                    return "cur:ALL";
+                case "دینار مقدونیه":
+                case "دینار مقدونیه شمالی":
+                case "denar": case "mkd": return "cur:MKD";
+                case "دینار صربستان": case "rsd":
+                    return "cur:RSD";
+                case "روبل بلاروس": case "byn":
+                    return "cur:BYN";
+                // Bare مارک (brand) / "mark" are never canonical.
+                case "مارک بوسنیا": case "convertible mark":
+                case "bam": return "cur:BAM";
+                // Folded آریاری is اریاری, آنگولا is انگولا,
+                // سائوتومه is سایوتومه.
+                case "اریاری": case "اریاری ماداگاسکار":
+                case "ariary": case "mga": return "cur:MGA";
+                case "اوگویا": case "اوگویا موریتانی":
+                case "ouguiya": case "mru": return "cur:MRU";
+                case "دوبرا": case "دوبرا سایوتومه":
+                case "dobra": case "stn": return "cur:STN";
+                case "کوانزا": case "کوانزا انگولا":
+                case "kwanza": case "aoa": return "cur:AOA";
+                case "متیکال": case "متیکال موزامبیک":
+                case "metical": case "mzn": return "cur:MZN";
+                case "کواچا زامبیا": case "zmw":
+                    return "cur:ZMW";
+                case "کواچا مالاوی": case "mwk":
+                    return "cur:MWK";
+                case "کواچا": case "kwacha":
+                    return "cur:KWACHA";
+                // Bare سدی/بیر/پولا are never canonical
+                // (اسدی/بیرون/پولاد traps); qualified Dari,
+                // English name and code are.
+                case "سدی غنا": case "cedi": case "ghs":
+                    return "cur:GHS";
+                case "نایرا": case "نایرا نایجریا":
+                case "naira": case "ngn": return "cur:NGN";
+                case "بیر اتیوپیا": case "birr": case "etb":
+                    return "cur:ETB";
+                case "دالاسی": case "دالاسی گامبیا":
+                case "dalasi": case "gmd": return "cur:GMD";
+                case "پولا بوتسوانا": case "pula": case "bwp":
+                    return "cur:BWP";
+                // Qualified variants CurrenciesNamedInLabel
+                // knew but canonical did not: دالر کانادا vs
+                // CAD split one currency per spelling.
+                // Folded: هنگ‌کنگ is هنگ کنگ, رئال is ریال,
+                // برونئی is برونیی.
+                case "دالر کانادا": case "دالر کانادایی":
+                case "cad": return "cur:CAD";
+                case "دالر استرالیا": case "دالر استرالیایی":
+                case "aud": return "cur:AUD";
+                case "دالر نیوزیلند": case "nzd":
+                    return "cur:NZD";
+                case "دالر هنگ کنگ": case "hkd":
+                    return "cur:HKD";
+                case "دالر سنگاپور": case "sgd":
+                    return "cur:SGD";
+                case "پوند مصر": case "پوند مصری":
+                case "egp": return "cur:EGP";
+                case "ریال سعودی": case "sar":
+                    return "cur:SAR";
+                case "ریال قطر": case "ریال قطری":
+                case "qar": return "cur:QAR";
+                case "درهم مراکش": case "mad":
+                    return "cur:MAD";
+                case "روپیه هند": case "روپیه هندی":
+                case "inr": return "cur:INR";
+                case "پوند سودان": case "پوند سودانی":
+                case "sdg": return "cur:SDG";
+                case "پوند سودان جنوبی": case "ssp":
+                    return "cur:SSP";
+                case "لوتی لسوتو": case "loti":
+                case "maloti": case "lsl": return "cur:LSL";
+                case "لیلانگنی": case "لیلانگنی اسواتینی":
+                case "lilangeni": case "emalangeni":
+                case "szl": return "cur:SZL";
+                case "ناکفا": case "ناکفا اریتره":
+                case "nakfa": case "ern": return "cur:ERN";
+                case "اسکودو": case "اسکودو کیپ ورد":
+                case "escudo": case "cve": return "cur:CVE";
+                // Bare ریال above stays IRR; bare "real"
+                // is the English adjective, never canonical.
+                case "ریال برزیل": case "brazilian real":
+                case "brl": return "cur:BRL";
+                case "دالر کاراییب شرقی": case "دالر کاراییب":
+                case "xcd": return "cur:XCD";
+                case "دالر فیجی": case "fjd":
+                    return "cur:FJD";
+                case "دالر ترینیداد": case "ttd":
+                    return "cur:TTD";
+                case "دالر باربادوس": case "bbd":
+                    return "cur:BBD";
+                case "دالر باهاما": case "bsd":
+                    return "cur:BSD";
+                case "دالر بلیز": case "bzd":
+                    return "cur:BZD";
+                case "دالر برونیی": case "bnd":
+                    return "cur:BND";
+                case "دالر کیمن": case "دالر جزایر کیمن":
+                case "kyd": return "cur:KYD";
+                // Folded: جبل‌الطارق is جبل الطارق. Bare طلا
+                // (gold metal) is never canonical.
+                case "دالر گویانا": case "gyd":
+                    return "cur:GYD";
+                case "دالر لیبریا": case "lrd":
+                    return "cur:LRD";
+                case "دالر نامیبیا": case "nad":
+                    return "cur:NAD";
+                case "دالر جزایر سلیمان": case "sbd":
+                    return "cur:SBD";
+                case "دالر سورینام": case "srd":
+                    return "cur:SRD";
+                case "زیگ زیمبابوی": case "دالر زیمبابوی":
+                case "zimbabwe gold": case "zwg":
+                    return "cur:ZWG";
+                case "پوند فالکلند": case "fkp":
+                    return "cur:FKP";
+                case "پوند جبل الطارق": case "gip":
+                    return "cur:GIP";
+                case "پوند سنت هلنا": case "shp":
+                    return "cur:SHP";
+                case "روپیه موریس": case "mur":
+                    return "cur:MUR";
+                case "روپیه سیشل": case "scr":
+                    return "cur:SCR";
+                // Folded: اروگوئه/پاراگوئه/نیکاراگوئه/هائیتی/
+                // بالبوآ/آروبا lose ئ/آ. Bare سول/کولون/فلورین/
+                // کوردوبا are never canonical.
+                case "پزو کوبا": case "cuban peso":
+                case "cup": return "cur:CUP";
+                case "پزو دومینیکن": case "dominican peso":
+                case "dop": return "cur:DOP";
+                case "پزو اروگویه": case "uruguayan peso":
+                case "uyu": return "cur:UYU";
+                case "کتزال": case "کتزال گواتمالا":
+                case "quetzal": case "gtq": return "cur:GTQ";
+                case "سول پرو": case "peruvian sol":
+                case "pen": return "cur:PEN";
+                case "بولیویانو": case "boliviano":
+                case "bob": return "cur:BOB";
+                case "گوارانی پاراگویه": case "guarani":
+                case "pyg": return "cur:PYG";
+                case "کولون کاستاریکا":
+                case "costa rican colon": case "crc":
+                    return "cur:CRC";
+                case "بالبوا پاناما": case "balboa":
+                case "pab": return "cur:PAB";
+                case "لمپیرا": case "لمپیرا هندوراس":
+                case "lempira":
+                case "hnl": return "cur:HNL";
+                case "کوردوبا نیکاراگویه":
+                case "nicaraguan cordoba": case "nio":
+                    return "cur:NIO";
+                case "گورد": case "گورد هاییتی":
+                case "gourde": case "htg": return "cur:HTG";
+                case "فلورین اروبا": case "aruban florin":
+                case "awg": return "cur:AWG";
+                // Folded: لائوس/ماکائو/آنتیل lose ئ/آ. Bare
+                // ریل/کیپ/گیلدر are never canonical.
+                case "بولیوار": case "بولیوار ونزویلا":
+                case "bolivar": case "ves": return "cur:VES";
+                case "ریل کامبوج": case "cambodian riel":
+                case "khr": return "cur:KHR";
+                case "کیپ لایوس": case "کیپ لاوس":
+                case "lao kip": case "lak": return "cur:LAK";
+                case "کیات": case "کیات میانمار":
+                case "kyat": case "mmk": return "cur:MMK";
+                case "توگریک": case "توگریک مغولستان":
+                case "tugrik": case "mnt": return "cur:MNT";
+                case "نگولتروم": case "نگولتروم بوتان":
+                case "ngultrum": case "btn": return "cur:BTN";
+                case "روفیه": case "روفیه مالدیو":
+                case "rufiyaa": case "mvr": return "cur:MVR";
+                case "تاکا": case "تاکا بنگلادش":
+                case "taka": case "bdt": return "cur:BDT";
+                case "پاتاکا": case "پاتاکا ماکایو":
+                case "pataca": case "mop": return "cur:MOP";
+                case "پانگا": case "پانگا تونگا":
+                case "paanga": case "top": return "cur:TOP";
+                case "واتو": case "واتو وانواتو":
+                case "vatu": case "vuv": return "cur:VUV";
+                case "تالا": case "تالا ساموا":
+                case "tala": case "wst": return "cur:WST";
+                case "گیلدر انتیل":
+                case "netherlands antillean guilder":
+                case "ang": return "cur:ANG";
+                // Circulating ISO remainder. Folded:
+                // کارائیب/اسرائیل/پاپوآ/لئون lose ئ/آ.
+                // Legacy SLL is its own currency (1000:1
+                // redenomination), never SLE.
+                case "دالر برمودا": case "bermudian dollar":
+                case "bermuda dollar":
+                case "bmd": return "cur:BMD";
+                case "گیلدر کاراییب":
+                case "caribbean guilder":
+                case "xcg": return "cur:XCG";
+                case "کولون السالوادور":
+                case "کولون ال سالوادور":
+                case "salvadoran colon":
+                case "salvadoran colón":
+                case "svc": return "cur:SVC";
+                case "شیکل": case "شیکل اسراییل":
+                case "shekel": case "israeli shekel":
+                case "new israeli shekel":
+                case "ils": case "₪": return "cur:ILS";
+                case "وون کره شمالی":
+                case "north korean won":
+                case "kpw": return "cur:KPW";
+                case "وون کره جنوبی":
+                case "south korean won": case "won":
+                    return "cur:KRW";
+                case "کینا": case "کینا پاپوا":
+                case "کینا پاپوا گینه نو": case "kina":
+                case "papua new guinea kina":
+                case "pgk": return "cur:PGK";
+                case "لیون": case "لیون سیرالیون":
+                case "leone": case "sierra leone leone":
+                case "sle": return "cur:SLE";
+                case "لیون قدیم": case "old leone":
+                case "sll": return "cur:SLL";
+                // CNY/yen/tenge/somoni/koruna named a
+                // currency in labels but canonicalised to
+                // nothing, splitting یوان from CNY.
+                case "یوان": case "یوان چین":
+                case "رنمینبی": case "yuan":
+                case "renminbi": case "chinese yuan":
+                case "cny": return "cur:CNY";
+                case "yen": return "cur:JPY";
+                case "tenge": return "cur:KZT";
+                case "somoni": return "cur:TJS";
+                case "koruna": case "czech koruna":
+                    return "cur:CZK";
+                // English qualified names split from their
+                // codes (Canadian dollar vs CAD, Saudi
+                // riyal named none); Dari qualified
+                // spellings of the generics likewise
+                // (دالر امریکا vs USD).
+                case "canadian dollar": return "cur:CAD";
+                case "australian dollar": return "cur:AUD";
+                case "new zealand dollar":
+                    return "cur:NZD";
+                case "hong kong dollar": return "cur:HKD";
+                case "singapore dollar": return "cur:SGD";
+                case "taiwan dollar":
+                case "taiwanese dollar": return "cur:TWD";
+                case "jamaican dollar": return "cur:JMD";
+                case "east caribbean dollar":
+                case "caribbean dollar": return "cur:XCD";
+                case "fijian dollar": return "cur:FJD";
+                case "trinidad and tobago dollar":
+                    return "cur:TTD";
+                case "barbadian dollar": return "cur:BBD";
+                case "bahamian dollar": return "cur:BSD";
+                case "belize dollar": return "cur:BZD";
+                case "brunei dollar": return "cur:BND";
+                case "cayman islands dollar":
+                    return "cur:KYD";
+                case "guyanese dollar": return "cur:GYD";
+                case "liberian dollar": return "cur:LRD";
+                case "namibian dollar": return "cur:NAD";
+                case "solomon islands dollar":
+                    return "cur:SBD";
+                case "surinamese dollar": return "cur:SRD";
+                case "zimbabwe dollar": return "cur:ZWG";
+                case "egyptian pound": return "cur:EGP";
+                case "lebanese pound":
+                case "lebanese lira": return "cur:LBP";
+                case "syrian pound":
+                case "syrian lira": return "cur:SYP";
+                case "sudanese pound": return "cur:SDG";
+                case "south sudanese pound":
+                    return "cur:SSP";
+                case "falkland pound":
+                case "falkland islands pound":
+                    return "cur:FKP";
+                case "gibraltar pound": return "cur:GIP";
+                case "saint helena pound":
+                    return "cur:SHP";
+                case "indian rupee": return "cur:INR";
+                case "sri lankan rupee": return "cur:LKR";
+                case "nepalese rupee": return "cur:NPR";
+                case "mauritian rupee": return "cur:MUR";
+                case "seychellois rupee": return "cur:SCR";
+                case "saudi rial": case "saudi riyal":
+                    return "cur:SAR";
+                case "qatari rial": case "qatari riyal":
+                    return "cur:QAR";
+                case "omani rial": case "omani riyal":
+                    return "cur:OMR";
+                case "yemeni rial": case "yemeni riyal":
+                    return "cur:YER";
+                case "iranian rial": case "iranian riyal":
+                    return "cur:IRR";
+                case "kuwaiti dinar": return "cur:KWD";
+                case "bahraini dinar": return "cur:BHD";
+                case "jordanian dinar": return "cur:JOD";
+                case "iraqi dinar": return "cur:IQD";
+                case "tunisian dinar": return "cur:TND";
+                case "libyan dinar": return "cur:LYD";
+                case "algerian dinar": return "cur:DZD";
+                case "serbian dinar": return "cur:RSD";
+                case "moroccan dirham": return "cur:MAD";
+                case "swiss franc": return "cur:CHF";
+                case "central african franc":
+                    return "cur:XAF";
+                case "west african franc":
+                    return "cur:XOF";
+                case "congolese franc": return "cur:CDF";
+                case "djiboutian franc": return "cur:DJF";
+                case "comorian franc": return "cur:KMF";
+                case "burundian franc": return "cur:BIF";
+                case "rwandan franc": return "cur:RWF";
+                case "guinean franc": return "cur:GNF";
+                case "cfp franc": return "cur:XPF";
+                case "swedish krona": return "cur:SEK";
+                case "norwegian krone": return "cur:NOK";
+                case "danish krone": return "cur:DKK";
+                case "icelandic krona": return "cur:ISK";
+                case "mexican peso": return "cur:MXN";
+                case "philippine peso": return "cur:PHP";
+                case "chilean peso": return "cur:CLP";
+                case "colombian peso": return "cur:COP";
+                case "argentine peso":
+                case "argentinian peso": return "cur:ARS";
+                case "kenyan shilling": return "cur:KES";
+                case "ugandan shilling": return "cur:UGX";
+                case "tanzanian shilling":
+                    return "cur:TZS";
+                case "somali shilling": return "cur:SOS";
+                case "romanian leu": return "cur:RON";
+                case "moldovan leu": return "cur:MDL";
+                case "azerbaijani manat":
+                case "azerbaijan manat": return "cur:AZN";
+                case "turkmen manat":
+                case "turkmenistan manat":
+                    return "cur:TMT";
+                case "uzbek som":
+                case "uzbekistani som": return "cur:UZS";
+                case "kyrgyz som": return "cur:KGS";
+                case "belarusian ruble":
+                case "belarusian rouble": return "cur:BYN";
+                case "russian ruble":
+                case "russian rouble": return "cur:RUB";
+                case "turkish lira": return "cur:TRY";
+                case "bosnian convertible mark":
+                    return "cur:BAM";
+                case "zambian kwacha": return "cur:ZMW";
+                case "malawian kwacha": return "cur:MWK";
+                case "دالر امریکا": case "دالر امریکایی":
+                    return "cur:USD";
+                case "ریال ایران": case "ریال ایرانی":
+                    return "cur:IRR";
+                case "درهم امارات": return "cur:AED";
+                case "پوند انگلیس": case "پوند انگلستان":
+                    return "cur:GBP";
+                case "روپیه پاکستان":
+                case "روپیه پاکستانی": return "cur:PKR";
+                // Folded سوئیس is سوییس (ئ -> ی).
+                case "فرانک سویس": case "فرانک سوییس":
+                    return "cur:CHF";
+                case "روبل روسیه": return "cur:RUB";
+                // Dari adjective forms split from their
+                // codes (دینار کویتی vs KWD). Folded:
+                // سوئیسی/سوئدی/آذربایجانی lose ئ/آ.
+                case "دینار کویتی": return "cur:KWD";
+                case "دینار بحرینی": return "cur:BHD";
+                case "دینار اردنی": return "cur:JOD";
+                case "دینار عراقی": return "cur:IQD";
+                case "دینار تونسی": return "cur:TND";
+                case "دینار لیبیایی": return "cur:LYD";
+                case "دینار الجزایری": return "cur:DZD";
+                case "ریال عمانی": return "cur:OMR";
+                case "ریال یمنی": return "cur:YER";
+                case "ریال عربستان": return "cur:SAR";
+                case "درهم اماراتی": return "cur:AED";
+                case "درهم مراکشی": return "cur:MAD";
+                case "پوند بریتانیا":
+                case "پوند بریتانیایی": return "cur:GBP";
+                case "پوند لبنانی": return "cur:LBP";
+                case "پوند سوری": return "cur:SYP";
+                case "لیره ترکی": return "cur:TRY";
+                case "لیره لبنانی": return "cur:LBP";
+                case "لیره سوری": return "cur:SYP";
+                case "روبل روسی": return "cur:RUB";
+                case "روبل بلاروسی": return "cur:BYN";
+                case "فرانک سوییسی": return "cur:CHF";
+                case "کرون سویدی": return "cur:SEK";
+                case "کرون نروژی": return "cur:NOK";
+                case "کرون دانمارکی": return "cur:DKK";
+                case "کرون چکی": return "cur:CZK";
+                case "کرون ایسلندی": return "cur:ISK";
+                case "منات اذربایجانی": return "cur:AZN";
+                case "منات ترکمنی": return "cur:TMT";
+                case "سوم ازبکی": return "cur:UZS";
+                case "سوم قرقیزی": return "cur:KGS";
+                case "تنگه قزاقستانی": return "cur:KZT";
+                case "سومونی تاجیکستانی": return "cur:TJS";
+                case "ین ژاپنی": return "cur:JPY";
+                case "یوان چینی": return "cur:CNY";
+                case "شیلینگ کنیایی": return "cur:KES";
+                case "پزو مکزیکی": return "cur:MXN";
+                case "دالر نیوزیلندی": return "cur:NZD";
+                case "دالر هنگ کنگی": return "cur:HKD";
+                case "دالر سنگاپوری": return "cur:SGD";
+                case "روپیه سریلانکایی": return "cur:LKR";
+                // Metal/historical codes. Bare طلا/نقره/
+                // gold/silver (the metal) never canonical.
+                case "انس طلا": case "طلای جهانی":
+                case "gold ounce":
+                case "troy ounce of gold":
+                case "xau": return "cur:XAU";
+                case "انس نقره": case "نقره جهانی":
+                case "silver ounce":
+                case "xag": return "cur:XAG";
+                case "لیره قدیم": case "لیره قدیم ترکیه":
+                case "old turkish lira":
+                case "trl": return "cur:TRL";
+                case "سدی قدیم": case "سدی قدیم غنا":
+                case "old ghana cedi":
+                case "old ghanaian cedi":
+                case "ghc": return "cur:GHC";
+                // Historical DEM/FRF/ITL/VEB/ZWL + metals
+                // XPT/XPD. Folded: آلمان is المان, جامائیکایی
+                // is جاماییکایی, آرژانتینی is ارژانتینی,
+                // لئو is لیو. Bare مارک/پلاتین/پالادیوم
+                // (brand/metal) never canonical.
+                case "مارک المان": case "مارک المانی":
+                case "german mark": case "deutsche mark":
+                case "dem": return "cur:DEM";
+                case "فرانک فرانسه": case "فرانک فرانسوی":
+                case "french franc":
+                case "frf": return "cur:FRF";
+                case "لیره ایتالیا": case "لیره ایتالیایی":
+                case "italian lira":
+                case "itl": return "cur:ITL";
+                case "بولیوار قدیم": case "old bolivar":
+                case "old venezuelan bolivar":
+                case "veb": return "cur:VEB";
+                case "دالر قدیم زیمبابوی":
+                case "old zimbabwe dollar":
+                case "zwl": return "cur:ZWL";
+                case "انس پلاتین": case "پلاتین جهانی":
+                case "platinum ounce":
+                case "xpt": return "cur:XPT";
+                case "انس پالادیوم": case "پالادیوم جهانی":
+                case "palladium ounce":
+                case "xpd": return "cur:XPD";
+                // More Dari adjective forms split from
+                // their codes (دالر تایوانی vs TWD).
+                case "دالر تایوانی": return "cur:TWD";
+                case "دالر جاماییکایی": return "cur:JMD";
+                case "دالر برمودایی": return "cur:BMD";
+                case "روپیه نپالی": return "cur:NPR";
+                case "روپیه اندونزیایی": return "cur:IDR";
+                case "دینار صربستانی": return "cur:RSD";
+                case "فرانک کنگویی": return "cur:CDF";
+                case "فرانک رواندایی": return "cur:RWF";
+                case "پزو فیلیپینی": return "cur:PHP";
+                case "پزو شیلیایی": return "cur:CLP";
+                case "پزو کلمبیایی": return "cur:COP";
+                case "پزو ارژانتینی": return "cur:ARS";
+                case "پزو کوبایی": return "cur:CUP";
+                case "شیلینگ اوگاندایی": return "cur:UGX";
+                case "شیلینگ تانزانیایی": return "cur:TZS";
+                case "شیلینگ سومالیایی": return "cur:SOS";
+                case "لیو رومانیایی": return "cur:RON";
+                case "لیو مولداوایی": return "cur:MDL";
+                case "سومونی تاجیکی": return "cur:TJS";
+                case "تنگه قزاقی": return "cur:KZT";
+                case "ین جاپانی": return "cur:JPY";
+                // Pre-euro ESP/NLG/BEF/ATS/PTE/GRD + HRK/
+                // XDR. Folded: آمریکایی is امریکایی,
+                // آلبانیایی is البانیایی, ونزوئلایی is
+                // ونزویلایی. Bare گیلدر/ویژه never canonical.
+                case "پزتا": case "پزتا اسپانیا":
+                case "پزتای اسپانیایی":
+                case "peseta": case "spanish peseta":
+                case "esp": return "cur:ESP";
+                case "گیلدر هالند": case "گیلدر هالندی":
+                case "فلورین هالند":
+                case "dutch guilder":
+                case "netherlands guilder":
+                case "dutch florin":
+                case "nlg": return "cur:NLG";
+                case "فرانک بلژیک": case "فرانک بلژیکی":
+                case "belgian franc":
+                case "bef": return "cur:BEF";
+                case "شیلینگ اتریش": case "شیلینگ اتریشی":
+                case "austrian schilling":
+                case "ats": return "cur:ATS";
+                case "اسکودو پرتغال": case "اسکودوی پرتغالی":
+                case "portuguese escudo":
+                case "pte": return "cur:PTE";
+                case "دراخما": case "دراخما یونان":
+                case "دراخمای یونانی":
+                case "drachma": case "greek drachma":
+                case "grd": return "cur:GRD";
+                case "کونا": case "کونا کرواسی":
+                case "کونای کرواسیایی":
+                case "kuna": case "croatian kuna":
+                case "hrk": return "cur:HRK";
+                case "حق برداشت ویژه":
+                case "special drawing right":
+                case "special drawing rights":
+                case "xdr": case "sdr": return "cur:XDR";
+                // More Dari adjective forms split from
+                // their codes (پوند انگلیسی vs GBP).
+                case "پوند انگلیسی": return "cur:GBP";
+                case "دالر فیجیایی": return "cur:FJD";
+                case "دالر باهامایی": return "cur:BSD";
+                case "دالر بلیزی": return "cur:BZD";
+                case "روپیه موریسی": return "cur:MUR";
+                case "روپیه سیشلی": return "cur:SCR";
+                case "پوند فالکلندی": return "cur:FKP";
+                case "کولون کاستاریکایی": return "cur:CRC";
+                case "فلورین اروبایی": return "cur:AWG";
+                case "لک البانیایی": return "cur:ALL";
+                case "تاکا بنگلادشی": return "cur:BDT";
+                case "کیات میانماری": return "cur:MMK";
+                case "بولیوار ونزویلایی": return "cur:VES";
+                case "بات تایلندی": return "cur:THB";
+                case "دونگ ویتنامی": return "cur:VND";
+                case "زلوتی لهستانی": return "cur:PLN";
+                case "لف بلغاری": return "cur:BGN";
+                case "رینگیت مالیزیایی": return "cur:MYR";
+                case "گریونای اوکراینی": return "cur:UAH";
+                case "فورینت مجستانی": return "cur:HUF";
+                // Legacy FIM..BGL. Folded: لئو قدیم is
+                // لیو قدیم, لئو مولداویایی is لیو مولداویایی,
+                // اسرائیلی is اسراییلی, پاپوآیی is پاپوایی.
+                // Bare مارکا/پونت/punt never canonical.
+                case "مارکا فنلند": case "مارکای فنلندی":
+                case "finnish markka": case "markka":
+                case "fim": return "cur:FIM";
+                case "پوند ایرلند": case "پوند ایرلندی":
+                case "پونت ایرلند": case "irish pound":
+                case "irish punt":
+                case "iep": return "cur:IEP";
+                case "فرانک لوکزامبورگ":
+                case "فرانک لوکزامبورگی":
+                case "luxembourg franc":
+                case "luxembourgish franc":
+                case "luf": return "cur:LUF";
+                case "لیره مالت": case "لیره مالتی":
+                case "maltese lira":
+                case "mtl": return "cur:MTL";
+                case "پوند قبرس": case "پوند قبرسی":
+                case "cyprus pound": case "cypriot pound":
+                case "cyp": return "cur:CYP";
+                case "تولار": case "تولار اسلوونی":
+                case "تولار اسلوونیایی":
+                case "tolar": case "slovenian tolar":
+                case "sit": return "cur:SIT";
+                case "کرون اسلواکی": case "slovak koruna":
+                case "skk": return "cur:SKK";
+                case "کرون استونی": case "کرون استونیایی":
+                case "estonian kroon": case "kroon":
+                case "eek": return "cur:EEK";
+                case "لاتس": case "لاتس لتونی":
+                case "لاتس لتونیایی": case "latvian lats":
+                case "lats": case "lvl": return "cur:LVL";
+                case "لیتاس": case "لیتاس لیتوانی":
+                case "لیتاس لیتوانیایی":
+                case "lithuanian litas": case "litas":
+                case "ltl": return "cur:LTL";
+                case "روبل شوروی": case "روبل اتحاد شوروی":
+                case "soviet ruble": case "soviet rouble":
+                case "sur": return "cur:SUR";
+                case "کرون چکسلواکی":
+                case "czechoslovak koruna":
+                case "csk": return "cur:CSK";
+                case "لیو قدیم": case "لیو قدیم رومانی":
+                case "لیو قدیم رومانیا":
+                case "old romanian leu": case "old leu":
+                case "rol": return "cur:ROL";
+                case "لف قدیم": case "لف قدیم بلغاریا":
+                case "لف قدیم بلغاری":
+                case "old bulgarian lev": case "old lev":
+                case "bgl": return "cur:BGL";
+                // Legacy ADF..MGF. Folded: آندورا is
+                // اندورا, آنگولا is انگولا, تعدیل‌شده is
+                // تعدیل شده.
+                case "فرانک اندورا": case "فرانک اندورایی":
+                case "andorran franc":
+                case "adf": return "cur:ADF";
+                case "پزتا اندورا": case "پزتای اندورایی":
+                case "andorran peseta":
+                case "adp": return "cur:ADP";
+                case "دینار یوگسلاوی":
+                case "yugoslav dinar":
+                case "yum": return "cur:YUM";
+                case "دینار قدیم یوگسلاوی":
+                case "old yugoslav dinar":
+                case "yud": return "cur:YUD";
+                case "روبل قدیم": case "روبل قدیم روسیه":
+                case "old ruble": case "old russian ruble":
+                case "old russian rouble":
+                case "rur": return "cur:RUR";
+                case "روبل قدیم بلاروس":
+                case "old belarusian ruble":
+                case "old belarusian rouble":
+                case "byr": return "cur:BYR";
+                case "روبل بلاروس ۱۹۹۴":
+                case "روبل بلاروس 1994":
+                case "belarusian ruble 1994":
+                case "byb": return "cur:BYB";
+                case "منات قدیم ترکمنستان":
+                case "old turkmen manat":
+                case "tmm": return "cur:TMM";
+                case "متیکال قدیم":
+                case "متیکال قدیم موزامبیک":
+                case "old metical":
+                case "old mozambican metical":
+                case "mzm": return "cur:MZM";
+                case "کوانزا جدید":
+                case "کوانزای جدید انگولا":
+                case "new kwanza": case "novo kwanza":
+                case "aon": return "cur:AON";
+                case "کوانزا تعدیل شده":
+                case "کوانزای تعدیل شده انگولا":
+                case "kwanza reajustado":
+                case "readjusted kwanza":
+                case "aor": return "cur:AOR";
+                case "دینار سودان": case "دینار سودانی":
+                case "sudanese dinar":
+                case "sdd": return "cur:SDD";
+                case "گیلدر سورینام":
+                case "گیلدر سورینامی":
+                case "surinamese guilder":
+                case "srg": return "cur:SRG";
+                case "فرانک ماداگاسکار":
+                case "malagasy franc":
+                case "mgf": return "cur:MGF";
+                // More Dari adjective forms split from
+                // their codes (روپیه نیپالی vs NPR).
+                case "روپیه نیپالی": return "cur:NPR";
+                case "فرانک جیبوتیایی": return "cur:DJF";
+                case "لیو مولداویایی": return "cur:MDL";
+                case "دینار مقدونیایی": return "cur:MKD";
+                case "مارک بوسنیایی": return "cur:BAM";
+                case "کواچا زامبیایی": return "cur:ZMW";
+                case "کواچا مالاویایی": return "cur:MWK";
+                case "سدی غنایی": return "cur:GHS";
+                case "بیر اتیوپیایی": return "cur:ETB";
+                case "پولا بوتسوانایی": return "cur:BWP";
+                case "اسکودو کیپ وردی": return "cur:CVE";
+                case "پوند جبل الطارقی": return "cur:GIP";
+                case "کولون السالوادوری": return "cur:SVC";
+                case "شیکل اسراییلی": return "cur:ILS";
+                case "کینا پاپوایی": return "cur:PGK";
+                case "لیون سیرالیونی": return "cur:SLE";
+                // Legacy AFA/ALK/AOK/YUN/YUR/VEF.
+                case "افغانی قدیم": case "old afghani":
+                case "afa": return "cur:AFA";
+                case "لک قدیم البانی": case "لک قدیم":
+                case "old albanian lek": case "old lek":
+                case "alk": return "cur:ALK";
+                case "کوانزای قدیم انگولا":
+                case "کوانزای قدیم": case "کوانزا قدیم":
+                case "old kwanza":
+                case "old angolan kwanza":
+                case "aok": return "cur:AOK";
+                case "دینار جدید یوگسلاوی":
+                case "yugoslav new dinar":
+                case "new yugoslav dinar":
+                case "yun": return "cur:YUN";
+                case "دینار اصلاح شده یوگسلاوی":
+                case "yugoslav reformed dinar":
+                case "reformed yugoslav dinar":
+                case "yur": return "cur:YUR";
+                case "بولیوار قوی":
+                case "بولیوار قوی ونزویلا":
+                case "bolivar fuerte":
+                case "bolívar fuerte":
+                case "vef": return "cur:VEF";
+            }
+            string unit = CanonicalUnit(choice);
+            return unit == null ? null : "unit:" + unit;
+        }
 
         /// <summary>Unit choice field (واحد: دانه/کیلو/لیتر…), or null
         /// when quantities share one unit. CurrencyField's twin:
@@ -421,6 +1999,7 @@ namespace OMNIX.Core.Agent.Database
             if (entity == null || entity.Fields == null) return null;
             foreach (var field in entity.Fields)
             {
+                if (field == null) continue;
                 // Typed choice unit, or the computed unit helper
                 // (autoFrom product.unit, choices carried for the
                 // split): both name the row's unit exactly.
@@ -436,8 +2015,25 @@ namespace OMNIX.Core.Agent.Database
                         StringComparison.OrdinalIgnoreCase) >= 0;
                 int known = field.Choices.Count(c =>
                     UnitValues.Any(v => FoldEquals(c, v)));
-                if (named && known >= 2) return field;
-                if (known >= 3) return field;
+                // Distinct canonical units are a dimension whatever
+                // the wording; synonym spellings of one unit are not.
+                var knownUnits = field.Choices
+                    .Select(c => CanonicalUnit(c) ??
+                        (UnitValues.Any(v => FoldEquals(c, v))
+                            ? Fold(c) : null))
+                    .Where(u => u != null)
+                    .Distinct(StringComparer.Ordinal).Count();
+                if (knownUnits >= 2 && known >= 2) return field;
+                // Named unit field with distinct choices is a
+                // dimension even when the units are unlisted
+                // (واحد1..واحد45 split or warn, never sum).
+                if (named && field.Choices
+                        .Select(c => (c ?? "").Trim())
+                        .Where(c => c.Length > 0)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .Count() >= 2 && knownUnits != 1)
+                    return field;
+                if (known >= 3 && knownUnits >= 2) return field;
             }
             return null;
         }
@@ -458,12 +2054,20 @@ namespace OMNIX.Core.Agent.Database
             if (field == null || !field.IsNumeric ||
                 field.Type == "id" || IsMoneyLike(entity, field))
                 return false;
+            if (IsPercentLike(field)) return false;
             string label = Fold(field.Label ?? "");
             if (label.Contains("مقدار") || label.Contains("موجودی") ||
                 label.Contains("وزن") || label.Contains("تعداد") ||
                 label.Contains("لیتر") || label.Contains("کیلو") ||
                 label.Contains("quantity") || label.Contains("stock") ||
                 label.Contains("weight"))
+                return true;
+            // A heading naming its unit is a quantity in that unit
+            // whatever the wording: "Qty (کارتن)" carried no
+            // dimension, so {kg}-{carton} compiled and a کیلو
+            // metric could total کارتن rows (db1637d26/db1707d26).
+            // Money/percent headings already returned false above.
+            if (MixedUnitsInLabel(field.Label).Length > 0)
                 return true;
             return (field.Key ?? "").Split('_')
                 .Any(QuantityKeyTokens.Contains);
@@ -482,46 +2086,1626 @@ namespace OMNIX.Core.Agent.Database
                    field.AggregateTerms.Any(t => t.Entity == entity.Key);
         }
 
+        /// <summary>Unit names a label itself mixes, e.g. مقدار (لیتر/کیلو):
+        /// 2+ known units named in one heading.</summary>
+        public static string[] MixedUnitsInLabel(string label)
+        {
+            if (string.IsNullOrEmpty(label)) return new string[0];
+            // Longest-match span claiming with a word-start boundary:
+            // plain substring matching read مقدار (کارتن) as کارتن+تن
+            // and مقدار (کیلوگرام) as کیلو+کیلوگرام+گرام, rejecting a
+            // single-unit total as "mixed units"; تن inside متن and
+            // عدد inside تعداد are not units either.
+            var hits = new List<Tuple<string, int, int>>();
+            foreach (string unit in UnitValues)
+            {
+                int at = 0;
+                while (at <= label.Length - unit.Length)
+                {
+                    int found = label.IndexOf(unit, at,
+                        StringComparison.OrdinalIgnoreCase);
+                    if (found < 0) break;
+                    if (found == 0 || !char.IsLetter(label[found - 1]))
+                        hits.Add(Tuple.Create(unit, found, unit.Length));
+                    at = found + 1;
+                }
+            }
+            var claimed = new bool[label.Length];
+            var units = new List<string>();
+            foreach (var hit in hits
+                .OrderByDescending(h => h.Item3).ThenBy(h => h.Item2))
+            {
+                bool overlap = false;
+                for (int i = hit.Item2; i < hit.Item2 + hit.Item3; i++)
+                    if (claimed[i]) { overlap = true; break; }
+                if (overlap) continue;
+                for (int i = hit.Item2; i < hit.Item2 + hit.Item3; i++)
+                    claimed[i] = true;
+                if (!units.Contains(hit.Item1,
+                        StringComparer.OrdinalIgnoreCase))
+                    units.Add(hit.Item1);
+            }
+            return units.ToArray();
+        }
+
+        /// <summary>Word-start match: ریال inside سریال (serial) and
+        /// rial inside Material / euro inside European are not
+        /// currencies. Latin words also need a word end; Persian
+        /// suffixes (دالرها) still count.</summary>
+        // Currency vocabulary is constant; folding every
+        // search word on every label scan was ~17% of a
+        // catalogue compile. Bounded cache, exact fold.
+        private static readonly System.Collections.Generic
+            .Dictionary<string, string> FoldedWordCache =
+            new System.Collections.Generic
+                .Dictionary<string, string>();
+
+        private static string FoldedWord(string word)
+        {
+            string folded;
+            lock (FoldedWordCache)
+            {
+                if (FoldedWordCache.TryGetValue(word ?? "",
+                        out folded)) return folded;
+                folded = FoldFa(word);
+                if (FoldedWordCache.Count < 4096)
+                    FoldedWordCache[word ?? ""] = folded;
+                return folded;
+            }
+        }
+
+        private static bool ContainsCurrencyWord(string text, string word)
+        {
+            // Text arrives FoldFa'd; the search word must fold
+            // too or جامائیکا/آذربایجان (ئ/آ) never match.
+            word = FoldedWord(word);
+            if (word.Length == 1 && !char.IsLetter(word[0]))
+                return text.IndexOf(word,
+                    StringComparison.OrdinalIgnoreCase) >= 0;
+            bool latin = word.All(c => c < 128);
+            int at = 0;
+            while (at <= text.Length - word.Length)
+            {
+                int found = text.IndexOf(word, at,
+                    StringComparison.OrdinalIgnoreCase);
+                if (found < 0) return false;
+                bool startOk = found == 0 ||
+                    !char.IsLetter(text[found - 1]);
+                int end = found + word.Length;
+                bool endOk = !latin || end >= text.Length ||
+                    !char.IsLetter(text[end]);
+                if (startOk && endOk) return true;
+                at = found + 1;
+            }
+            return false;
+        }
+
+        /// <summary>Occurrences of a currency word (same
+        /// boundaries as ContainsCurrencyWord). A heading naming
+        /// a qualified variant AND the bare word (دینار کویت و
+        /// دینار) spans two currencies: generic occurrences
+        /// beyond the qualifier occurrences are the bare part.</summary>
+        private static int CountCurrencyWord(string text, string word)
+        {
+            word = FoldedWord(word);
+            if (word.Length == 0) return 0;
+            bool latin = word.All(c => c < 128);
+            int count = 0, at = 0;
+            while (at <= text.Length - word.Length)
+            {
+                int found = text.IndexOf(word, at,
+                    StringComparison.OrdinalIgnoreCase);
+                if (found < 0) break;
+                bool startOk = found == 0 ||
+                    !char.IsLetter(text[found - 1]);
+                int end = found + word.Length;
+                bool endOk = !latin || end >= text.Length ||
+                    !char.IsLetter(text[end]);
+                if (startOk && endOk) count++;
+                at = found + 1;
+            }
+            return count;
+        }
+
+        /// <summary>Percent-labelled numeric field (فیصدی/درصد/%):
+        /// a ratio — summing it (80% + 90% = 170%) is meaningless.</summary>
+        public static bool IsPercentLike(DbField field)
+        {
+            if (field == null || !field.IsNumeric) return false;
+            string label = FoldFa(field.Label);
+            return label.Contains("فیصد") || label.Contains("درصد") ||
+                   label.Contains("%") || label.Contains("٪") ||
+                   label.IndexOf("percent",
+                       StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
         public static bool IsMoneyLike(DbField field)
         {
             if (field == null) return false;
             if (field.Type == "money") return true;
-            // Folded: «مبلغ (افغاني)» with Arabic ي is still money;
-            // exact matching summed it across افغانی/دالر rows.
-            string label = Fold(field.Label ?? "");
+            // One currency vocabulary: the hand list here omitted
+            // پوند/روپیه/ریال and £/€/$ that CurrenciesNamedInLabel
+            // knew, so a نرخ (پوند) total summed افغانی+پوند in one
+            // row instead of splitting per currency.
             return field.IsNumeric &&
-                   (label.Contains("افغانی") || label.Contains("دالر") ||
-                    label.Contains("دلار") || label.Contains("کلدار") ||
-                    label.Contains("یورو") || label.Contains("درهم") ||
-                    label.Contains("تومان") ||
-                    label.IndexOf("AFN", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    label.IndexOf("USD", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    label.IndexOf("PKR", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    label.IndexOf("EUR", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    label.IndexOf("AED", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    label.IndexOf("GBP", StringComparison.OrdinalIgnoreCase) >= 0);
+                   CurrenciesNamedInLabel(field.Label).Length > 0;
         }
 
         /// <summary>Currencies a heading itself names, as codes
         /// (نرخ (دالر) -> USD). Empty when the heading names none;
         /// two or more when it deliberately spans currencies.</summary>
+        // Same headings recur across every guard/design/
+        // format pass and across catalogue compiles; the
+        // scan below is ~200 word checks per label and was
+        // half of a catalogue compile. Bounded cache keyed
+        // by the exact label; callers get a clone.
+        private static readonly System.Collections.Generic
+            .Dictionary<string, string[]> LabelCurrencyCache =
+            new System.Collections.Generic
+                .Dictionary<string, string[]>();
+
         public static string[] CurrenciesNamedInLabel(string label)
         {
-            string text = label ?? "";
+            string key = label ?? "";
+            string[] cached;
+            lock (LabelCurrencyCache)
+                if (LabelCurrencyCache.TryGetValue(key,
+                        out cached))
+                    return (string[])cached.Clone();
+            string[] result = CurrenciesNamedInLabelCore(label);
+            lock (LabelCurrencyCache)
+                if (LabelCurrencyCache.Count < 8192)
+                    LabelCurrencyCache[key] = result;
+            return (string[])result.Clone();
+        }
+
+        private static string[] CurrenciesNamedInLabelCore(
+            string label)
+        {
+            string text = FoldFa(label);
             var found = new List<string>();
             Action<string, string[]> add = (code, words) =>
             {
-                if (words.Any(w => text.IndexOf(w,
-                        StringComparison.OrdinalIgnoreCase) >= 0))
+                if (words.Any(w => ContainsCurrencyWord(text, w)))
                     found.Add(code);
             };
-            add("AFN", new[] { "افغانی", "afn", "afghani" });
-            add("USD", new[] { "دالر", "دلار", "usd", "dollar" });
-            add("PKR", new[] { "کلدار", "روپیه", "pkr", "rupee" });
+            // Qualified variants are different currencies, not
+            // spellings of the generic one: دالر کانادایی summed
+            // together with دالر امریکایی as one "USD" total, and
+            // روپیه هندی with روپیه پاکستانی as one "PKR" total.
+            bool cad = ContainsCurrencyWord(text, "کانادا") ||
+                ContainsCurrencyWord(text, "canadian");
+            bool aud = ContainsCurrencyWord(text, "استرالیا") ||
+                ContainsCurrencyWord(text, "australian");
+            bool nzd = ContainsCurrencyWord(text, "نیوزیلند") ||
+                ContainsCurrencyWord(text, "new zealand");
+            bool inr = (ContainsCurrencyWord(text, "روپیه") ||
+                        ContainsCurrencyWord(text, "rupee")) &&
+                       (ContainsCurrencyWord(text, "هند") ||
+                        ContainsCurrencyWord(text, "indian"));
+            bool egp = (ContainsCurrencyWord(text, "پوند") ||
+                        ContainsCurrencyWord(text, "pound")) &&
+                       (ContainsCurrencyWord(text, "مصر") ||
+                        ContainsCurrencyWord(text, "egyptian"));
+            // ریال سعودی collapsed into IRR (Saudi + Iranian
+            // rials summed together, halalas rounded away);
+            // دالر هنگ‌کنگ into USD; درهم مراکش into AED.
+            bool sar = (ContainsCurrencyWord(text, "ریال") ||
+                        ContainsCurrencyWord(text, "rial")) &&
+                       (ContainsCurrencyWord(text, "سعودی") ||
+                        ContainsCurrencyWord(text, "عربستان") ||
+                        ContainsCurrencyWord(text, "saudi"));
+            bool hkd = ContainsCurrencyWord(text, "هنگ") ||
+                ContainsCurrencyWord(text, "hong kong");
+            bool mad = (ContainsCurrencyWord(text, "درهم") ||
+                        ContainsCurrencyWord(text, "dirham")) &&
+                       (ContainsCurrencyWord(text, "مراکش") ||
+                        ContainsCurrencyWord(text, "moroccan"));
+            // ریال قطری collapsed into IRR and دالر سنگاپور into
+            // USD the same way; یوان چین named no currency at all.
+            bool qar = (ContainsCurrencyWord(text, "ریال") ||
+                        ContainsCurrencyWord(text, "rial")) &&
+                       (ContainsCurrencyWord(text, "قطر") ||
+                        ContainsCurrencyWord(text, "qatari"));
+            bool sgd = (ContainsCurrencyWord(text, "دالر") ||
+                        ContainsCurrencyWord(text, "دلار") ||
+                        ContainsCurrencyWord(text, "dollar")) &&
+                       (ContainsCurrencyWord(text, "سنگاپور") ||
+                        ContainsCurrencyWord(text, "singapore"));
+            // 3-decimal currencies (ISO minor unit 3): ریال عمان
+            // collapsed into IRR and دینار کویت/بحرین/اردن named
+            // no currency at all, so their fils were rounded away
+            // and their totals summed with other money.
+            bool omr = (ContainsCurrencyWord(text, "ریال") ||
+                        ContainsCurrencyWord(text, "rial")) &&
+                       (ContainsCurrencyWord(text, "عمان") ||
+                        ContainsCurrencyWord(text, "omani") ||
+                        ContainsCurrencyWord(text, "oman"));
+            Func<string, string, bool> dinar = (fa, en) =>
+                (ContainsCurrencyWord(text, "دینار") ||
+                 ContainsCurrencyWord(text, "dinar")) &&
+                (ContainsCurrencyWord(text, fa) ||
+                 ContainsCurrencyWord(text, en));
+            bool kwd = dinar("کویت", "kuwait");
+            bool bhd = dinar("بحرین", "bahrain");
+            bool jod = dinar("اردن", "jordan");
+            bool iqd = dinar("عراق", "iraq");
+            bool tnd = dinar("تونس", "tunisia");
+            bool lyd = dinar("لیبیا", "libya");
+            bool dzd = dinar("الجزایر", "algeria");
+            // More qualified collapses of the same family:
+            // ریال یمن into IRR, پوند/لیره لبنان into GBP/TRY,
+            // دالر تایوان into USD, روپیه سریلانکا into PKR.
+            Func<string, string, string, string, bool> qualified =
+                (faWord, enWord, faCountry, enCountry) =>
+                    (ContainsCurrencyWord(text, faWord) ||
+                     ContainsCurrencyWord(text, enWord)) &&
+                    (ContainsCurrencyWord(text, faCountry) ||
+                     ContainsCurrencyWord(text, enCountry));
+            bool yer = qualified("ریال", "rial", "یمن", "yemeni");
+            bool lbp = qualified("پوند", "pound", "لبنان", "lebanese") ||
+                       qualified("لیره", "lira", "لبنان", "lebanese");
+            bool syp = qualified("پوند", "pound", "سوریه", "syrian") ||
+                       qualified("لیره", "lira", "سوریه", "syrian");
+            bool twd = qualified("دالر", "dollar", "تایوان", "taiwan");
+            bool jmd = qualified("دالر", "dollar", "جامائیکا", "jamaican");
+            bool lkr = qualified("روپیه", "rupee", "سریلانکا",
+                "sri lanka");
+            // نیپالی stem: نپال never matches نیپالی.
+            bool npr = qualified("روپیه", "rupee", "نپال",
+                           "nepal") ||
+                       qualified("روپیه", "rupee", "نیپال",
+                           "nepalese");
+            // روپیه اندونزیا collapsed into PKR under the bare
+            // روپیه rule; English rupiah is its own word.
+            bool idr = qualified("روپیه", "rupee", "اندونزی",
+                           "indonesian") ||
+                       ContainsCurrencyWord(text, "rupiah");
+            // منات/سوم qualified by country (bare منات below is
+            // ambiguous AZN/TMT; bare سوم is not matched at all —
+            // سومین contains it).
+            bool azn = qualified("منات", "manat", "آذربایجان",
+                "azerbaijan");
+            bool tmt = qualified("منات", "manat", "ترکمنستان",
+                "turkmen");
+            // ازبک/قرقیز stems cover ازبکستان and the
+            // adjective ازبکی/قرقیزی alike.
+            bool uzs = qualified("سوم", "som", "ازبک", "uzbek");
+            bool kgs = qualified("سوم", "som", "قرقیز", "kyrgyz");
+            // CFA francs collapsed under CHF (فرانک alone is
+            // Swiss); Armenian dram is qualifier-only in Dari
+            // (bare درام hides inside درآمد after folding),
+            // while English dram is unambiguous.
+            bool xaf = qualified("فرانک", "franc",
+                "آفریقای مرکزی", "central african");
+            bool xof = qualified("فرانک", "franc",
+                "آفریقای غربی", "west african");
+            bool amd = qualified("درام", "dram",
+                    "ارمنستان", "armenian") ||
+                qualified("درام", "dram", "ارمنی", "armenia") ||
+                ContainsCurrencyWord(text, "dram");
+            // Krone family named no currency; bare کرون is
+            // ambiguous (SEK/NOK/DKK/CZK/ISK) like دینار.
+            bool kroneWord = ContainsCurrencyWord(text, "کرون") ||
+                ContainsCurrencyWord(text, "krone") ||
+                ContainsCurrencyWord(text, "krona");
+            bool sek = kroneWord &&
+                (ContainsCurrencyWord(text, "سوئد") ||
+                 ContainsCurrencyWord(text, "swedish"));
+            bool nok = kroneWord &&
+                (ContainsCurrencyWord(text, "نروژ") ||
+                 ContainsCurrencyWord(text, "norwegian"));
+            bool dkk = kroneWord &&
+                (ContainsCurrencyWord(text, "دانمارک") ||
+                 ContainsCurrencyWord(text, "danish"));
+            bool czk = kroneWord &&
+                (ContainsCurrencyWord(text, "چک") ||
+                 ContainsCurrencyWord(text, "czech"));
+            bool isk = kroneWord &&
+                (ContainsCurrencyWord(text, "ایسلند") ||
+                 ContainsCurrencyWord(text, "icelandic"));
+            // Other qualified francs collapsed under CHF the
+            // same way the CFA francs did; the peso family
+            // named no currency, bare پزو ambiguous like کرون.
+            bool cdf = qualified("فرانک", "franc",
+                "کنگو", "congolese");
+            bool djf = qualified("فرانک", "franc",
+                "جیبوتی", "djiboutian");
+            bool kmf = qualified("فرانک", "franc",
+                    "کومور", "comorian") ||
+                qualified("فرانک", "franc", "قمر", "comoros");
+            bool bif = qualified("فرانک", "franc",
+                "بوروندی", "burundian");
+            bool rwf = qualified("فرانک", "franc",
+                "رواندا", "rwandan");
+            bool gnf = qualified("فرانک", "franc",
+                "گینه", "guinean");
+            bool xpf = qualified("فرانک", "franc",
+                "اقیانوسیه", "cfp");
+            bool pesoWord = ContainsCurrencyWord(text, "پزو") ||
+                ContainsCurrencyWord(text, "peso");
+            bool mxn = pesoWord &&
+                (ContainsCurrencyWord(text, "مکزیک") ||
+                 ContainsCurrencyWord(text, "mexican"));
+            bool php = pesoWord &&
+                (ContainsCurrencyWord(text, "فیلیپین") ||
+                 ContainsCurrencyWord(text, "philippine"));
+            bool clp = pesoWord &&
+                (ContainsCurrencyWord(text, "شیلی") ||
+                 ContainsCurrencyWord(text, "chilean"));
+            bool cop = pesoWord &&
+                (ContainsCurrencyWord(text, "کلمبیا") ||
+                 ContainsCurrencyWord(text, "colombian"));
+            bool ars = pesoWord &&
+                (ContainsCurrencyWord(text, "آرژانتین") ||
+                 ContainsCurrencyWord(text, "argentine"));
+            // Shilling and leu families named no currency;
+            // bare شیلینگ/لئو ambiguous like پزو/کرون.
+            bool shillingWord =
+                ContainsCurrencyWord(text, "شیلینگ") ||
+                ContainsCurrencyWord(text, "shilling");
+            bool kes = shillingWord &&
+                (ContainsCurrencyWord(text, "کنیا") ||
+                 ContainsCurrencyWord(text, "kenyan"));
+            bool ugx = shillingWord &&
+                (ContainsCurrencyWord(text, "اوگاندا") ||
+                 ContainsCurrencyWord(text, "ugandan"));
+            bool tzs = shillingWord &&
+                (ContainsCurrencyWord(text, "تانزانیا") ||
+                 ContainsCurrencyWord(text, "tanzanian"));
+            bool sos = shillingWord &&
+                (ContainsCurrencyWord(text, "سومالی") ||
+                 ContainsCurrencyWord(text, "somali"));
+            bool leuWord = ContainsCurrencyWord(text, "لئو") ||
+                ContainsCurrencyWord(text, "leu");
+            bool ron = leuWord &&
+                (ContainsCurrencyWord(text, "رومانی") ||
+                 ContainsCurrencyWord(text, "romanian"));
+            bool mdl = leuWord &&
+                (ContainsCurrencyWord(text, "مولداو") ||
+                 ContainsCurrencyWord(text, "moldovan"));
+            // GEL/ALL named no currency; MKD/RSD collapsed into
+            // generic DINAR and BYN into RUB. Bare لاری is a
+            // truck and bare لک a spot/lakh, so Dari needs the
+            // country qualifier; English lari/lek/denar are
+            // unambiguous. ALL counts only uppercase (the word
+            // "all" is not a currency).
+            bool gel = qualified("لاری", "lari", "گرجستان",
+                           "georgian") ||
+                       qualified("لاری", "lari", "گرجی",
+                           "georgia") ||
+                       ContainsCurrencyWord(text, "lari") ||
+                       ContainsCurrencyWord(text, "₾");
+            bool allCur = qualified("لک", "lek", "آلبانی",
+                              "albanian") ||
+                          ContainsCurrencyWord(text, "lek") ||
+                          (label != null && Regex.IsMatch(label,
+                              @"(?<![A-Za-z])ALL(?![A-Za-z])"));
+            // مقدونی stem covers مقدونیه and مقدونیایی.
+            bool mkd = dinar("مقدونی", "macedonian") ||
+                       ContainsCurrencyWord(text, "denar");
+            bool rsd = dinar("صربستان", "serbian");
+            bool byn = (ContainsCurrencyWord(text, "روبل") ||
+                        ContainsCurrencyWord(text, "ruble") ||
+                        ContainsCurrencyWord(text, "rouble")) &&
+                       (ContainsCurrencyWord(text, "بلاروس") ||
+                        ContainsCurrencyWord(text, "belarusian"));
+            // BAM/MGA/MRU/STN/AOA/MZN/ZMW named no currency.
+            // Bare مارک is a brand and bare "mark" a generic
+            // word, so BAM needs its qualifier; آریاری/اوگویا/
+            // دوبرا/کوانزا/متیکال are unambiguous. Bare کواچا
+            // is Zambia and Malawi both (generic below).
+            bool bam = (ContainsCurrencyWord(text, "مارک") ||
+                        ContainsCurrencyWord(text, "mark")) &&
+                       (ContainsCurrencyWord(text, "بوسنیا") ||
+                        ContainsCurrencyWord(text, "bosnia") ||
+                        ContainsCurrencyWord(text, "bosnian") ||
+                        ContainsCurrencyWord(text, "convertible"));
+            bool mga = ContainsCurrencyWord(text, "آریاری") ||
+                       ContainsCurrencyWord(text, "ariary");
+            bool mru = ContainsCurrencyWord(text, "اوگویا") ||
+                       ContainsCurrencyWord(text, "ouguiya");
+            bool stn = ContainsCurrencyWord(text, "دوبرا") ||
+                       ContainsCurrencyWord(text, "dobra");
+            bool aoa = ContainsCurrencyWord(text, "کوانزا") ||
+                       ContainsCurrencyWord(text, "kwanza");
+            bool mzn = ContainsCurrencyWord(text, "متیکال") ||
+                       ContainsCurrencyWord(text, "metical");
+            bool zmw = qualified("کواچا", "kwacha",
+                           "زامبیا", "zambian");
+            // MWK beside ZMW (bare کواچا generic below);
+            // GHS/NGN/ETB/GMD/BWP named none. Bare سدی/
+            // بیر/پولا hide in اسدی/بیرون/پولاد, so Dari
+            // needs the country; English names are exact.
+            bool mwk = qualified("کواچا", "kwacha",
+                           "مالاوی", "malawian");
+            bool ghs = qualified("سدی", "cedi", "غنا",
+                           "ghana") ||
+                       ContainsCurrencyWord(text, "cedi");
+            bool ngn = ContainsCurrencyWord(text, "نایرا") ||
+                       ContainsCurrencyWord(text, "naira");
+            bool etb = qualified("بیر", "birr", "اتیوپی",
+                           "ethiopian") ||
+                       ContainsCurrencyWord(text, "birr");
+            bool gmd = ContainsCurrencyWord(text, "دالاسی") ||
+                       ContainsCurrencyWord(text, "dalasi");
+            bool bwp = qualified("پولا", "pula", "بوتسوانا",
+                           "botswana") ||
+                       ContainsCurrencyWord(text, "pula");
+            // SDG/SSP collapsed into GBP. سودان/Sudanese
+            // hides inside the South phrase, so SDG needs
+            // a Sudan occurrence beyond the South ones;
+            // mixed headings then keep both.
+            bool poundWord =
+                ContainsCurrencyWord(text, "پوند") ||
+                ContainsCurrencyWord(text, "pound");
+            int sudanCount = CountCurrencyWord(text, "سودان") +
+                CountCurrencyWord(text, "sudanese") +
+                CountCurrencyWord(text, "sudan");
+            int southCount = CountCurrencyWord(text, "جنوبی") +
+                CountCurrencyWord(text, "south");
+            bool ssp = poundWord && sudanCount > 0 &&
+                       southCount > 0;
+            bool sdg = poundWord && sudanCount > southCount;
+            // LSL/SZL/ERN/CVE named none. Bare لوتی needs
+            // لسوتو; لیلانگنی/ناکفا/اسکودو unambiguous.
+            bool lsl = qualified("لوتی", "loti", "لسوتو",
+                           "lesotho") ||
+                       ContainsCurrencyWord(text, "loti") ||
+                       ContainsCurrencyWord(text, "maloti");
+            bool szl = ContainsCurrencyWord(text, "لیلانگنی") ||
+                       ContainsCurrencyWord(text, "lilangeni") ||
+                       ContainsCurrencyWord(text, "emalangeni");
+            bool ern = ContainsCurrencyWord(text, "ناکفا") ||
+                       ContainsCurrencyWord(text, "nakfa");
+            // اسکودو پرتغال is PTE (pre-euro), not CVE:
+            // CVE needs an escudo occurrence beyond the
+            // Portuguese phrases (mixed heading keeps both).
+            int escudoCount = CountCurrencyWord(text, "اسکودو") +
+                CountCurrencyWord(text, "escudo");
+            int portugueseCount =
+                CountCurrencyWord(text, "پرتغال") +
+                CountCurrencyWord(text, "portuguese");
+            bool cve = escudoCount > portugueseCount;
+            // رئال folds to ریال, so رئال برزیل read as IRR;
+            // English needs the phrase (bare "real" is the
+            // adjective).
+            bool brl = qualified("ریال", "real", "برزیل",
+                           "brazil") ||
+                       ContainsCurrencyWord(text,
+                           "brazilian real");
+            // Dollar qualifiers collapsed into USD.
+            bool xcd = qualified("دالر", "dollar", "کارائیب",
+                           "caribbean");
+            bool fjd = qualified("دالر", "dollar", "فیجی",
+                           "fijian") ||
+                       qualified("دالر", "dollar", "فیجی",
+                           "fiji");
+            bool ttd = qualified("دالر", "dollar", "ترینیداد",
+                           "trinidad");
+            bool bbd = qualified("دالر", "dollar", "باربادوس",
+                           "barbadian") ||
+                       qualified("دالر", "dollar", "باربادوس",
+                           "barbados");
+            bool bsd = qualified("دالر", "dollar", "باهاما",
+                           "bahamian") ||
+                       qualified("دالر", "dollar", "باهاما",
+                           "bahamas");
+            bool bzd = qualified("دالر", "dollar", "بلیز",
+                           "belize");
+            bool bnd = qualified("دالر", "dollar", "برونئی",
+                           "brunei");
+            bool kyd = qualified("دالر", "dollar", "کیمن",
+                           "cayman");
+            // More dollar/pound/rupee qualifiers collapsed
+            // into USD/GBP/PKR; ZWG named none (bare طلا is
+            // gold metal, bare "zig" a word).
+            bool gyd = qualified("دالر", "dollar", "گویانا",
+                           "guyanese") ||
+                       qualified("دالر", "dollar", "گویانا",
+                           "guyana");
+            bool lrd = qualified("دالر", "dollar", "لیبریا",
+                           "liberian") ||
+                       qualified("دالر", "dollar", "لیبریا",
+                           "liberia");
+            bool nad = qualified("دالر", "dollar", "نامیبیا",
+                           "namibian") ||
+                       qualified("دالر", "dollar", "نامیبیا",
+                           "namibia");
+            bool sbd = qualified("دالر", "dollar", "سلیمان",
+                           "solomon");
+            bool srd = qualified("دالر", "dollar", "سورینام",
+                           "surinamese") ||
+                       qualified("دالر", "dollar", "سورینام",
+                           "suriname");
+            // دالر قدیم زیمبابوی is ZWL (pre-2024), not
+            // ZWG: ZWG needs a Zimbabwe occurrence beyond
+            // the old-dollar phrases.
+            int zimbabweCount =
+                CountCurrencyWord(text, "زیمبابوی") +
+                CountCurrencyWord(text, "zimbabwe");
+            int oldZimbabweCount =
+                CountCurrencyWord(text, "قدیم زیمبابوی") +
+                CountCurrencyWord(text, "old zimbabwe");
+            bool zwl = oldZimbabweCount > 0;
+            bool zwg = (qualified("دالر", "dollar", "زیمبابوی",
+                           "zimbabwe") ||
+                       (ContainsCurrencyWord(text, "زیگ") &&
+                        ContainsCurrencyWord(text, "زیمبابوی")) ||
+                       ContainsCurrencyWord(text,
+                           "zimbabwe gold")) &&
+                       zimbabweCount > oldZimbabweCount;
+            bool fkp = qualified("پوند", "pound", "فالکلند",
+                           "falkland");
+            bool gip = qualified("پوند", "pound",
+                           "جبل الطارق", "gibraltar");
+            bool shp = qualified("پوند", "pound", "سنت هلنا",
+                           "saint helena") ||
+                       qualified("پوند", "pound", "سنت هلنا",
+                           "st helena");
+            bool mur = qualified("روپیه", "rupee", "موریس",
+                           "mauritian") ||
+                       qualified("روپیه", "rupee", "موریس",
+                           "mauritius");
+            bool scr = qualified("روپیه", "rupee", "سیشل",
+                           "seychellois") ||
+                       qualified("روپیه", "rupee", "سیشل",
+                           "seychelles");
+            // Latin-American pesos collapsed into generic
+            // PESO; the unique names named none. Bare سول/
+            // کولون/فلورین/کوردوبا/گورد are traps (sun,
+            // anatomy, historical florin, city, گوردستان),
+            // so Dari needs the country qualifier.
+            bool cup = pesoWord &&
+                (ContainsCurrencyWord(text, "کوبا") ||
+                 ContainsCurrencyWord(text, "cuban"));
+            bool dop = pesoWord &&
+                (ContainsCurrencyWord(text, "دومینیکن") ||
+                 ContainsCurrencyWord(text, "dominican"));
+            bool uyu = pesoWord &&
+                (ContainsCurrencyWord(text, "اروگوئه") ||
+                 ContainsCurrencyWord(text, "uruguayan"));
+            bool gtq = ContainsCurrencyWord(text, "کتزال") ||
+                       ContainsCurrencyWord(text, "quetzal");
+            bool pen = qualified("سول", "sol", "پرو",
+                           "peruvian");
+            bool bob = ContainsCurrencyWord(text, "بولیویانو") ||
+                       ContainsCurrencyWord(text, "boliviano");
+            bool pyg = qualified("گوارانی", "guarani",
+                           "پاراگوئه", "paraguayan") ||
+                       ContainsCurrencyWord(text, "guarani") ||
+                       ContainsCurrencyWord(text, "guaraní");
+            bool crc = qualified("کولون", "colon",
+                           "کاستاریکا", "costa rican") ||
+                       qualified("کولون", "colón",
+                           "کاستاریکا", "costa rican");
+            bool pab = qualified("بالبوآ", "balboa",
+                           "پاناما", "panamanian") ||
+                       ContainsCurrencyWord(text, "balboa");
+            bool hnl = ContainsCurrencyWord(text, "لمپیرا") ||
+                       ContainsCurrencyWord(text, "lempira");
+            bool nio = qualified("کوردوبا", "cordoba",
+                           "نیکاراگوئه", "nicaraguan") ||
+                       qualified("کوردوبا", "córdoba",
+                           "نیکاراگوئه", "nicaraguan");
+            bool htg = qualified("گورد", "gourde",
+                           "هائیتی", "haitian") ||
+                       ContainsCurrencyWord(text, "gourde");
+            bool awg = qualified("فلورین", "florin",
+                           "آروبا", "aruban");
+            // VES/Asian unique names + ISO remainder named
+            // none. Bare ریل (rail)/کیپ (cap)/گیلدر
+            // (historical Dutch) need the qualifier in
+            // Dari; the English unique names stand alone.
+            // بولیوار قدیم is VEB (pre-2008, 1000:1), not
+            // current VES: VES needs a bolivar occurrence
+            // beyond the old-bolivar phrases.
+            int bolivarCount =
+                CountCurrencyWord(text, "بولیوار") +
+                CountCurrencyWord(text, "bolivar") +
+                CountCurrencyWord(text, "bolívar");
+            int oldBolivarCount =
+                CountCurrencyWord(text, "بولیوار قدیم") +
+                CountCurrencyWord(text, "old bolivar") +
+                CountCurrencyWord(text, "old venezuelan");
+            bool veb = oldBolivarCount > 0;
+            bool ves = bolivarCount > oldBolivarCount;
+            bool khr = qualified("ریل", "riel",
+                           "کامبوج", "cambodian");
+            bool lak = qualified("کیپ", "kip",
+                           "لائوس", "lao") ||
+                       qualified("کیپ", "kip", "لاوس", "laos");
+            bool mmk = ContainsCurrencyWord(text, "کیات") ||
+                       ContainsCurrencyWord(text, "kyat");
+            bool mnt = ContainsCurrencyWord(text, "توگریک") ||
+                       ContainsCurrencyWord(text, "tugrik") ||
+                       ContainsCurrencyWord(text, "tögrög");
+            bool btn = ContainsCurrencyWord(text, "نگولتروم") ||
+                       ContainsCurrencyWord(text, "ngultrum");
+            bool mvr = ContainsCurrencyWord(text, "روفیه") ||
+                       ContainsCurrencyWord(text, "rufiyaa");
+            bool bdt = ContainsCurrencyWord(text, "تاکا") ||
+                       ContainsCurrencyWord(text, "taka");
+            bool mop = ContainsCurrencyWord(text, "پاتاکا") ||
+                       ContainsCurrencyWord(text, "pataca");
+            bool top = ContainsCurrencyWord(text, "پانگا") ||
+                       ContainsCurrencyWord(text, "paanga") ||
+                       ContainsCurrencyWord(text, "paʻanga");
+            bool vuv = qualified("واتو", "vatu",
+                           "وانواتو", "vanuatu") ||
+                       ContainsCurrencyWord(text, "vatu");
+            bool wst = ContainsCurrencyWord(text, "تالا") ||
+                       ContainsCurrencyWord(text, "tala");
+            bool ang = qualified("گیلدر", "guilder",
+                           "آنتیل", "antillean");
+            // Circulating ISO remainder: BMD collapsed
+            // into USD, KPW into KRW, SLE read as LEU
+            // (لئو hides in لئون), XCG/SVC/ILS/PGK named
+            // none. Legacy SLL stays separate from SLE.
+            bool bmd = qualified("دالر", "dollar",
+                           "برمودا", "bermudian") ||
+                       qualified("دالر", "dollar",
+                           "برمودا", "bermuda");
+            bool xcg = qualified("گیلدر", "guilder",
+                           "کارائیب", "caribbean");
+            bool svc = qualified("کولون", "colon",
+                           "السالوادور", "salvadoran") ||
+                       qualified("کولون", "colón",
+                           "السالوادور", "salvadoran") ||
+                       qualified("کولون", "colon",
+                           "سالوادور", "salvadoran");
+            bool ils = ContainsCurrencyWord(text, "شیکل") ||
+                       ContainsCurrencyWord(text, "shekel") ||
+                       ContainsCurrencyWord(text, "₪");
+            bool kpw = qualified("وون", "won",
+                           "شمالی", "north");
+            bool pgk = ContainsCurrencyWord(text, "کینا") ||
+                       ContainsCurrencyWord(text, "kina");
+            int leoneCount = CountCurrencyWord(text, "لئون") +
+                CountCurrencyWord(text, "leone");
+            int oldLeoneCount =
+                CountCurrencyWord(text, "قدیم") +
+                CountCurrencyWord(text, "old");
+            bool sle = leoneCount > oldLeoneCount;
+            bool sll = leoneCount > 0 && oldLeoneCount > 0;
+            // Metal codes XAU/XAG: انس طلا/طلای جهانی and
+            // gold/silver ounce; bare طلا/نقره/gold/silver
+            // are the metal itself. Historical TRL/GHC
+            // stay separate from TRY/GHS (redenominations
+            // 1,000,000:1 and 10,000:1).
+            bool xau = (ContainsCurrencyWord(text, "انس") &&
+                        ContainsCurrencyWord(text, "طلا")) ||
+                       qualified("طلا", "gold",
+                           "جهانی", "ounce");
+            bool xag = (ContainsCurrencyWord(text, "انس") &&
+                        ContainsCurrencyWord(text, "نقره")) ||
+                       qualified("نقره", "silver",
+                           "جهانی", "ounce");
+            int oldLiraCount =
+                CountCurrencyWord(text, "لیره قدیم") +
+                CountCurrencyWord(text, "old turkish");
+            bool trl = oldLiraCount > 0;
+            int oldCediCount =
+                CountCurrencyWord(text, "سدی قدیم") +
+                CountCurrencyWord(text, "old ghana") +
+                CountCurrencyWord(text, "old ghanaian");
+            bool ghc = oldCediCount > 0;
+            // سدی قدیم غنا is GHC only: GHS needs a cedi
+            // occurrence beyond the old-cedi phrases (or
+            // its explicit code, added below).
+            // Historical DEM/FRF/ITL + metals XPT/XPD:
+            // فرانک فرانسه collapsed into CHF, لیره
+            // ایتالیا into TRY, مارک آلمان/انس پلاتین/
+            // انس پالادیوم named none. Bare مارک (brand)
+            // and پلاتین/پالادیوم (metal) name none.
+            bool dem = qualified("مارک", "mark",
+                           "آلمان", "german") ||
+                       ContainsCurrencyWord(text,
+                           "deutsche mark");
+            bool frf = qualified("فرانک", "franc",
+                           "فرانس", "french");
+            bool itl = qualified("لیره", "lira",
+                           "ایتالیا", "italian");
+            bool xpt = (ContainsCurrencyWord(text, "انس") &&
+                        ContainsCurrencyWord(text, "پلاتین")) ||
+                       qualified("پلاتین", "platinum",
+                           "جهانی", "ounce");
+            bool xpd = (ContainsCurrencyWord(text, "انس") &&
+                        ContainsCurrencyWord(text,
+                            "پالادیوم")) ||
+                       qualified("پالادیوم", "palladium",
+                           "جهانی", "ounce");
+            // Pre-euro ESP/NLG/BEF/ATS/PTE/GRD + HRK/XDR:
+            // فرانک بلژیک collapsed into CHF, شیلینگ
+            // اتریش into SHILLING, اسکودو پرتغال into
+            // CVE; the rest named none. Bare گیلدر and
+            // ویژه name none; پزتا/دراخما/کونا are unique.
+            // "netherlands guilder" as a phrase only:
+            // Netherlands Antillean guilder is ANG.
+            bool esp = ContainsCurrencyWord(text, "پزتا") ||
+                       ContainsCurrencyWord(text, "peseta");
+            bool nlg = qualified("گیلدر", "guilder",
+                           "هالند", "dutch") ||
+                       qualified("فلورین", "florin",
+                           "هالند", "dutch") ||
+                       ContainsCurrencyWord(text,
+                           "گیلدر نیدرلند") ||
+                       ContainsCurrencyWord(text,
+                           "netherlands guilder");
+            bool bef = qualified("فرانک", "franc",
+                           "بلژیک", "belgian");
+            // English Austrian is "schilling", not the
+            // East-African "shilling".
+            bool ats = qualified("شیلینگ", "shilling",
+                           "اتریش", "austrian") ||
+                       qualified("شیلینگ", "schilling",
+                           "اتریش", "austrian");
+            bool pte = qualified("اسکودو", "escudo",
+                           "پرتغال", "portuguese");
+            bool grd = ContainsCurrencyWord(text, "دراخما") ||
+                       ContainsCurrencyWord(text, "drachma");
+            bool hrk = ContainsCurrencyWord(text, "کونا") ||
+                       ContainsCurrencyWord(text, "kuna");
+            bool xdr = ContainsCurrencyWord(text,
+                           "حق برداشت ویژه") ||
+                       ContainsCurrencyWord(text,
+                           "special drawing right") ||
+                       ContainsCurrencyWord(text,
+                           "special drawing rights");
+            // Legacy FIM..BGL named none or collapsed into
+            // GBP/CHF/TRY/CZK/RUB/RON/BGN. Bare مارکا/
+            // پونت/punt name none; تولار/لاتس/لیتاس unique.
+            bool fim = qualified("مارکا", "markka",
+                           "فنلند", "finnish") ||
+                       ContainsCurrencyWord(text, "markka");
+            bool iep = qualified("پوند", "pound",
+                           "ایرلند", "irish") ||
+                       qualified("پونت", "punt",
+                           "ایرلند", "irish");
+            bool luf = qualified("فرانک", "franc",
+                           "لوکزامبورگ", "luxembourg");
+            bool mtl = qualified("لیره", "lira",
+                           "مالت", "maltese");
+            bool cyp = qualified("پوند", "pound",
+                           "قبرس", "cyprus") ||
+                       qualified("پوند", "pound",
+                           "قبرس", "cypriot");
+            bool sit = ContainsCurrencyWord(text, "تولار") ||
+                       ContainsCurrencyWord(text, "tolar");
+            bool skk = qualified("کرون", "koruna",
+                           "اسلواک", "slovak");
+            bool eek = qualified("کرون", "kroon",
+                           "استونی", "estonian") ||
+                       ContainsCurrencyWord(text, "kroon");
+            bool lvl = ContainsCurrencyWord(text, "لاتس") ||
+                       ContainsCurrencyWord(text, "lats");
+            bool ltl = ContainsCurrencyWord(text, "لیتاس") ||
+                       ContainsCurrencyWord(text, "litas");
+            bool sur = qualified("روبل", "ruble",
+                           "شوروی", "soviet") ||
+                       qualified("روبل", "rouble",
+                           "شوروی", "soviet");
+            bool csk = qualified("کرون", "koruna",
+                           "چکسلواک", "czechoslovak");
+            // Slovak/Czechoslovak koruna read as CZK: چک
+            // hides inside چکسلواکی and bare koruna was
+            // Czech-only. CZK needs a چک/koruna occurrence
+            // beyond the Slovak/Czechoslovak phrases (or
+            // its explicit code, added below).
+            int korunaCount = CountCurrencyWord(text, "koruna");
+            czk = (kroneWord &&
+                       (CountCurrencyWord(text, "چک") >
+                            CountCurrencyWord(text, "چکسلواک") ||
+                        ContainsCurrencyWord(text, "czech"))) ||
+                  korunaCount >
+                      CountCurrencyWord(text, "slovak koruna") +
+                      CountCurrencyWord(text,
+                          "czechoslovak koruna");
+            // Old leu/lev (redenominations) read as RON/
+            // BGN: the current currency needs an occurrence
+            // beyond the old phrases (or its code below).
+            int leuCount = CountCurrencyWord(text, "لئو") +
+                CountCurrencyWord(text, "leu");
+            int oldLeuCount =
+                CountCurrencyWord(text, "لئو قدیم") +
+                CountCurrencyWord(text, "لئوی قدیم") +
+                CountCurrencyWord(text, "old leu") +
+                CountCurrencyWord(text, "old romanian");
+            bool rol = oldLeuCount > 0;
+            if (ron && leuCount <= oldLeuCount) ron = false;
+            int levCount = CountCurrencyWord(text, "لف") +
+                CountCurrencyWord(text, "lev");
+            int oldLevCount =
+                CountCurrencyWord(text, "لف قدیم") +
+                CountCurrencyWord(text, "old lev") +
+                CountCurrencyWord(text, "old bulgarian");
+            bool bgl = oldLevCount > 0;
+            // Legacy ADF..MGF named none or collapsed into
+            // CHF/ESP/DINAR/RUB/BYN/TMT/MZN/AOA. Each
+            // current currency needs an occurrence beyond
+            // the legacy phrases (mixed headings keep
+            // both, or its explicit code below).
+            bool adf = qualified("فرانک", "franc",
+                           "آندورا", "andorran");
+            int pesetaCount = CountCurrencyWord(text, "پزتا") +
+                CountCurrencyWord(text, "peseta");
+            int andorraCount =
+                CountCurrencyWord(text, "آندورا") +
+                CountCurrencyWord(text, "andorran");
+            bool adp = qualified("پزتا", "peseta",
+                           "آندورا", "andorran");
+            esp = pesetaCount > andorraCount;
+            int oldYugoslavCount =
+                CountCurrencyWord(text, "دینار قدیم یوگسلاوی") +
+                CountCurrencyWord(text, "old yugoslav");
+            int yugoslavCount =
+                CountCurrencyWord(text, "یوگسلاوی") +
+                CountCurrencyWord(text, "yugoslav");
+            bool yud = oldYugoslavCount > 0;
+            int newYugoslavCount =
+                CountCurrencyWord(text, "دینار جدید یوگسلاوی") +
+                CountCurrencyWord(text, "yugoslav new") +
+                CountCurrencyWord(text, "new yugoslav");
+            int reformedYugoslavCount =
+                CountCurrencyWord(text,
+                    "دینار اصلاح شده یوگسلاوی") +
+                CountCurrencyWord(text, "yugoslav reformed") +
+                CountCurrencyWord(text, "reformed yugoslav");
+            bool yun = newYugoslavCount > 0;
+            bool yur = reformedYugoslavCount > 0;
+            bool yum = (ContainsCurrencyWord(text, "دینار") ||
+                        ContainsCurrencyWord(text, "dinar")) &&
+                       yugoslavCount > oldYugoslavCount +
+                           newYugoslavCount +
+                           reformedYugoslavCount;
+            bool sdd = dinar("سودان", "sudanese");
+            int oldBelarusCount =
+                CountCurrencyWord(text, "روبل قدیم بلاروس") +
+                CountCurrencyWord(text, "old belarusian");
+            int oldRubleCount =
+                CountCurrencyWord(text, "روبل قدیم") +
+                CountCurrencyWord(text, "old ruble") +
+                CountCurrencyWord(text, "old russian") +
+                CountCurrencyWord(text, "old rouble");
+            // روبل قدیم بلاروس is BYR, not RUR: the old-
+            // ruble phrases must exceed the Belarus ones.
+            bool rur = oldRubleCount > oldBelarusCount;
+            bool byr = oldBelarusCount > 0;
+            int bybCount =
+                CountCurrencyWord(text, "بلاروس ۱۹۹۴") +
+                CountCurrencyWord(text, "belarusian ruble 1994") +
+                CountCurrencyWord(text, "belarusian rouble 1994");
+            bool byb = bybCount > 0;
+            int belarusCount =
+                CountCurrencyWord(text, "بلاروس") +
+                CountCurrencyWord(text, "belarusian");
+            if (byn && belarusCount <=
+                    oldBelarusCount + bybCount)
+                byn = false;
+            int oldManatCount =
+                CountCurrencyWord(text, "منات قدیم") +
+                CountCurrencyWord(text, "old turkmen");
+            bool tmm = oldManatCount > 0 &&
+                (ContainsCurrencyWord(text, "ترکمنستان") ||
+                 ContainsCurrencyWord(text, "turkmen"));
+            int turkmenCount =
+                CountCurrencyWord(text, "ترکمنستان") +
+                CountCurrencyWord(text, "turkmen");
+            if (tmt && turkmenCount <= oldManatCount)
+                tmt = false;
+            int oldMeticalCount =
+                CountCurrencyWord(text, "متیکال قدیم") +
+                CountCurrencyWord(text, "old metical") +
+                CountCurrencyWord(text, "old mozambican");
+            bool mzm = oldMeticalCount > 0;
+            int meticalCount =
+                CountCurrencyWord(text, "متیکال") +
+                CountCurrencyWord(text, "metical");
+            if (mzn && meticalCount <= oldMeticalCount)
+                mzn = false;
+            int newKwanzaCount =
+                CountCurrencyWord(text, "کوانزا جدید") +
+                CountCurrencyWord(text, "کوانزای جدید") +
+                CountCurrencyWord(text, "new kwanza") +
+                CountCurrencyWord(text, "novo kwanza");
+            bool aon = newKwanzaCount > 0;
+            int readjustedCount =
+                CountCurrencyWord(text, "تعدیل") +
+                CountCurrencyWord(text, "reajustado") +
+                CountCurrencyWord(text, "readjusted");
+            bool aor = (ContainsCurrencyWord(text, "کوانزا") ||
+                        ContainsCurrencyWord(text, "kwanza")) &&
+                       readjustedCount > 0;
+            int kwanzaCount =
+                CountCurrencyWord(text, "کوانزا") +
+                CountCurrencyWord(text, "kwanza");
+            int oldKwanzaCount =
+                CountCurrencyWord(text, "کوانزا قدیم") +
+                CountCurrencyWord(text, "کوانزای قدیم") +
+                CountCurrencyWord(text, "old kwanza") +
+                CountCurrencyWord(text, "old angolan");
+            bool aok = oldKwanzaCount > 0;
+            if (aoa && kwanzaCount <=
+                    newKwanzaCount + readjustedCount +
+                    oldKwanzaCount)
+                aoa = false;
+            // Legacy AFA/ALK/VEF: current AFN/ALL/VES
+            // need an occurrence beyond the legacy
+            // phrases (mixed headings keep both).
+            int oldAfghaniCount =
+                CountCurrencyWord(text, "افغانی قدیم") +
+                CountCurrencyWord(text, "old afghani");
+            bool afa = oldAfghaniCount > 0;
+            int oldLekCount =
+                CountCurrencyWord(text, "لک قدیم") +
+                CountCurrencyWord(text, "old lek") +
+                CountCurrencyWord(text, "old albanian");
+            bool alk = oldLekCount > 0;
+            if (alk && allCur)
+                allCur =
+                    CountCurrencyWord(text, "لک") >
+                        CountCurrencyWord(text, "لک قدیم") ||
+                    CountCurrencyWord(text, "lek") >
+                        CountCurrencyWord(text, "old lek") +
+                        CountCurrencyWord(text,
+                            "old albanian") ||
+                    (label != null && Regex.IsMatch(label,
+                        @"(?<![A-Za-z])ALL(?![A-Za-z])"));
+            int fuerteCount =
+                CountCurrencyWord(text, "بولیوار قوی") +
+                CountCurrencyWord(text, "bolivar fuerte") +
+                CountCurrencyWord(text, "bolívar fuerte");
+            bool vef = fuerteCount > 0;
+            if (ves && bolivarCount <=
+                    oldBolivarCount + fuerteCount)
+                ves = false;
+            bool srg = qualified("گیلدر", "guilder",
+                           "سورینام", "surinamese");
+            bool mgf = qualified("فرانک", "franc",
+                           "ماداگاسکار", "malagasy");
+            if (ghs && CountCurrencyWord(text, "سدی") +
+                    CountCurrencyWord(text, "cedi") <=
+                    oldCediCount &&
+                !ContainsCurrencyWord(text, "ghs"))
+                ghs = false;
+            // Rial spelled riyal named no currency;
+            // koruna is the Czech krone's own name.
+            sar = sar || qualified("ریال", "riyal",
+                            "سعودی", "saudi");
+            qar = qar || qualified("ریال", "riyal",
+                            "قطر", "qatari");
+            omr = omr || qualified("ریال", "riyal",
+                            "عمان", "omani");
+            yer = yer || qualified("ریال", "riyal",
+                            "یمن", "yemeni");
+            // Bare koruna is CZK only beyond the Slovak/
+            // Czechoslovak phrases (counted above).
+            czk = czk || korunaCount >
+                      CountCurrencyWord(text, "slovak koruna") +
+                      CountCurrencyWord(text,
+                          "czechoslovak koruna");
+            // Explicit codes name the qualified currency too
+            // (مبلغ (SAR) over ریال سعودی choices), and speak
+            // for the generic word the same way.
+            cad = cad || ContainsCurrencyWord(text, "cad");
+            aud = aud || ContainsCurrencyWord(text, "aud");
+            nzd = nzd || ContainsCurrencyWord(text, "nzd");
+            inr = inr || ContainsCurrencyWord(text, "inr");
+            egp = egp || ContainsCurrencyWord(text, "egp");
+            sar = sar || ContainsCurrencyWord(text, "sar");
+            hkd = hkd || ContainsCurrencyWord(text, "hkd");
+            mad = mad || ContainsCurrencyWord(text, "mad");
+            qar = qar || ContainsCurrencyWord(text, "qar");
+            sgd = sgd || ContainsCurrencyWord(text, "sgd");
+            omr = omr || ContainsCurrencyWord(text, "omr");
+            kwd = kwd || ContainsCurrencyWord(text, "kwd");
+            bhd = bhd || ContainsCurrencyWord(text, "bhd");
+            jod = jod || ContainsCurrencyWord(text, "jod");
+            iqd = iqd || ContainsCurrencyWord(text, "iqd");
+            tnd = tnd || ContainsCurrencyWord(text, "tnd");
+            lyd = lyd || ContainsCurrencyWord(text, "lyd");
+            dzd = dzd || ContainsCurrencyWord(text, "dzd");
+            yer = yer || ContainsCurrencyWord(text, "yer");
+            lbp = lbp || ContainsCurrencyWord(text, "lbp");
+            syp = syp || ContainsCurrencyWord(text, "syp");
+            twd = twd || ContainsCurrencyWord(text, "twd");
+            jmd = jmd || ContainsCurrencyWord(text, "jmd");
+            lkr = lkr || ContainsCurrencyWord(text, "lkr");
+            npr = npr || ContainsCurrencyWord(text, "npr");
+            idr = idr || ContainsCurrencyWord(text, "idr");
+            azn = azn || ContainsCurrencyWord(text, "azn");
+            tmt = tmt || ContainsCurrencyWord(text, "tmt");
+            uzs = uzs || ContainsCurrencyWord(text, "uzs");
+            kgs = kgs || ContainsCurrencyWord(text, "kgs");
+            xaf = xaf || ContainsCurrencyWord(text, "xaf");
+            xof = xof || ContainsCurrencyWord(text, "xof");
+            amd = amd || ContainsCurrencyWord(text, "amd");
+            sek = sek || ContainsCurrencyWord(text, "sek");
+            nok = nok || ContainsCurrencyWord(text, "nok");
+            dkk = dkk || ContainsCurrencyWord(text, "dkk");
+            czk = czk || ContainsCurrencyWord(text, "czk");
+            isk = isk || ContainsCurrencyWord(text, "isk");
+            cdf = cdf || ContainsCurrencyWord(text, "cdf");
+            djf = djf || ContainsCurrencyWord(text, "djf");
+            kmf = kmf || ContainsCurrencyWord(text, "kmf");
+            bif = bif || ContainsCurrencyWord(text, "bif");
+            rwf = rwf || ContainsCurrencyWord(text, "rwf");
+            gnf = gnf || ContainsCurrencyWord(text, "gnf");
+            xpf = xpf || ContainsCurrencyWord(text, "xpf");
+            mxn = mxn || ContainsCurrencyWord(text, "mxn");
+            php = php || ContainsCurrencyWord(text, "php");
+            clp = clp || ContainsCurrencyWord(text, "clp");
+            cop = cop || ContainsCurrencyWord(text, "cop");
+            ars = ars || ContainsCurrencyWord(text, "ars");
+            kes = kes || ContainsCurrencyWord(text, "kes");
+            ugx = ugx || ContainsCurrencyWord(text, "ugx");
+            tzs = tzs || ContainsCurrencyWord(text, "tzs");
+            sos = sos || ContainsCurrencyWord(text, "sos");
+            ron = ron || ContainsCurrencyWord(text, "ron");
+            mdl = mdl || ContainsCurrencyWord(text, "mdl");
+            gel = gel || ContainsCurrencyWord(text, "gel");
+            mkd = mkd || ContainsCurrencyWord(text, "mkd");
+            rsd = rsd || ContainsCurrencyWord(text, "rsd");
+            byn = byn || ContainsCurrencyWord(text, "byn");
+            bam = bam || ContainsCurrencyWord(text, "bam");
+            mga = mga || ContainsCurrencyWord(text, "mga");
+            mru = mru || ContainsCurrencyWord(text, "mru");
+            stn = stn || ContainsCurrencyWord(text, "stn");
+            aoa = aoa || ContainsCurrencyWord(text, "aoa");
+            mzn = mzn || ContainsCurrencyWord(text, "mzn");
+            zmw = zmw || ContainsCurrencyWord(text, "zmw");
+            mwk = mwk || ContainsCurrencyWord(text, "mwk");
+            ghs = ghs || ContainsCurrencyWord(text, "ghs");
+            ngn = ngn || ContainsCurrencyWord(text, "ngn");
+            etb = etb || ContainsCurrencyWord(text, "etb");
+            gmd = gmd || ContainsCurrencyWord(text, "gmd");
+            bwp = bwp || ContainsCurrencyWord(text, "bwp");
+            sdg = sdg || ContainsCurrencyWord(text, "sdg");
+            ssp = ssp || ContainsCurrencyWord(text, "ssp");
+            lsl = lsl || ContainsCurrencyWord(text, "lsl");
+            szl = szl || ContainsCurrencyWord(text, "szl");
+            ern = ern || ContainsCurrencyWord(text, "ern");
+            cve = cve || ContainsCurrencyWord(text, "cve");
+            brl = brl || ContainsCurrencyWord(text, "brl");
+            xcd = xcd || ContainsCurrencyWord(text, "xcd");
+            fjd = fjd || ContainsCurrencyWord(text, "fjd");
+            ttd = ttd || ContainsCurrencyWord(text, "ttd");
+            bbd = bbd || ContainsCurrencyWord(text, "bbd");
+            bsd = bsd || ContainsCurrencyWord(text, "bsd");
+            bzd = bzd || ContainsCurrencyWord(text, "bzd");
+            bnd = bnd || ContainsCurrencyWord(text, "bnd");
+            kyd = kyd || ContainsCurrencyWord(text, "kyd");
+            gyd = gyd || ContainsCurrencyWord(text, "gyd");
+            lrd = lrd || ContainsCurrencyWord(text, "lrd");
+            nad = nad || ContainsCurrencyWord(text, "nad");
+            sbd = sbd || ContainsCurrencyWord(text, "sbd");
+            srd = srd || ContainsCurrencyWord(text, "srd");
+            zwg = zwg || ContainsCurrencyWord(text, "zwg");
+            fkp = fkp || ContainsCurrencyWord(text, "fkp");
+            gip = gip || ContainsCurrencyWord(text, "gip");
+            shp = shp || ContainsCurrencyWord(text, "shp");
+            mur = mur || ContainsCurrencyWord(text, "mur");
+            scr = scr || ContainsCurrencyWord(text, "scr");
+            cup = cup || ContainsCurrencyWord(text, "cup");
+            dop = dop || ContainsCurrencyWord(text, "dop");
+            uyu = uyu || ContainsCurrencyWord(text, "uyu");
+            gtq = gtq || ContainsCurrencyWord(text, "gtq");
+            pen = pen || ContainsCurrencyWord(text, "pen");
+            bob = bob || ContainsCurrencyWord(text, "bob");
+            pyg = pyg || ContainsCurrencyWord(text, "pyg");
+            crc = crc || ContainsCurrencyWord(text, "crc");
+            pab = pab || ContainsCurrencyWord(text, "pab");
+            hnl = hnl || ContainsCurrencyWord(text, "hnl");
+            nio = nio || ContainsCurrencyWord(text, "nio");
+            htg = htg || ContainsCurrencyWord(text, "htg");
+            awg = awg || ContainsCurrencyWord(text, "awg");
+            ves = ves || ContainsCurrencyWord(text, "ves");
+            khr = khr || ContainsCurrencyWord(text, "khr");
+            lak = lak || ContainsCurrencyWord(text, "lak");
+            mmk = mmk || ContainsCurrencyWord(text, "mmk");
+            mnt = mnt || ContainsCurrencyWord(text, "mnt");
+            btn = btn || ContainsCurrencyWord(text, "btn");
+            mvr = mvr || ContainsCurrencyWord(text, "mvr");
+            bdt = bdt || ContainsCurrencyWord(text, "bdt");
+            mop = mop || ContainsCurrencyWord(text, "mop");
+            top = top || ContainsCurrencyWord(text, "top");
+            vuv = vuv || ContainsCurrencyWord(text, "vuv");
+            wst = wst || ContainsCurrencyWord(text, "wst");
+            ang = ang || ContainsCurrencyWord(text, "ang");
+            bmd = bmd || ContainsCurrencyWord(text, "bmd");
+            xcg = xcg || ContainsCurrencyWord(text, "xcg");
+            svc = svc || ContainsCurrencyWord(text, "svc");
+            ils = ils || ContainsCurrencyWord(text, "ils");
+            kpw = kpw || ContainsCurrencyWord(text, "kpw");
+            pgk = pgk || ContainsCurrencyWord(text, "pgk");
+            sle = sle || ContainsCurrencyWord(text, "sle");
+            sll = sll || ContainsCurrencyWord(text, "sll");
+            xau = xau || ContainsCurrencyWord(text, "xau");
+            xag = xag || ContainsCurrencyWord(text, "xag");
+            trl = trl || ContainsCurrencyWord(text, "trl");
+            ghc = ghc || ContainsCurrencyWord(text, "ghc");
+            dem = dem || ContainsCurrencyWord(text, "dem");
+            frf = frf || ContainsCurrencyWord(text, "frf");
+            itl = itl || ContainsCurrencyWord(text, "itl");
+            veb = veb || ContainsCurrencyWord(text, "veb");
+            zwl = zwl || ContainsCurrencyWord(text, "zwl");
+            xpt = xpt || ContainsCurrencyWord(text, "xpt");
+            xpd = xpd || ContainsCurrencyWord(text, "xpd");
+            esp = esp || ContainsCurrencyWord(text, "esp");
+            nlg = nlg || ContainsCurrencyWord(text, "nlg");
+            bef = bef || ContainsCurrencyWord(text, "bef");
+            ats = ats || ContainsCurrencyWord(text, "ats");
+            pte = pte || ContainsCurrencyWord(text, "pte");
+            grd = grd || ContainsCurrencyWord(text, "grd");
+            hrk = hrk || ContainsCurrencyWord(text, "hrk");
+            xdr = xdr || ContainsCurrencyWord(text, "xdr") ||
+                  ContainsCurrencyWord(text, "sdr");
+            fim = fim || ContainsCurrencyWord(text, "fim");
+            iep = iep || ContainsCurrencyWord(text, "iep");
+            luf = luf || ContainsCurrencyWord(text, "luf");
+            mtl = mtl || ContainsCurrencyWord(text, "mtl");
+            cyp = cyp || ContainsCurrencyWord(text, "cyp");
+            sit = sit || ContainsCurrencyWord(text, "sit");
+            skk = skk || ContainsCurrencyWord(text, "skk");
+            eek = eek || ContainsCurrencyWord(text, "eek");
+            lvl = lvl || ContainsCurrencyWord(text, "lvl");
+            ltl = ltl || ContainsCurrencyWord(text, "ltl");
+            sur = sur || ContainsCurrencyWord(text, "sur");
+            csk = csk || ContainsCurrencyWord(text, "csk");
+            rol = rol || ContainsCurrencyWord(text, "rol");
+            bgl = bgl || ContainsCurrencyWord(text, "bgl");
+            adf = adf || ContainsCurrencyWord(text, "adf");
+            adp = adp || ContainsCurrencyWord(text, "adp");
+            yum = yum || ContainsCurrencyWord(text, "yum");
+            yud = yud || ContainsCurrencyWord(text, "yud");
+            rur = rur || ContainsCurrencyWord(text, "rur");
+            byb = byb || ContainsCurrencyWord(text, "byb");
+            byr = byr || ContainsCurrencyWord(text, "byr");
+            tmm = tmm || ContainsCurrencyWord(text, "tmm");
+            mzm = mzm || ContainsCurrencyWord(text, "mzm");
+            aon = aon || ContainsCurrencyWord(text, "aon");
+            aor = aor || ContainsCurrencyWord(text, "aor");
+            sdd = sdd || ContainsCurrencyWord(text, "sdd");
+            srg = srg || ContainsCurrencyWord(text, "srg");
+            mgf = mgf || ContainsCurrencyWord(text, "mgf");
+            afa = afa || ContainsCurrencyWord(text, "afa");
+            alk = alk || ContainsCurrencyWord(text, "alk");
+            aok = aok || ContainsCurrencyWord(text, "aok");
+            yun = yun || ContainsCurrencyWord(text, "yun");
+            yur = yur || ContainsCurrencyWord(text, "yur");
+            vef = vef || ContainsCurrencyWord(text, "vef");
+            if (cad) found.Add("CAD");
+            if (aud) found.Add("AUD");
+            if (nzd) found.Add("NZD");
+            if (inr) found.Add("INR");
+            if (egp) found.Add("EGP");
+            if (sar) found.Add("SAR");
+            if (hkd) found.Add("HKD");
+            if (mad) found.Add("MAD");
+            if (qar) found.Add("QAR");
+            if (sgd) found.Add("SGD");
+            if (omr) found.Add("OMR");
+            if (kwd) found.Add("KWD");
+            if (bhd) found.Add("BHD");
+            if (jod) found.Add("JOD");
+            if (iqd) found.Add("IQD");
+            if (tnd) found.Add("TND");
+            if (lyd) found.Add("LYD");
+            if (dzd) found.Add("DZD");
+            if (yer) found.Add("YER");
+            if (lbp) found.Add("LBP");
+            if (syp) found.Add("SYP");
+            if (twd) found.Add("TWD");
+            if (jmd) found.Add("JMD");
+            if (lkr) found.Add("LKR");
+            if (npr) found.Add("NPR");
+            if (idr) found.Add("IDR");
+            if (azn) found.Add("AZN");
+            if (tmt) found.Add("TMT");
+            if (uzs) found.Add("UZS");
+            if (kgs) found.Add("KGS");
+            if (xaf) found.Add("XAF");
+            if (xof) found.Add("XOF");
+            if (amd) found.Add("AMD");
+            if (sek) found.Add("SEK");
+            if (nok) found.Add("NOK");
+            if (dkk) found.Add("DKK");
+            if (czk) found.Add("CZK");
+            if (isk) found.Add("ISK");
+            if (cdf) found.Add("CDF");
+            if (djf) found.Add("DJF");
+            if (kmf) found.Add("KMF");
+            if (bif) found.Add("BIF");
+            if (rwf) found.Add("RWF");
+            if (gnf) found.Add("GNF");
+            if (xpf) found.Add("XPF");
+            if (mxn) found.Add("MXN");
+            if (php) found.Add("PHP");
+            if (clp) found.Add("CLP");
+            if (cop) found.Add("COP");
+            if (ars) found.Add("ARS");
+            if (kes) found.Add("KES");
+            if (ugx) found.Add("UGX");
+            if (tzs) found.Add("TZS");
+            if (sos) found.Add("SOS");
+            if (ron) found.Add("RON");
+            if (mdl) found.Add("MDL");
+            if (gel) found.Add("GEL");
+            if (allCur) found.Add("ALL");
+            if (mkd) found.Add("MKD");
+            if (rsd) found.Add("RSD");
+            if (byn) found.Add("BYN");
+            if (bam) found.Add("BAM");
+            if (mga) found.Add("MGA");
+            if (mru) found.Add("MRU");
+            if (stn) found.Add("STN");
+            if (aoa) found.Add("AOA");
+            if (mzn) found.Add("MZN");
+            if (zmw) found.Add("ZMW");
+            if (mwk) found.Add("MWK");
+            if (ghs) found.Add("GHS");
+            if (ngn) found.Add("NGN");
+            if (etb) found.Add("ETB");
+            if (gmd) found.Add("GMD");
+            if (bwp) found.Add("BWP");
+            if (sdg) found.Add("SDG");
+            if (ssp) found.Add("SSP");
+            if (lsl) found.Add("LSL");
+            if (szl) found.Add("SZL");
+            if (ern) found.Add("ERN");
+            if (cve) found.Add("CVE");
+            if (brl) found.Add("BRL");
+            if (xcd) found.Add("XCD");
+            if (fjd) found.Add("FJD");
+            if (ttd) found.Add("TTD");
+            if (bbd) found.Add("BBD");
+            if (bsd) found.Add("BSD");
+            if (bzd) found.Add("BZD");
+            if (bnd) found.Add("BND");
+            if (kyd) found.Add("KYD");
+            if (gyd) found.Add("GYD");
+            if (lrd) found.Add("LRD");
+            if (nad) found.Add("NAD");
+            if (sbd) found.Add("SBD");
+            if (srd) found.Add("SRD");
+            if (zwg) found.Add("ZWG");
+            if (fkp) found.Add("FKP");
+            if (gip) found.Add("GIP");
+            if (shp) found.Add("SHP");
+            if (mur) found.Add("MUR");
+            if (scr) found.Add("SCR");
+            if (cup) found.Add("CUP");
+            if (dop) found.Add("DOP");
+            if (uyu) found.Add("UYU");
+            if (gtq) found.Add("GTQ");
+            if (pen) found.Add("PEN");
+            if (bob) found.Add("BOB");
+            if (pyg) found.Add("PYG");
+            if (crc) found.Add("CRC");
+            if (pab) found.Add("PAB");
+            if (hnl) found.Add("HNL");
+            if (nio) found.Add("NIO");
+            if (htg) found.Add("HTG");
+            if (awg) found.Add("AWG");
+            if (ves) found.Add("VES");
+            if (khr) found.Add("KHR");
+            if (lak) found.Add("LAK");
+            if (mmk) found.Add("MMK");
+            if (mnt) found.Add("MNT");
+            if (btn) found.Add("BTN");
+            if (mvr) found.Add("MVR");
+            if (bdt) found.Add("BDT");
+            if (mop) found.Add("MOP");
+            if (top) found.Add("TOP");
+            if (vuv) found.Add("VUV");
+            if (wst) found.Add("WST");
+            if (ang) found.Add("ANG");
+            if (bmd) found.Add("BMD");
+            if (xcg) found.Add("XCG");
+            if (svc) found.Add("SVC");
+            if (ils) found.Add("ILS");
+            if (kpw) found.Add("KPW");
+            if (pgk) found.Add("PGK");
+            if (sle) found.Add("SLE");
+            if (sll) found.Add("SLL");
+            if (xau) found.Add("XAU");
+            if (xag) found.Add("XAG");
+            if (trl) found.Add("TRL");
+            if (ghc) found.Add("GHC");
+            if (dem) found.Add("DEM");
+            if (frf) found.Add("FRF");
+            if (itl) found.Add("ITL");
+            if (veb) found.Add("VEB");
+            if (zwl) found.Add("ZWL");
+            if (xpt) found.Add("XPT");
+            if (xpd) found.Add("XPD");
+            if (esp) found.Add("ESP");
+            if (nlg) found.Add("NLG");
+            if (bef) found.Add("BEF");
+            if (ats) found.Add("ATS");
+            if (pte) found.Add("PTE");
+            if (grd) found.Add("GRD");
+            if (hrk) found.Add("HRK");
+            if (xdr) found.Add("XDR");
+            if (fim) found.Add("FIM");
+            if (iep) found.Add("IEP");
+            if (luf) found.Add("LUF");
+            if (mtl) found.Add("MTL");
+            if (cyp) found.Add("CYP");
+            if (sit) found.Add("SIT");
+            if (skk) found.Add("SKK");
+            if (eek) found.Add("EEK");
+            if (lvl) found.Add("LVL");
+            if (ltl) found.Add("LTL");
+            if (sur) found.Add("SUR");
+            if (csk) found.Add("CSK");
+            if (rol) found.Add("ROL");
+            if (bgl) found.Add("BGL");
+            if (adf) found.Add("ADF");
+            if (adp) found.Add("ADP");
+            if (yum) found.Add("YUM");
+            if (yud) found.Add("YUD");
+            if (rur) found.Add("RUR");
+            if (byb) found.Add("BYB");
+            if (byr) found.Add("BYR");
+            if (tmm) found.Add("TMM");
+            if (mzm) found.Add("MZM");
+            if (aon) found.Add("AON");
+            if (aor) found.Add("AOR");
+            if (sdd) found.Add("SDD");
+            if (srg) found.Add("SRG");
+            if (mgf) found.Add("MGF");
+            if (afa) found.Add("AFA");
+            if (alk) found.Add("ALK");
+            if (aok) found.Add("AOK");
+            if (yun) found.Add("YUN");
+            if (yur) found.Add("YUR");
+            if (vef) found.Add("VEF");
+            // Bare دینار/منات/کرون name no country: an ambiguous
+            // currency of its own, distinct from every qualified
+            // one — guessing KWD/AZN would merge different money,
+            // naming none summed it with افغانی. Occurrence
+            // counting keeps the bare part of a mixed heading
+            // (دینار کویت و دینار = KWD + DINAR) while a repeated
+            // qualified phrase stays one currency.
+            Func<string[], int> countAny = words =>
+                words.Sum(w => CountCurrencyWord(text, w));
+            // "Macedonian" qualifies denar, not a dinar
+            // occurrence, so it must not cancel a bare dinar
+            // beside it (Macedonian denar and dinar = MKD +
+            // DINAR); subtract the denar-paired occurrences.
+            bool bareDinar = countAny(new[] { "دینار", "dinar" }) >
+                countAny(new[]
+                {
+                    "کویت", "kuwait", "بحرین", "bahrain",
+                    "اردن", "jordan", "عراق", "iraq",
+                    "تونس", "tunisia", "لیبیا", "libya",
+                    "الجزایر", "algeria", "مقدونی",
+                    "macedonian", "صربستان", "serbian",
+                    "یوگسلاوی", "yugoslav", "سودان",
+                    "sudanese"
+                }) - Math.Min(
+                    countAny(new[] { "مقدونیه", "macedonian" }),
+                    CountCurrencyWord(text, "denar"));
+            if (bareDinar) found.Add("DINAR");
+            bool bareManat = countAny(new[] { "منات", "manat" }) >
+                countAny(new[]
+                {
+                    "آذربایجان", "azerbaijan",
+                    "ترکمنستان", "turkmen"
+                });
+            if (bareManat) found.Add("MANAT");
+            // چک inside چکسلواکی would double-count the
+            // qualifier, hiding a bare کرون beside it.
+            bool bareKrone =
+                countAny(new[] { "کرون", "krone", "krona" }) >
+                countAny(new[]
+                {
+                    "سوئد", "swedish", "نروژ", "norwegian",
+                    "دانمارک", "danish", "چک", "czech",
+                    "ایسلند", "icelandic", "اسلواک", "slovak",
+                    "استونی", "estonian", "چکسلواک",
+                    "czechoslovak"
+                }) - CountCurrencyWord(text, "چکسلواک");
+            if (bareKrone) found.Add("KRONE");
+            bool barePeso =
+                countAny(new[] { "پزو", "peso" }) >
+                countAny(new[]
+                {
+                    "مکزیک", "mexican", "فیلیپین", "philippine",
+                    "شیلی", "chilean", "کلمبیا", "colombian",
+                    "آرژانتین", "argentine", "کوبا", "cuban",
+                    "دومینیکن", "dominican", "اروگوئه",
+                    "uruguayan"
+                });
+            if (barePeso) found.Add("PESO");
+            bool bareShilling =
+                countAny(new[] { "شیلینگ", "shilling" }) >
+                countAny(new[]
+                {
+                    "کنیا", "kenyan", "اوگاندا", "ugandan",
+                    "تانزانیا", "tanzanian", "سومالی", "somali",
+                    "اتریش", "austrian"
+                });
+            if (bareShilling) found.Add("SHILLING");
+            bool bareLeu =
+                countAny(new[] { "لئو", "leu" }) >
+                countAny(new[]
+                {
+                    "رومانی", "romanian", "مولداو", "moldovan"
+                }) + CountCurrencyWord(text, "لئون") +
+                oldLeuCount;
+            if (bareLeu) found.Add("LEU");
+            bool bareKwacha =
+                countAny(new[] { "کواچا", "kwacha" }) >
+                countAny(new[] { "زامبیا", "zambian",
+                                 "مالاوی", "malawian" });
+            if (bareKwacha) found.Add("KWACHA");
+            // Same mixed-heading rule for the generic words a
+            // qualified variant speaks for: دالر کانادا و دالر
+            // spans CAD + USD, ریال سعودی و ریال spans SAR +
+            // IRR. Generic occurrences beyond the qualifier
+            // occurrences are the generic currency itself.
+            bool bareDollar =
+                countAny(new[] { "دالر", "دلار", "dollar" }) >
+                countAny(new[]
+                {
+                    "کانادا", "canadian", "استرالیا", "australian",
+                    "نیوزیلند", "new zealand", "هنگ", "hong kong",
+                    "سنگاپور", "singapore", "تایوان", "taiwan",
+                    "جامائیکا", "jamaican", "کارائیب",
+                    "caribbean", "فیجی", "fijian", "fiji",
+                    "ترینیداد", "trinidad", "باربادوس",
+                    "barbadian", "barbados", "باهاما",
+                    "bahamian", "bahamas", "بلیز", "belize",
+                    "برونئی", "brunei", "کیمن", "cayman",
+                    "گویانا", "guyanese", "guyana",
+                    "لیبریا", "liberian", "liberia",
+                    "نامیبیا", "namibian", "namibia",
+                    "سلیمان", "solomon",
+                    "سورینام", "surinamese", "suriname",
+                    "زیمبابوی", "zimbabwe",
+                    "برمودا", "bermudian", "bermuda"
+                });
+            bool bareRupee =
+                countAny(new[] { "روپیه", "rupee" }) >
+                countAny(new[]
+                {
+                    "هند", "indian", "سریلانکا", "sri lanka",
+                    "نپال", "nepal", "نیپال", "nepalese",
+                    "اندونزی", "indonesian",
+                    "موریس", "mauritian", "mauritius",
+                    "سیشل", "seychellois", "seychelles"
+                });
+            bool bareRuble =
+                countAny(new[] { "روبل", "ruble", "rouble" }) >
+                countAny(new[] { "بلاروس", "belarusian",
+                                 "شوروی", "soviet",
+                                 "قدیم", "old" });
+            bool bareDirham =
+                countAny(new[] { "درهم", "dirham" }) >
+                countAny(new[] { "مراکش", "moroccan" });
+            bool barePound =
+                CountCurrencyWord(text, "پوند") >
+                    countAny(new[] { "مصر", "لبنان", "سوریه",
+                                     "سودان", "فالکلند",
+                                     "جبل", "سنت هلنا",
+                                     "ایرلند", "قبرس" }) ||
+                CountCurrencyWord(text, "pound") >
+                    countAny(new[] { "egyptian", "lebanese",
+                                     "syrian", "sudanese",
+                                     "falkland", "gibraltar",
+                                     "helena", "irish",
+                                     "cyprus", "cypriot" });
+            bool bareLira =
+                countAny(new[] { "لیره", "lira" }) >
+                countAny(new[]
+                {
+                    "لبنان", "lebanese", "سوریه", "syrian",
+                    "ایتالیا", "italian", "مالت", "maltese"
+                }) + oldLiraCount;
+            bool bareFranc =
+                countAny(new[] { "فرانک", "franc" }) >
+                countAny(new[]
+                {
+                    "آفریقا", "african", "کنگو", "congolese",
+                    "جیبوتی", "djiboutian", "کومور", "comorian",
+                    "قمر", "comoros", "بوروندی", "burundian",
+                    "رواندا", "rwandan", "گینه", "guinean",
+                    "اقیانوسیه", "cfp", "فرانس", "french",
+                    "بلژیک", "belgian", "لوکزامبورگ",
+                    "luxembourg", "آندورا", "andorran",
+                    "ماداگاسکار", "malagasy"
+                });
+            bool bareRial =
+                CountCurrencyWord(text, "ریال") >
+                    countAny(new[] { "سعودی", "عربستان",
+                                     "قطر", "عمان",
+                                     "یمن", "برزیل" }) ||
+                CountCurrencyWord(text, "rial") +
+                    CountCurrencyWord(text, "riyal") >
+                    countAny(new[] { "saudi", "qatari",
+                                     "omani", "oman",
+                                     "yemeni", "brazil" });
+            // افغانی قدیم is AFA (1000:1), not AFN: the
+            // generic word counts only beyond the old
+            // phrases; an explicit afn/؋ still names AFN.
+            bool bareAfghani =
+                countAny(new[] { "افغانی", "afghani" }) >
+                oldAfghaniCount;
+            add("AFN", bareAfghani
+                ? new[] { "افغانی", "afn", "afghani", "؋" }
+                : new[] { "afn", "؋" });
+            // The generic dollar/rupee/pound word is already spoken
+            // for by the qualified variant above; an explicit code
+            // or symbol (usd, $, pkr, gbp) still names the generic.
+            add("USD", bareDollar
+                ? new[] { "دالر", "دلار", "usd", "dollar", "$" }
+                : new[] { "usd", "$" });
+            add("PKR", bareRupee
+                ? new[] { "کلدار", "روپیه", "pkr", "rupee" }
+                : new[] { "کلدار", "pkr" });
             add("EUR", new[] { "یورو", "eur", "euro", "€" });
-            add("AED", new[] { "درهم", "aed", "dirham" });
-            add("GBP", new[] { "پوند", "gbp", "pound", "£" });
-            add("IRR", new[] { "تومان", "ریال", "toman" });
+            add("CNY", new[] { "یوان", "رنمینبی", "cny", "yuan",
+                "renminbi" });
+            add("AED", bareDirham
+                ? new[] { "درهم", "aed", "dirham" }
+                : new[] { "aed" });
+            add("GBP", barePound
+                ? new[] { "پوند", "gbp", "pound", "£" }
+                : new[] { "gbp", "£" });
+            // Regional trade currencies: فرانک/لیره/روبل/تنگه/
+            // سومونی/ین/وون named no currency, so their amounts
+            // summed with افغانی and rounded to whole units.
+            // لیره لبنان/سوریه already spoken for above.
+            add("CHF", bareFranc
+                ? new[] { "فرانک", "chf", "franc" }
+                : new[] { "chf" });
+            add("TRY", bareLira
+                ? new[] { "لیره", "try", "lira" }
+                : new[] { "try" });
+            // Generic روبل is Russian only when not already
+            // spoken for by بلاروس; an explicit rub still
+            // names RUB in a بلاروس heading.
+            add("RUB", bareRuble
+                ? new[] { "روبل", "rub", "rouble", "ruble" }
+                : new[] { "rub" });
+            add("KZT", new[] { "تنگه", "kzt", "tenge" });
+            add("TJS", new[] { "سومونی", "tjs", "somoni" });
+            add("JPY", new[] { "ین", "jpy", "yen" });
+            // وون کره شمالی is KPW above; the bare وون/won
+            // word is KRW only beyond the شمالی/north
+            // occurrences (mixed heading keeps both).
+            bool bareWon =
+                countAny(new[] { "وون", "won" }) >
+                countAny(new[] { "شمالی", "north" });
+            add("KRW", bareWon
+                ? new[] { "وون", "krw", "won" }
+                : new[] { "krw", "کره جنوبی",
+                          "south korean" });
+            // تومان and ریال are different denominations
+            // (1 تومان = 10 ریال), never one currency.
+            add("IRT", new[] { "تومان", "toman" });
+            // Generic ریال is Iranian only when not already
+            // spoken for by سعودی; an explicit ایرانی/irr in a
+            // سعودی/ایرانی heading still names IRR.
+            add("IRR", bareRial
+                ? new[] { "ریال", "rial", "irr" }
+                : new[] { "ایران", "iranian", "irr" });
+            // Unique-name currencies that named none at all.
+            // Word-start matching keeps برند/ارتباط/تلفن out
+            // of رند/بات/لف; Latin ends keep brand/level/
+            // dongle out of rand/lev/dong.
+            add("ZAR", new[] { "رند", "rand", "zar" });
+            add("THB", new[] { "بات", "baht", "thb", "฿" });
+            add("VND", new[] { "دونگ", "dong", "vnd", "₫" });
+            add("MYR", new[] { "رینگیت", "ringgit", "myr" });
+            add("UAH", new[] { "گریونا", "hryvnia", "uah", "₴" });
+            add("HUF", new[] { "فورینت", "forint", "huf" });
+            add("PLN", new[] { "زلوتی", "zloty", "pln", "zł" });
+            add("BGN", levCount > oldLevCount
+                ? new[] { "لف", "lev", "bgn" }
+                : new[] { "bgn" });
             return found.ToArray();
         }
 
@@ -530,10 +3714,46 @@ namespace OMNIX.Core.Agent.Database
         /// fields is money even when its heading names no currency
         /// (باقی‌مانده = {amount_due}-{paid} in a mixed افغانی/دالر sheet
         /// was summed across currencies because the label-only check
-        /// missed it). Division formulas are excluded — a ratio/percent/
-        /// per-unit rate derived from money is not itself a money total —
-        /// as are percent-labelled fields.
-        /// </summary>
+        /// missed it). Division BY A FIELD is excluded — a ratio/
+        /// percent/per-unit rate derived from money is not itself a
+        /// money total — but scaling by a constant ({amount}/2, the
+        /// twin of {amount}*0.5) stays money; the old any-"/" rule
+        /// summed افغانی+دالر halves in one total. Percent-labelled
+        /// fields are excluded too.
+        /// True when some "/" divides by a field (or a
+        /// parenthesised expression containing one): a rate/ratio,
+        /// not scaled money. Constant denominators are scaling.</summary>
+        private static bool HasPlaceholderDivision(string formula)
+        {
+            if (string.IsNullOrEmpty(formula)) return false;
+            for (int i = 0; i < formula.Length; i++)
+            {
+                if (formula[i] != '/') continue;
+                int j = i + 1;
+                while (j < formula.Length &&
+                       (char.IsWhiteSpace(formula[j]) ||
+                        formula[j] == '+' || formula[j] == '-')) j++;
+                if (j >= formula.Length) return true;
+                if (formula[j] == '{') return true;
+                if (formula[j] == '(')
+                {
+                    int depth = 0;
+                    for (int k = j; k < formula.Length; k++)
+                    {
+                        if (formula[k] == '(') depth++;
+                        else if (formula[k] == ')' && --depth == 0)
+                        {
+                            if (formula.Substring(j, k - j + 1)
+                                    .Contains("{"))
+                                return true;
+                            break;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
         public static bool IsMoneyLike(DbEntity entity, DbField field)
         {
             return IsMoneyLike(entity, field,
@@ -562,6 +3782,11 @@ namespace OMNIX.Core.Agent.Database
                 label.Contains("باقی") || label.Contains("قرض") ||
                 label.Contains("مجموع") || label.Contains("قیمت");
             if (percentLabel && !moneyWord) return false;
+            // An aggregate balance has no Formula text: its money
+            // nature rides the same-row base field (opening USD
+            // debt - SUMIF payments). Without this the bare-label
+            // balance was not money at all: no cent rounding, and
+            // totals could sum it across currencies.
             if (entity == null || field.Type != "formula" ||
                 !visiting.Add(field.Key))
                 return false;
@@ -602,7 +3827,7 @@ namespace OMNIX.Core.Agent.Database
             // (سهم هر نفر); division by a constant ({total}/3) is a
             // money share and stays money.
             if (string.IsNullOrWhiteSpace(field.Formula) ||
-                (Regex.IsMatch(field.Formula, @"/\s*\(?\s*\{") &&
+                (HasPlaceholderDivision(field.Formula) &&
                  !moneyWord && !label.Contains("سهم")))
             {
                 visiting.Remove(field.Key);
@@ -610,9 +3835,14 @@ namespace OMNIX.Core.Agent.Database
             }
             try
             {
-                return Regex.Matches(field.Formula, @"\{([a-z][a-z0-9_]*)\}")
-                    .Cast<Match>().Select(m => m.Groups[1].Value).Distinct()
-                    .Any(key => IsMoneyLike(entity, entity.Field(key), visiting));
+                var deps = Regex.Matches(field.Formula ?? "",
+                        @"\{([a-z][a-z0-9_]*)\}")
+                    .Cast<Match>().Select(m => m.Groups[1].Value)
+                    .ToList();
+                if (field.AggregateBaseField != null)
+                    deps.Add(field.AggregateBaseField);
+                return deps.Distinct().Any(key =>
+                    IsMoneyLike(entity, entity.Field(key), visiting));
             }
             finally { visiting.Remove(field.Key); }
         }
@@ -663,6 +3893,175 @@ namespace OMNIX.Core.Agent.Database
             }
         }
 
+        /// <summary>Currencies named by a computed field's own
+        /// heading plus, transitively, its formula/aggregate-base
+        /// dependencies (مجموع = {qty}*{نرخ (دالر)} is USD money
+        /// even though its own heading is bare).</summary>
+        public static string[] DerivedCurrencyCodes(DbEntity entity,
+            DbField field)
+        {
+            var codes = new List<string>();
+            if (field == null) return codes.ToArray();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var queue = new Queue<DbField>();
+            queue.Enqueue(field);
+            while (queue.Count > 0)
+            {
+                var current = queue.Dequeue();
+                if (current == null || !seen.Add(current.Key)) continue;
+                foreach (string code in
+                         CurrenciesNamedInLabel(current.Label))
+                    if (!codes.Contains(code)) codes.Add(code);
+                if (entity == null) continue;
+                var depKeys = new List<string>();
+                if (current.Formula != null)
+                    foreach (Match m in Regex.Matches(current.Formula,
+                                 @"\{([a-z][a-z0-9_]*)\}"))
+                        depKeys.Add(m.Groups[1].Value);
+                if (current.AggregateBaseField != null)
+                    depKeys.Add(current.AggregateBaseField);
+                foreach (string depKey in depKeys)
+                {
+                    var dep = entity.Field(depKey);
+                    if (dep != null) queue.Enqueue(dep);
+                }
+            }
+            return codes.ToArray();
+        }
+
+        /// <summary>Canonical measurement units named by a field's
+        /// own heading plus, transitively, its formula/aggregate-base
+        /// dependencies (باقی‌مانده = {kg_in}-{kg_out} is کیلو even
+        /// though its own heading is bare). fa/en spellings of one
+        /// unit collapse (کیلو/kg).</summary>
+        public static string[] DerivedUnitCodes(DbEntity entity,
+            DbField field)
+        {
+            var units = new List<string>();
+            if (field == null) return units.ToArray();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var queue = new Queue<DbField>();
+            queue.Enqueue(field);
+            while (queue.Count > 0)
+            {
+                var current = queue.Dequeue();
+                if (current == null || !seen.Add(current.Key)) continue;
+                // Own heading is authoritative: عدد شروع میتر
+                // (لیتر/کیلو) is litre/kg, not piece — prose unit
+                // words in dependency headings must not widen it.
+                // Only bare headings inherit from dependencies.
+                var ownUnits = MixedUnitsInLabel(current.Label);
+                foreach (string unit in ownUnits)
+                {
+                    string canon = CanonicalDimensionChoice(unit);
+                    string code = canon != null &&
+                        canon.StartsWith("unit:",
+                            StringComparison.Ordinal)
+                        ? canon.Substring(5)
+                        : unit.ToLowerInvariant();
+                    if (!units.Contains(code)) units.Add(code);
+                }
+                if (ownUnits.Length > 0 || entity == null) continue;
+                var depKeys = new List<string>();
+                if (current.Formula != null)
+                    foreach (Match m in Regex.Matches(current.Formula,
+                                 @"\{([a-z][a-z0-9_]*)\}"))
+                        depKeys.Add(m.Groups[1].Value);
+                if (current.AggregateBaseField != null)
+                    depKeys.Add(current.AggregateBaseField);
+                foreach (string depKey in depKeys)
+                {
+                    var dep = entity.Field(depKey);
+                    if (dep != null) queue.Enqueue(dep);
+                }
+            }
+            return units.ToArray();
+        }
+
+        /// <summary>Summary metric whose label names one currency/
+        /// unit while the summed field (or the sumif criteria it is
+        /// split by) is another: the total is relabelled, exactly
+        /// like a snapshot pull into a wrong-currency heading
+        /// (db1637d26). Returns a repair hint, or null.</summary>
+        public static string MetricDimensionMismatch(
+            DbEntity entity, DbMetric metric)
+        {
+            if (entity == null || metric == null) return null;
+            var target = metric.Aggregate == "sumif"
+                ? entity.Field(metric.SumField ?? "")
+                : (metric.Aggregate == "sum" ||
+                   metric.Aggregate == "average")
+                    ? entity.Field(metric.Field ?? "") : null;
+            if (target == null) return null;
+            var labelCodes = CurrenciesNamedInLabel(metric.Label);
+            if (labelCodes.Length == 1)
+            {
+                var targetCodes =
+                    DerivedCurrencyCodes(entity, target);
+                if (targetCodes.Length == 1 &&
+                    targetCodes[0] != labelCodes[0])
+                    return "label names " + labelCodes[0] +
+                        " but '" + target.Key + "' is " +
+                        targetCodes[0] + " money — the total " +
+                        "would be relabelled in the wrong " +
+                        "currency. Fix: name " + targetCodes[0] +
+                        " in the metric label.";
+                if (metric.Aggregate == "sumif")
+                {
+                    var criteriaCodes = CurrenciesNamedInLabel(
+                        metric.Criteria);
+                    if (criteriaCodes.Length == 1 &&
+                        criteriaCodes[0] != labelCodes[0])
+                        return "label names " + labelCodes[0] +
+                            " but the sumif criteria selects " +
+                            criteriaCodes[0] + " rows — the " +
+                            "total would be relabelled in the " +
+                            "wrong currency. Fix: label it " +
+                            criteriaCodes[0] + ".";
+                }
+            }
+            var labelUnits = MixedUnitsInLabel(metric.Label)
+                .Select(u =>
+                {
+                    string canon = CanonicalDimensionChoice(u);
+                    return canon != null && canon.StartsWith(
+                        "unit:", StringComparison.Ordinal)
+                        ? canon.Substring(5)
+                        : u.ToLowerInvariant();
+                }).Distinct().ToArray();
+            if (labelUnits.Length == 1 &&
+                IsQuantityLike(entity, target))
+            {
+                var targetUnits = DerivedUnitCodes(entity, target);
+                if (targetUnits.Length == 1 &&
+                    targetUnits[0] != labelUnits[0])
+                    return "label names unit " + labelUnits[0] +
+                        " but '" + target.Key + "' is in " +
+                        targetUnits[0] + " — the total would " +
+                        "be relabelled in the wrong unit. Fix: " +
+                        "name " + targetUnits[0] +
+                        " in the metric label.";
+                if (metric.Aggregate == "sumif" &&
+                    metric.Criteria != null)
+                {
+                    string canon = CanonicalDimensionChoice(
+                        metric.Criteria.Trim());
+                    string criteriaUnit = canon != null &&
+                        canon.StartsWith("unit:",
+                            StringComparison.Ordinal)
+                        ? canon.Substring(5) : null;
+                    if (criteriaUnit != null &&
+                        criteriaUnit != labelUnits[0])
+                        return "label names unit " +
+                            labelUnits[0] + " but the sumif " +
+                            "criteria selects " + criteriaUnit +
+                            " rows. Fix: label it " +
+                            criteriaUnit + ".";
+                }
+            }
+            return null;
+        }
+
         /// <summary>
         /// Stored-value rounding for a computed money field, matching its
         /// display format (AFN/PKR whole units, USD cents, mixed-currency
@@ -677,17 +4076,46 @@ namespace OMNIX.Core.Agent.Database
             if (field == null || field.Type != "formula" ||
                 !IsMoneyLike(entity, field)) return null;
             string label = Fold(field.Label ?? "");
-            if (field.Type == "formula" && !field.IsAggregate &&
-                (field.Formula ?? "").Contains("/") &&
-                (label.Contains("فیصد") || label.Contains("درصد") ||
-                 label.Contains("نسبت") ||
-                 label.Contains("%") || label.Contains("نرخ") ||
-                 label.Contains("rate") || label.Contains("ratio") ||
-                 label.Contains("فی واحد") || label.Contains("per ")))
-                // Rate/ratio/percent division keeps full precision;
-                // a money share ({total}/3, سهم (افغانی)) is a money
-                // amount and rounds like any other money formula.
-                return null;
+            // Division BY A FIELD is a rate/ratio; division by a
+            // constant ({amount}/2, {amount}*{discount}/100) is
+            // scaled money and must round like its display, or
+            // displayed lines miss the displayed total.
+            bool divides = !field.IsAggregate &&
+                HasPlaceholderDivision(field.Formula);
+            // Currency may live only on an input (نرخ یورو) while
+            // the total label is bare مجموع: scan dependencies too.
+            var labels = new List<string> { label };
+            if (entity != null)
+            {
+                // Transitive: USD on rate must reach balance two
+                // hops away (rate -> subtotal -> balance), or the
+                // balance rounds cents away. Aggregate base too.
+                var seen = new HashSet<string>(
+                    StringComparer.Ordinal) { field.Key };
+                var queue = new Queue<DbField>();
+                queue.Enqueue(field);
+                while (queue.Count > 0)
+                {
+                    var current = queue.Dequeue();
+                    var depKeys = new List<string>();
+                    if (current.Formula != null)
+                        foreach (Match m in Regex.Matches(
+                                     current.Formula,
+                                     @"\{([a-z][a-z0-9_]*)\}"))
+                            depKeys.Add(m.Groups[1].Value);
+                    if (current.AggregateBaseField != null)
+                        depKeys.Add(current.AggregateBaseField);
+                    foreach (string depKey in depKeys)
+                    {
+                        if (!seen.Add(depKey)) continue;
+                        var dep = entity.Field(depKey);
+                        if (dep == null) continue;
+                        if (dep.Label != null) labels.Add(dep.Label);
+                        queue.Enqueue(dep);
+                    }
+                }
+            }
+            string allLabels = string.Join(" ", labels);
             bool afn = label.Contains("افغانی") ||
                 label.IndexOf("AFN", StringComparison.OrdinalIgnoreCase) >= 0;
             bool usd = label.Contains("دالر") || label.Contains("دلار") ||
@@ -699,35 +4127,205 @@ namespace OMNIX.Core.Agent.Database
                 label.Contains("درهم") || label.Contains("پوند") ||
                 Regex.IsMatch(label,
                     @"(?i)\b(eur|aed|gbp|euro|dirham|pound)\b");
-            // Inherit currency from operand labels: a USD-only entity
-            // whose total is labelled just «مجموع» rounded cents away
-            // (ROUND(...,0)) because only the field's own label was
-            // read. {qty}*{rate (دالر)} is a dollar amount.
-            if (entity != null && field.Formula != null)
-                foreach (Match m in Regex.Matches(field.Formula,
-                             @"\{([a-z][a-z0-9_]*)\}"))
+            // Own heading naming exactly one currency decides the
+            // precision: a conversion total must not inherit the
+            // SOURCE currency's decimals from its inputs
+            // (USD->AFN stored ROUND(...,2) under a whole-AFN
+            // display, so displayed lines missed the total).
+            bool ownUsd = label.Contains("دالر") ||
+                label.Contains("دلار") ||
+                label.ToLowerInvariant().Contains("dollar") ||
+                label.IndexOf("USD",
+                    StringComparison.OrdinalIgnoreCase) >= 0;
+            bool ownCents = label.Contains("یورو") ||
+                label.Contains("درهم") || label.Contains("پوند") ||
+                Regex.IsMatch(label,
+                    @"(?i)\b(eur|aed|gbp|euro|dirham|pound)\b");
+            // Qualified cents currencies the word lists above miss:
+            // روپیه هندی (INR paise) rounded to whole rupees under
+            // a 2-decimal display, hiding paise on every line. The
+            // one currency vocabulary decides per label (joining
+            // labels could marry روپیه in one heading to هند in
+            // another). AFN/PKR/IRT/IRR stay whole-unit.
+            Func<string, bool> qualifiedCents = text =>
+                CurrenciesNamedInLabel(text).Any(code =>
+                    code == "INR" || code == "CAD" ||
+                    code == "AUD" || code == "NZD" ||
+                    code == "EGP" || code == "SAR" ||
+                    code == "HKD" || code == "MAD" ||
+                    code == "QAR" || code == "SGD" ||
+                    code == "CNY" || code == "YER" ||
+                    code == "LBP" || code == "SYP" ||
+                    code == "TWD" || code == "JMD" ||
+                    code == "LKR" || code == "NPR" ||
+                    code == "DZD" || code == "CHF" ||
+                    code == "TRY" || code == "RUB" ||
+                    code == "KZT" || code == "TJS" ||
+                    code == "AZN" || code == "TMT" ||
+                    code == "UZS" || code == "KGS" ||
+                    code == "MANAT" || code == "AMD" ||
+                    code == "SEK" || code == "NOK" ||
+                    code == "DKK" || code == "CZK" ||
+                    code == "KRONE" || code == "CDF" ||
+                    code == "MXN" || code == "PHP" ||
+                    code == "COP" || code == "ARS" ||
+                    code == "PESO" || code == "KES" ||
+                    code == "TZS" || code == "SOS" ||
+                    code == "SHILLING" || code == "RON" ||
+                    code == "MDL" || code == "LEU" ||
+                    code == "ZAR" || code == "THB" ||
+                    code == "MYR" || code == "IDR" ||
+                    code == "UAH" || code == "HUF" ||
+                    code == "PLN" || code == "BGN" ||
+                    code == "GEL" || code == "ALL" ||
+                    code == "MKD" || code == "RSD" ||
+                    code == "BYN" || code == "BAM" ||
+                    code == "MGA" || code == "MRU" ||
+                    code == "STN" || code == "AOA" ||
+                    code == "MZN" || code == "ZMW" ||
+                    code == "KWACHA" || code == "MWK" ||
+                    code == "GHS" || code == "NGN" ||
+                    code == "ETB" || code == "GMD" ||
+                    code == "BWP" || code == "SDG" ||
+                    code == "SSP" || code == "LSL" ||
+                    code == "SZL" || code == "ERN" ||
+                    code == "CVE" || code == "BRL" ||
+                    code == "XCD" || code == "FJD" ||
+                    code == "TTD" || code == "BBD" ||
+                    code == "BSD" || code == "BZD" ||
+                    code == "BND" || code == "KYD" ||
+                    code == "GYD" || code == "LRD" ||
+                    code == "NAD" || code == "SBD" ||
+                    code == "SRD" || code == "ZWG" ||
+                    code == "FKP" || code == "GIP" ||
+                    code == "SHP" || code == "MUR" ||
+                    code == "SCR" || code == "CUP" ||
+                    code == "DOP" || code == "UYU" ||
+                    code == "GTQ" || code == "PEN" ||
+                    code == "BOB" || code == "CRC" ||
+                    code == "PAB" || code == "HNL" ||
+                    code == "NIO" || code == "HTG" ||
+                    code == "AWG" || code == "VES" ||
+                    code == "KHR" || code == "LAK" ||
+                    code == "MMK" || code == "MNT" ||
+                    code == "BTN" || code == "MVR" ||
+                    code == "BDT" || code == "MOP" ||
+                    code == "TOP" || code == "WST" ||
+                    code == "ANG" || code == "BMD" ||
+                    code == "XCG" || code == "SVC" ||
+                    code == "ILS" || code == "KPW" ||
+                    code == "PGK" || code == "SLE" ||
+                    code == "SLL" || code == "XAU" ||
+                    code == "XAG" || code == "TRL" ||
+                    code == "GHC" || code == "DEM" ||
+                    code == "FRF" || code == "ITL" ||
+                    code == "VEB" || code == "ZWL" ||
+                    code == "XPT" || code == "XPD" ||
+                    code == "NLG" || code == "ATS" ||
+                    code == "HRK" || code == "XDR" ||
+                    code == "FIM" || code == "IEP" ||
+                    code == "MTL" || code == "CYP" ||
+                    code == "SIT" || code == "SKK" ||
+                    code == "EEK" || code == "LVL" ||
+                    code == "LTL" || code == "SUR" ||
+                    code == "CSK" || code == "ADF" ||
+                    code == "YUM" || code == "YUD" ||
+                    code == "SDD" || code == "RUR" ||
+                    code == "BYB" || code == "TMM" ||
+                    code == "MZM" || code == "SRG" ||
+                    code == "AFA" || code == "ALK" ||
+                    code == "AOK" || code == "YUN" ||
+                    code == "YUR" || code == "VEF");
+            if (qualifiedCents(label)) ownCents = true;
+            if (labels.Any(qualifiedCents)) cents = true;
+            // 3-decimal currencies keep fils/baisa: rounding
+            // them to cents (or whole units, when unrecognised)
+            // invented/lost money on every line.
+            Func<string, bool> threeDecimal = text =>
+                CurrenciesNamedInLabel(text)
+                    .Any(IsThreeDecimalCurrency);
+            bool ownThree = threeDecimal(label);
+            bool anyThree = labels.Any(threeDecimal);
+            bool depAfn = allLabels.Contains("افغانی") ||
+                allLabels.IndexOf("AFN",
+                    StringComparison.OrdinalIgnoreCase) >= 0;
+            if (divides)
+            {
+                // Division keeps full precision (unit rates,
+                // percents) EXCEPT a cross-currency conversion:
+                // AFN->USD مجموع (دالر) = {amount_afn}/{rate}
+                // stored unrounded cents and displayed lines
+                // missed the displayed total. PKR->USD (کلدار
+                // source, no AFN anywhere) had the same bug:
+                // key on source currency != own currency, not
+                // on AFN specifically. Same-currency division
+                // ({amount_afn}/{qty} unit rate) stays exact.
+                var ownCodes = CurrenciesNamedInLabel(label);
+                if (ownCodes.Length > 0)
                 {
-                    var operand = entity.Field(m.Groups[1].Value);
-                    string operandLabel = Fold(
-                        operand == null ? "" : operand.Label ?? "");
-                    if (operandLabel.Contains("افغانی") ||
-                        operandLabel.IndexOf("AFN",
-                            StringComparison.OrdinalIgnoreCase) >= 0)
-                        afn = true;
-                    if (operandLabel.Contains("دالر") ||
-                        operandLabel.IndexOf("USD",
-                            StringComparison.OrdinalIgnoreCase) >= 0)
-                        usd = true;
-                    if (operandLabel.Contains("یورو") ||
-                        operandLabel.Contains("درهم") ||
-                        operandLabel.Contains("پوند") ||
-                        Regex.IsMatch(operandLabel,
-                            @"(?i)\b(eur|aed|gbp|euro|dirham|pound)\b"))
-                        cents = true;
+                    var depCodes = labels.Skip(1)
+                        .SelectMany(CurrenciesNamedInLabel)
+                        .Distinct(StringComparer.Ordinal).ToList();
+                    if (depCodes.Any(code =>
+                            !ownCodes.Contains(code)))
+                        return ownCodes.Any(IsThreeDecimalCurrency)
+                            ? 3
+                            : afn && ownCodes.Contains("AFN")
+                                ? 0
+                                : ownCodes.All(
+                                    IsWholeUnitCurrency)
+                                    ? 0 : 2;
                 }
+                if ((ownUsd || ownCents) && !afn && depAfn) return 2;
+                return null;
+            }
+            // Own heading decides a conversion target (KWD->AFN
+            // stays whole); a bare total derived from KWD inputs
+            // inherits their fils.
+            if (ownThree || (anyThree && !afn)) return 3;
+            if (afn && !ownUsd && !ownCents) return 0;
+            if ((ownUsd || ownCents) && !afn) return 2;
+            // Inherit currency from dependency labels: a USD-only
+            // entity whose total is labelled just «مجموع» rounded
+            // cents away (ROUND(...,0)) because only the field's
+            // own label was read. {qty}*{rate (دالر)} is a dollar
+            // amount. Scan the transitive labels collected above,
+            // not just direct formula operands: USD two hops away
+            // (rate -> subtotal -> balance) and an aggregate base
+            // (opening (دالر) - SUMIF payments, no Formula text)
+            // both rounded to whole units when only direct
+            // operands were read.
+            foreach (string depLabel in labels)
+            {
+                string operandLabel = Fold(depLabel ?? "");
+                if (operandLabel.Contains("افغانی") ||
+                    operandLabel.IndexOf("AFN",
+                        StringComparison.OrdinalIgnoreCase) >= 0)
+                    afn = true;
+                if (operandLabel.Contains("دالر") ||
+                    operandLabel.Contains("دلار") ||
+                    operandLabel.ToLowerInvariant()
+                        .Contains("dollar") ||
+                    operandLabel.IndexOf("USD",
+                        StringComparison.OrdinalIgnoreCase) >= 0)
+                    usd = true;
+                if (operandLabel.Contains("یورو") ||
+                    operandLabel.Contains("درهم") ||
+                    operandLabel.Contains("پوند") ||
+                    Regex.IsMatch(operandLabel,
+                        @"(?i)\b(eur|aed|gbp|euro|dirham|pound)\b"))
+                    cents = true;
+            }
             if ((usd || cents) && !afn) return 2;
             if (afn && (usd || cents)) return 2;
-            if (CurrencyField(entity) != null) return 2;
+            var currencyField = CurrencyField(entity);
+            if (currencyField != null)
+                // Mixed sheet offering a 3-decimal currency:
+                // cents rounding cut its fils on every row.
+                return currencyField.Choices != null &&
+                    currencyField.Choices
+                        .SelectMany(CurrenciesNamedInLabel)
+                        .Any(IsThreeDecimalCurrency) ? 3 : 2;
             return 0;
         }
 
@@ -741,19 +4339,31 @@ namespace OMNIX.Core.Agent.Database
         {
             int? decimals = MoneyDecimals(entity, field);
             if (decimals == null || double.IsNaN(value) ||
-                double.IsInfinity(value))
-                return value;
-            decimal exact;
-            if (!decimal.TryParse(
-                    value.ToString("G15",
-                        System.Globalization.CultureInfo.InvariantCulture),
-                    System.Globalization.NumberStyles.Float,
-                    System.Globalization.CultureInfo.InvariantCulture,
-                    out exact))
+                double.IsInfinity(value)) return value;
+            // G15 snap destroys integers past 15 significant
+            // digits (1000000000000001 AFN read back as 1E+15);
+            // at that magnitude the double spacing already
+            // exceeds the rounding unit, so round directly.
+            if (Math.Abs(value) >= 1e15)
                 return Math.Round(value, decimals.Value,
                     MidpointRounding.AwayFromZero);
-            return (double)Math.Round(exact, decimals.Value,
-                MidpointRounding.AwayFromZero);
+            try
+            {
+                decimal snapped = decimal.Parse(
+                    value.ToString("G15",
+                        System.Globalization.CultureInfo
+                            .InvariantCulture),
+                    System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo
+                        .InvariantCulture);
+                return (double)Math.Round(snapped, decimals.Value,
+                    MidpointRounding.AwayFromZero);
+            }
+            catch (OverflowException)
+            {
+                return Math.Round(value, decimals.Value,
+                    MidpointRounding.AwayFromZero);
+            }
         }
     }
 
@@ -839,6 +4449,31 @@ namespace OMNIX.Core.Agent.Database
             return Parse(root, errors);
         }
 
+        /// <summary>A mistyped key was silently ignored ("totla"
+        /// lost the total, "choice" lost the drop-down so لغو rows
+        /// entered totals, "capactiy" lost the capacity). Unknown
+        /// keys at every spec level are a repair hint naming the
+        /// key and the known vocabulary.</summary>
+        private static void CheckUnknownKeys(JObject obj, string at,
+            List<string> errors, params string[] known)
+        {
+            if (obj == null) return;
+            foreach (var prop in obj.Properties())
+            {
+                if (known.Contains(prop.Name)) continue;
+                string suggestion = known.FirstOrDefault(k =>
+                    string.Equals(k, prop.Name,
+                        StringComparison.OrdinalIgnoreCase) ||
+                    NormalizeKey(k) == NormalizeKey(prop.Name));
+                errors.Add(at + ": unknown key \"" + Short(prop.Name) +
+                    "\" (it would be ignored)." +
+                    (suggestion != null
+                        ? " Fix: did you mean \"" + suggestion + "\"?"
+                        : " Fix: use one of: " +
+                          string.Join(", ", known) + "."));
+            }
+        }
+
         public static DatabaseSpec Parse(JObject root, List<string> errors)
         {
             if (errors == null) errors = new List<string>();
@@ -847,6 +4482,10 @@ namespace OMNIX.Core.Agent.Database
                 errors.Add("spec is empty. Fix: send {\"spec\":{...}} or {\"template\":\"school\"}.");
                 return null;
             }
+            CheckUnknownKeys(root, "spec", errors,
+                "kind", "title", "language", "rtl", "capacity",
+                "sampleData", "entities", "compose", "primitives",
+                "summary");
             var spec = new DatabaseSpec();
             spec.Kind = Str(root, "kind", "custom", errors, "kind");
             spec.Title = Str(root, "title", "", errors, "title");
@@ -967,6 +4606,8 @@ namespace OMNIX.Core.Agent.Database
             var summary = root["summary"] as JObject;
             if (summary != null)
             {
+                CheckUnknownKeys(summary, "summary", errors,
+                    "sheet", "title", "metrics");
                 spec.Summary = new DbSummary
                 {
                     Sheet = Str(summary, "sheet", null, errors, "summary.sheet"),
@@ -981,6 +4622,9 @@ namespace OMNIX.Core.Agent.Database
                     {
                         var m = token as JObject;
                         if (m == null) { errors.Add("summary.metrics entries must be objects."); continue; }
+                        CheckUnknownKeys(m, "summary.metrics", errors,
+                            "label", "entity", "field", "sumField",
+                            "criteria", "aggregate");
                         spec.Summary.Metrics.Add(new DbMetric
                         {
                             Label = Str(m, "label", "", errors, "summary.metrics.label"),
@@ -1014,9 +4658,10 @@ namespace OMNIX.Core.Agent.Database
         private static string NormalizeLanguage(string value)
         {
             string v = (value ?? "").Trim().ToLowerInvariant();
-            if (v == "fa" || v.StartsWith("fa-") || v.StartsWith("fa_") ||
-                v == "persian" || v == "dari" || v == "دری" ||
-                v == "فارسی")
+            // Align with LanguageTag: prs/per/farsi (+ variants) are
+            // Persian in the UI; rejecting them here split the surfaces.
+            if (Localization.LanguageTag.IsPersian(v) ||
+                v == "دری" || v == "فارسی")
                 return "fa";
             if (v == "en" || v.StartsWith("en-") || v.StartsWith("en_") ||
                 v == "english")
@@ -1029,6 +4674,8 @@ namespace OMNIX.Core.Agent.Database
             string at = "entities[" + index + "]";
             var entity = new DbEntity();
             if (obj == null) { errors.Add(at + " must be an object."); return entity; }
+            CheckUnknownKeys(obj, at, errors,
+                "key", "sheet", "title", "primitive", "fields", "rows");
             entity.Key = NormalizeKey(Str(obj, "key", "", errors, at + ".key"));
             entity.Sheet = Str(obj, "sheet", "", errors, at + ".sheet");
             entity.Title = Str(obj, "title", entity.Sheet, errors, at + ".title");
@@ -1242,6 +4889,14 @@ namespace OMNIX.Core.Agent.Database
         /// <summary>Weak-model formula spellings: a leading "=", "×"/"÷"
         /// operators and Persian/Arabic digits in literals all mean the
         /// same arithmetic; placeholders pass through untouched.</summary>
+        private static bool IsDigitLike(char c)
+        {
+            return (c >= '0' && c <= '9') ||
+                   (c >= '\u06F0' && c <= '\u06F9') ||
+                   (c >= '\u0660' && c <= '\u0669') ||
+                   (c >= '\uFF10' && c <= '\uFF19');
+        }
+
         private static string NormalizeFormula(string formula)
         {
             if (string.IsNullOrWhiteSpace(formula)) return formula;
@@ -1251,8 +4906,9 @@ namespace OMNIX.Core.Agent.Database
             var sb = new System.Text.StringBuilder(f.Length);
             bool inPlaceholder = false;
             var placeholder = new System.Text.StringBuilder();
-            foreach (char c in f)
+            for (int i = 0; i < f.Length; i++)
             {
+                char c = f[i];
                 if (c == '{') { inPlaceholder = true; placeholder.Length = 0; continue; }
                 if (c == '}' && inPlaceholder)
                 {
@@ -1270,6 +4926,32 @@ namespace OMNIX.Core.Agent.Database
                     sb.Append((char)('0' + (c - '\u06F0')));
                 else if (c >= '\u0660' && c <= '\u0669')
                     sb.Append((char)('0' + (c - '\u0660')));
+                // Afghan typing: Arabic decimal separator
+                // (٥٫٥ = 5.5), thousands separator (١٬٠٠٠ =
+                // 1000, dropped), fullwidth digits/operators
+                // pasted from other keyboards.
+                else if (c == '\u066B') sb.Append('.');
+                else if (c == '\u066C') { }
+                else if (c >= '\uFF10' && c <= '\uFF19')
+                    sb.Append((char)('0' + (c - '\uFF10')));
+                else if (c == '\uFF0B') sb.Append('+');
+                else if (c == '\uFF0D') sb.Append('-');
+                else if (c == '\uFF0A') sb.Append('*');
+                else if (c == '\uFF0F') sb.Append('/');
+                else if (c == '\uFF08') sb.Append('(');
+                else if (c == '\uFF09') sb.Append(')');
+                else if (c == '\uFF0E') sb.Append('.');
+                // Percent postfix as typed (5%, ۵٪, ５％): /100
+                // binds like Excel's % in every position
+                // ({a}+5% = a+0.05, ({a}+{b})% scales the sum).
+                else if (c == '%' || c == '\u066A' || c == '\uFF05')
+                    sb.Append("/100");
+                // Thousands comma between digits (1,000) is the
+                // same literal; a comma anywhere else stays for
+                // the grammar error.
+                else if (c == ',' && i > 0 && i + 1 < f.Length &&
+                         IsDigitLike(f[i - 1]) && IsDigitLike(f[i + 1]))
+                { }
                 else sb.Append(c);
             }
             return sb.ToString();
@@ -1279,6 +4961,10 @@ namespace OMNIX.Core.Agent.Database
         {
             var field = new DbField();
             if (obj == null) { errors.Add(at + " must be an object."); return field; }
+            CheckUnknownKeys(obj, at, errors,
+                "key", "label", "type", "required", "total",
+                "optionalZero", "unique", "formula", "choices",
+                "lookup", "autoFrom", "snapshotFrom", "aggregate");
             field.Key = NormalizeKey(Str(obj, "key", "", errors, at + ".key"));
             field.Label = Str(obj, "label", "", errors, at + ".label");
             field.Type = NormalizeType(
@@ -1329,6 +5015,8 @@ namespace OMNIX.Core.Agent.Database
                 errors.Add(at + ".lookup must be an object {\"entity\":\"<entity key>\",\"field\":\"<field key>\"}.");
             if (lookup != null)
             {
+                CheckUnknownKeys(lookup, at + ".lookup", errors,
+                    "entity", "field");
                 field.LookupEntity = NormKey(Str(lookup, "entity", null, errors, at + ".lookup.entity"));
                 field.LookupField = NormKey(Str(lookup, "field", null, errors, at + ".lookup.field"));
             }
@@ -1337,6 +5025,10 @@ namespace OMNIX.Core.Agent.Database
                 errors.Add(at + ".autoFrom must be an object {\"entity\":\"...\",\"matchField\":\"...\",\"valueField\":\"...\"}; it was not applied.");
             if (autoFrom != null)
             {
+                CheckUnknownKeys(autoFrom, at + ".autoFrom", errors,
+                    "entity", "matchField", "valueField",
+                    "alsoMatchField", "alsoSelfField",
+                    "also2MatchField", "also2SelfField");
                 field.AutoFromEntity = NormKey(Str(autoFrom, "entity", null, errors, at + ".autoFrom.entity"));
                 field.AutoFromMatchField = NormKey(Str(autoFrom, "matchField", null, errors, at + ".autoFrom.matchField"));
                 field.AutoFromValueField = NormKey(Str(autoFrom, "valueField", null, errors, at + ".autoFrom.valueField"));
@@ -1351,6 +5043,10 @@ namespace OMNIX.Core.Agent.Database
                 errors.Add(at + ".snapshotFrom must be an object {\"entity\":\"...\",\"matchField\":\"...\",\"valueField\":\"...\"}; it was not applied.");
             if (snapshotFrom != null)
             {
+                CheckUnknownKeys(snapshotFrom, at + ".snapshotFrom",
+                    errors, "entity", "matchField", "valueField",
+                    "alsoMatchField", "alsoSelfField",
+                    "also2MatchField", "also2SelfField", "currentLabel");
                 field.SnapshotFromEntity = NormKey(Str(snapshotFrom, "entity", null, errors, at + ".snapshotFrom.entity"));
                 field.SnapshotFromMatchField = NormKey(Str(snapshotFrom, "matchField", null, errors, at + ".snapshotFrom.matchField"));
                 field.SnapshotFromValueField = NormKey(Str(snapshotFrom, "valueField", null, errors, at + ".snapshotFrom.valueField"));
@@ -1368,6 +5064,13 @@ namespace OMNIX.Core.Agent.Database
                            "\"matchField\":\"good\",\"valueField\":\"qty\",\"sign\":-1}]}; it was not applied.");
             if (aggregate != null)
             {
+                CheckUnknownKeys(aggregate, at + ".aggregate", errors,
+                    "baseField", "selfMatchField", "terms",
+                    // single-term shorthand keys:
+                    "entity", "matchField", "valueField", "excludeField",
+                    "alsoMatchField", "alsoSelfField",
+                    "also2MatchField", "also2SelfField", "sign",
+                    "excludeValues", "extraMatches");
                 field.AggregateBaseField = NormKey(Str(aggregate, "baseField", null, errors, at + ".aggregate.baseField"));
                 field.AggregateSelfMatchField = NormKey(Str(aggregate, "selfMatchField", null, errors, at + ".aggregate.selfMatchField"));
                 field.AggregateTerms = new List<AggregateTerm>();
@@ -1386,6 +5089,16 @@ namespace OMNIX.Core.Agent.Database
                             errors.Add(at + ".aggregate.terms entries must be objects.");
                             continue;
                         }
+                        // The single-term shorthand reuses the
+                        // aggregate object itself (already checked).
+                        if (!object.ReferenceEquals(term, aggregate))
+                            CheckUnknownKeys(term,
+                                at + ".aggregate.terms", errors,
+                                "entity", "matchField", "valueField",
+                                "excludeField", "alsoMatchField",
+                                "alsoSelfField", "also2MatchField",
+                                "also2SelfField", "sign",
+                                "excludeValues", "extraMatches");
                         var parsed = new AggregateTerm
                         {
                             Entity = NormKey(Str(term, "entity", null, errors, at + ".aggregate.entity")),
@@ -1444,11 +5157,16 @@ namespace OMNIX.Core.Agent.Database
                             {
                                 parsed.ExcludeValues = exclude
                                     .Select(t => ((string)t).Trim()).ToArray();
+                                if (parsed.ExcludeValues
+                                        .Distinct(StringComparer
+                                            .OrdinalIgnoreCase).Count() !=
+                                    parsed.ExcludeValues.Length)
+                                    errors.Add(at + ".aggregate.excludeValues lists a value twice. Fix: keep each excluded status once.");
                                 // Oversized/unsafe values blow the
                                 // formula-length cap mid-build.
                                 if (parsed.ExcludeValues.Any(v =>
-                                        v.Length > 500 || HasUnsafeText(v)))
-                                    errors.Add(at + ".aggregate.excludeValues values must be plain text of 1-500 characters, none blank.");
+                                        v.Length > 255 || HasUnsafeText(v)))
+                                    errors.Add(at + ".aggregate.excludeValues values must be plain text of 1-255 characters, none blank.");
                             }
                         }
                         field.AggregateTerms.Add(parsed);
@@ -1463,25 +5181,294 @@ namespace OMNIX.Core.Agent.Database
             bool typeGiven = obj["type"] != null &&
                 obj["type"].Type == JTokenType.String &&
                 !string.IsNullOrWhiteSpace((string)obj["type"]);
-            string inferred = field.AggregateTerms != null ||
-                              !string.IsNullOrWhiteSpace(field.Formula)
-                ? "formula"
-                : field.LookupEntity != null ? "lookup"
-                : field.Choices != null && field.Choices.Count > 0
-                ? "choice" : null;
+            var payloads = new List<string>();
+            if (field.AggregateTerms != null ||
+                !string.IsNullOrWhiteSpace(field.Formula))
+                payloads.Add("formula");
+            if (field.LookupEntity != null) payloads.Add("lookup");
+            if (field.Choices != null && field.Choices.Count > 0)
+                payloads.Add("choice");
+            string inferred = payloads.Count > 0 ? payloads[0] : null;
             if (!typeGiven && inferred != null)
                 field.Type = inferred;
-            else if (typeGiven && field.Type == "text" && inferred != null)
-                errors.Add(at + ": type \"text\" contradicts its " +
-                    inferred + " payload (choices/formula/lookup/" +
-                    "aggregate would be ignored). Fix: set type \"" +
-                    inferred + "\" or drop the payload.");
+            // Any payload the declared type does not consume would
+            // be silently dropped: money+formula built a blank
+            // column, number+choices lost the drop-down (and لغو
+            // exclusion), formula+choices lost the choices. Only
+            // type:"text" used to refuse.
+            foreach (string payload in payloads)
+                if (payload != field.Type)
+                    errors.Add(at + ": type \"" + field.Type +
+                        "\" contradicts its " + payload +
+                        " payload (choices/formula/lookup/aggregate " +
+                        "would be ignored). Fix: set type \"" + payload +
+                        "\" or drop the payload.");
             return field;
         }
 
+        /// <summary>True when a total field's per-currency/unit
+        /// summary split exists but does not cover every dimension
+        /// choice plus the blank-dimension row (cap truncation).</summary>
+        private static bool DimensionTruncated(DatabaseSpec spec,
+            DbEntity entity, DbField field)
+        {
+            var currency = AccountingSemantics.CurrencyField(entity);
+            var unit = AccountingSemantics.UnitField(entity);
+            var dimension = currency != null &&
+                            AccountingSemantics.IsMoneyLike(entity, field)
+                ? currency
+                : unit != null &&
+                  AccountingSemantics.IsQuantityLike(entity, field)
+                    ? unit : null;
+            if (dimension == null || dimension.Choices == null)
+                return false;
+            int present = spec.Summary.Metrics.Count(m =>
+                m.Entity == entity.Key && m.SumField == field.Key &&
+                m.Field == dimension.Key);
+            return present < dimension.Choices.Count + 1 &&
+                   (present > 0 ||
+                    dimension.Choices.Count + 1 > MaxMetrics);
+        }
+
         /// <summary>Deterministic defaults so the model may omit boilerplate.</summary>
+        /// <summary>Canonical stored spellings before validation and
+        /// summary generation: currency/unit synonym choices collapse
+        /// to the first spelling (افغانی/AFN/دالر split totals per
+        /// spelling), Arabic-fold choice values take the drop-down
+        /// spelling (كابل stored beside کابل never matched), and
+        /// phone rows store the one spaced shape (0700 123 456,
+        /// as the parser stores them) however they were typed —
+        /// compact here made programmatic COUNTIF criteria
+        /// (spaced) miss the stored cell.</summary>
+        // Internal: DatabaseCompiler.Compile runs this (and
+        // CanonicalizeMetricCriteria) for programmatic specs,
+        // which bypass the parser's Normalize (db0137d27).
+        internal static void CanonicalizeStoredValues(
+            DatabaseSpec spec)
+        {
+            if (spec == null || spec.Entities == null) return;
+            foreach (var entity in spec.Entities)
+            {
+                if (entity == null || entity.Fields == null ||
+                    entity.Rows == null) continue;
+                foreach (var field in entity.Fields)
+                {
+                    if (field == null) continue;
+                    if (spec.EffectiveType(field) == "phone")
+                    {
+                        foreach (var row in entity.Rows)
+                        {
+                            var token = row[field.Key];
+                            if (token == null ||
+                                token.Type != JTokenType.String) continue;
+                            string canonical =
+                                AfghanReference.CanonicalPhone((string)token);
+                            if (canonical != null)
+                                row[field.Key] =
+                                    CanonicalPhone(canonical);
+                        }
+                        continue;
+                    }
+                    if (field.Type != "choice" || field.Choices == null)
+                        continue;
+                    int listedChoices = field.Choices.Count;
+                    var keptByCanonical =
+                        new Dictionary<string, string>(StringComparer.Ordinal);
+                    var remap = new Dictionary<string, string>(
+                        StringComparer.OrdinalIgnoreCase);
+                    var choices = new List<string>();
+                    foreach (string rawChoice in field.Choices)
+                    {
+                        // Padded choice ("افغانی ") stored verbatim
+                        // while auto-summary criteria trimmed:
+                        // SUMIFS criteria are space-significant,
+                        // so the گزارش totalled zero forever.
+                        // One trimmed spelling everywhere; rows
+                        // and metrics remap through the fold below.
+                        string choice = (rawChoice ?? "").Trim();
+                        if (rawChoice != choice)
+                            remap[rawChoice] = choice;
+                        // Arabic-fold duplicate (كابل beside کابل) is
+                        // one drop-down entry, not two.
+                        string foldedChoice =
+                            AccountingSemantics.FoldFa(choice).Trim();
+                        string foldKept = choices.FirstOrDefault(c =>
+                            string.Equals(
+                                AccountingSemantics.FoldFa(c).Trim(),
+                                foldedChoice,
+                                StringComparison.OrdinalIgnoreCase));
+                        // Exact duplicates stay for validation to
+                        // reject; only fold/synonym spellings merge.
+                        if (foldKept != null && foldKept != choice)
+                        {
+                            remap[choice] = foldKept;
+                            continue;
+                        }
+                        string canonical =
+                            AccountingSemantics.CanonicalDimensionChoice(choice);
+                        string kept;
+                        if (canonical != null &&
+                            keptByCanonical.TryGetValue(canonical, out kept))
+                        {
+                            remap[choice] = kept;
+                            continue;
+                        }
+                        if (canonical != null)
+                            keptByCanonical[canonical] = choice;
+                        choices.Add(choice);
+                    }
+                    field.Choices = choices;
+                    // Synonym-only list (افغانی/AFN) collapsed to
+                    // one entry: record the kept spelling so the
+                    // 2-choice minimum exempts exactly this field
+                    // (see DbField.ChoicesCollapsedTo). Without it
+                    // validation refused the very spec the collapse
+                    // exists to repair.
+                    if (listedChoices >= 2 && choices.Count == 1)
+                        field.ChoicesCollapsedTo = choices[0];
+                    foreach (var row in entity.Rows)
+                    {
+                        var token = row[field.Key];
+                        if (token == null ||
+                            token.Type != JTokenType.String) continue;
+                        string value = (string)token;
+                        string mapped;
+                        if (remap.TryGetValue(value, out mapped))
+                        {
+                            row[field.Key] = mapped;
+                            continue;
+                        }
+                        // A synonym the choices never listed (rows
+                        // typed AFN, choices افغانی/دالر) belongs to
+                        // the kept spelling of its currency/unit.
+                        string canonical =
+                            AccountingSemantics.CanonicalDimensionChoice(value);
+                        if (canonical != null &&
+                            keptByCanonical.TryGetValue(canonical, out mapped))
+                        {
+                            row[field.Key] = mapped;
+                            continue;
+                        }
+                        // Arabic-keyboard fold of a listed choice.
+                        // Spaces removed: FoldFa turns ZWNJ into
+                        // space, so سر‌پل never matched سرپل.
+                        string folded =
+                            AccountingSemantics.FoldFa(value)
+                                .Replace(" ", "").Trim();
+                        string match = choices.FirstOrDefault(c =>
+                            string.Equals(
+                                AccountingSemantics.FoldFa(c)
+                                    .Replace(" ", "").Trim(), folded,
+                                StringComparison.OrdinalIgnoreCase));
+                        if (match != null && match != value)
+                            row[field.Key] = match;
+                    }
+                    if (spec.Summary != null &&
+                        spec.Summary.Metrics != null)
+                        foreach (var metric in spec.Summary.Metrics)
+                        {
+                            if (metric == null ||
+                                metric.Entity != entity.Key ||
+                                metric.Field != field.Key ||
+                                metric.Criteria == null) continue;
+                            string mapped;
+                            if (remap.TryGetValue(metric.Criteria, out mapped))
+                                metric.Criteria = mapped;
+                        }
+                }
+            }
+        }
+
+        /// <summary>One canonical spelling for summary criteria
+        /// (trim, phone, Jalali/Gregorian date, localized numeric),
+        /// shared by parser Normalize and programmatic Compile.</summary>
+        internal static void CanonicalizeMetricCriteria(
+            DatabaseSpec spec)
+        {
+            if (spec == null || spec.Summary == null ||
+                spec.Summary.Metrics == null) return;
+            // Numeric-field criteria typed localized ("۵",
+            // "۱۲٬۵۰۰", "12,500") passed dead-criteria validation
+            // but compiled a criteria Excel/evaluator read as 0:
+            // normalize to invariant once, here.
+            foreach (var metric in spec.Summary.Metrics)
+            {
+                if (metric == null || metric.CriteriaBlank ||
+                    string.IsNullOrWhiteSpace(metric.Criteria)) continue;
+                // Padded criteria (" حاضر ") validated and mirrored
+                // trimmed but compiled raw into COUNTIF/SUMIFS, whose
+                // text criteria are space-significant: the گزارش
+                // counted zero forever. One form everywhere.
+                metric.Criteria = metric.Criteria.Trim();
+                var metricEntity = spec.Entity(metric.Entity ?? "");
+                var metricField = metricEntity == null ? null
+                    : metricEntity.Field(metric.Field ?? "");
+                if (metricField == null) continue;
+                // Date criteria typed like sample dates
+                // ("1403/7/15", "۱۴۰۳/۰۷/۱۵", "2024/1/1",
+                // "۲۰۲۴-۰۱-۰۲") never matched the canonical
+                // stored cell / DATE() serial form: canonicalise
+                // exactly as the cells are stored. Anything
+                // unparseable stays and validation refuses it as
+                // a dead criteria instead of a verified zero.
+                if (spec.EffectiveType(metricField) == "phone")
+                {
+                    // Stored phones are canonical spaced
+                    // 0700 123 456; criteria typed +93…/compact
+                    // compared verbatim and shipped a verified
+                    // zero.
+                    string canonicalPhone =
+                        AfghanReference.CanonicalPhone(
+                            metric.Criteria);
+                    if (canonicalPhone != null)
+                        metric.Criteria =
+                            CanonicalPhone(canonicalPhone);
+                    continue;
+                }
+                if (spec.EffectiveType(metricField) == "jalali-date")
+                {
+                    int jy, jm, jd;
+                    if (JalaliCalendar.TryParse(
+                            metric.Criteria.Trim(), out jy, out jm, out jd))
+                        metric.Criteria =
+                            JalaliCalendar.Format(jy, jm, jd);
+                    continue;
+                }
+                if (metricField.Type == "date")
+                {
+                    string shaped = JalaliCalendar.NormalizeDigits(
+                            metric.Criteria.Trim())
+                        .Replace('/', '-').Replace('.', '-');
+                    DateTime day;
+                    if (DateTime.TryParseExact(shaped,
+                            new[] { "yyyy-MM-dd", "yyyy-M-d" },
+                            System.Globalization.CultureInfo
+                                .InvariantCulture,
+                            System.Globalization.DateTimeStyles.None,
+                            out day))
+                        metric.Criteria = day.ToString("yyyy-MM-dd",
+                            System.Globalization.CultureInfo
+                                .InvariantCulture);
+                    continue;
+                }
+                if (!metricField.IsNumeric) continue;
+                string normalized = Util.LocalizedNumber.Normalize(
+                    metric.Criteria.Trim());
+                double amount;
+                if (normalized != null && double.TryParse(normalized,
+                        System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo
+                            .InvariantCulture, out amount) &&
+                    !double.IsNaN(amount) && !double.IsInfinity(amount))
+                    metric.Criteria = amount.ToString(
+                        System.Globalization.CultureInfo
+                            .InvariantCulture);
+            }
+        }
+
         private static void Normalize(DatabaseSpec spec)
         {
+            CanonicalizeStoredValues(spec);
             // employee + gov_employee share the کارمندان sheet by design;
             // composing both used to fail duplicate-sheet even though the
             // model only listed valid digits. The later primitive entity
@@ -1617,10 +5604,28 @@ namespace OMNIX.Core.Agent.Database
             // string when ExpandSnapshots read it, so نرخ ثابت
             // stayed blank while the catalogue showed 500. (The
             // later coercion pass then finds nothing to do.)
+            // stayed blank while the catalogue showed 500. Jalali
+            // sample dates canonicalise here too, for the same
+            // reason: a sale typed ۱۴۰۳/۷/۱۵ never matched the
+            // catalogue's 1403/07/15 on a snapshot also dimension,
+            // so the rate stayed blank while both stored cells
+            // (canonicalised later) showed the same day.
             foreach (var entity in spec.Entities)
                 foreach (var row in entity.Rows)
                     foreach (var field in entity.Fields)
                     {
+                        if (field.Type == "jalali-date")
+                        {
+                            var dateToken = row[field.Key];
+                            int jy, jm, jd;
+                            if (dateToken != null &&
+                                dateToken.Type == JTokenType.String &&
+                                JalaliCalendar.TryParse(
+                                    (string)dateToken, out jy, out jm, out jd))
+                                row[field.Key] =
+                                    JalaliCalendar.Format(jy, jm, jd);
+                            continue;
+                        }
                         if (field.Type != "number" &&
                             field.Type != "money") continue;
                         var token = row[field.Key];
@@ -1682,6 +5687,23 @@ namespace OMNIX.Core.Agent.Database
                 foreach (var row in entity.Rows)
                     foreach (var field in entity.Fields)
                     {
+                        // Canonical Jalali sample text, matching
+                        // the stored cell: the summary mirror
+                        // compared the raw token ("۱۴۰۳/۷/۱۵")
+                        // against canonical criteria and expected
+                        // 0 where Excel counted the row.
+                        if (field.Type == "jalali-date")
+                        {
+                            var dateToken = row[field.Key];
+                            int jy, jm, jd;
+                            if (dateToken != null &&
+                                dateToken.Type == JTokenType.String &&
+                                JalaliCalendar.TryParse(
+                                    (string)dateToken, out jy, out jm, out jd))
+                                row[field.Key] =
+                                    JalaliCalendar.Format(jy, jm, jd);
+                            continue;
+                        }
                         if (field.Type != "number" && field.Type != "money")
                             continue;
                         var token = row[field.Key];
@@ -1886,35 +5908,37 @@ namespace OMNIX.Core.Agent.Database
                         Aggregate = "sum"
                     });
                 }
+            // Auto metrics stop at MaxMetrics; that used to be
+            // silent, so the گزارش simply lacked totals the model
+            // asked for. If the cap is reached and some entity count
+            // or total field has no metric — or a per-currency/unit
+            // split is truncated mid-dimension (45 units: the last
+            // units vanished while qty still had metrics) — say so.
+            if (spec.Entities.Any(entity =>
+                    entity.Fields.Any(field =>
+                        field.Total && field.IsNumeric &&
+                        DimensionTruncated(spec, entity, field))) ||
+                spec.Summary.Metrics.Count >= MaxMetrics &&
+                spec.Entities.Any(entity =>
+                    !spec.Summary.Metrics.Any(m =>
+                        m.Entity == entity.Key &&
+                        m.Aggregate == "count") ||
+                    entity.Fields.Any(field =>
+                        field.Total && field.IsNumeric &&
+                        (!spec.Summary.Metrics.Any(m =>
+                            m.Entity == entity.Key &&
+                            (m.SumField == field.Key ||
+                             (m.Aggregate == "sum" &&
+                              m.Field == field.Key))) ||
+                         DimensionTruncated(spec, entity, field)))))
+                spec.Warnings.Add(spec.IsPersian
+                    ? "خلاصه به سقف " + MaxMetrics + " شاخص رسیده است؛ بعضی مجموع‌ها شاخص خلاصه ندارند."
+                    : "Summary reached the " + MaxMetrics + "-metric cap; some totals have no summary metric.");
             if (string.IsNullOrWhiteSpace(spec.Summary.Sheet))
                 spec.Summary.Sheet = spec.IsPersian ? "گزارش" : "Summary";
             if (string.IsNullOrWhiteSpace(spec.Summary.Title))
                 spec.Summary.Title = spec.IsPersian ? "گزارش کلی" : "Summary";
-            // Numeric-field criteria typed localized ("۵",
-            // "۱۲٬۵۰۰", "12,500") passed dead-criteria validation
-            // but compiled a criteria Excel/evaluator read as 0:
-            // normalize to invariant once, here.
-            foreach (var metric in spec.Summary.Metrics)
-            {
-                if (metric.CriteriaBlank ||
-                    string.IsNullOrWhiteSpace(metric.Criteria)) continue;
-                var metricEntity = spec.Entity(metric.Entity ?? "");
-                var metricField = metricEntity == null ? null
-                    : metricEntity.Field(metric.Field ?? "");
-                if (metricField == null || !metricField.IsNumeric)
-                    continue;
-                string normalized = Util.LocalizedNumber.Normalize(
-                    metric.Criteria.Trim());
-                double amount;
-                if (normalized != null && double.TryParse(normalized,
-                        System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo
-                            .InvariantCulture, out amount) &&
-                    !double.IsNaN(amount) && !double.IsInfinity(amount))
-                    metric.Criteria = amount.ToString(
-                        System.Globalization.CultureInfo
-                            .InvariantCulture);
-            }
+            CanonicalizeMetricCriteria(spec);
         }
 
         /// <summary>
@@ -2114,6 +6138,45 @@ namespace OMNIX.Core.Agent.Database
                            " price field.");
         }
 
+        /// <summary>True when a field's value is (transitively)
+        /// the id row-number sequence: the id field itself, a
+        /// formula referencing it through other formulas, or an
+        /// aggregate based on it. Summing/averaging that over the
+        /// whole capacity is never a real total.</summary>
+        internal static bool DerivesFromId(DbEntity entity,
+            DbField field, HashSet<string> visiting)
+        {
+            if (entity == null || field == null) return false;
+            if (field.Type == "id") return true;
+            if (!visiting.Add(field.Key ?? "")) return false;
+            if (field.IsAggregate &&
+                DerivesFromId(entity,
+                    entity.Field(field.AggregateBaseField ?? ""),
+                    visiting))
+                return true;
+            if (field.Type != "formula" ||
+                string.IsNullOrWhiteSpace(field.Formula))
+                return false;
+            foreach (Match m in PlaceholderRegex.Matches(field.Formula))
+                if (DerivesFromId(entity,
+                        entity.Field(m.Groups[1].Value), visiting))
+                    return true;
+            return false;
+        }
+
+        // Arabic-keyboard/ZWNJ spellings of one name are
+        // one indistinguishable sheet/header/row (كابل
+        // beside کابل, مجموع‌کل beside مجموع کل): duplicate
+        // checks key on the folded, space-collapsed form,
+        // like choice canonicalisation already does.
+        private static string FoldedNameKey(string text)
+        {
+            return string.Join(" ",
+                AccountingSemantics.FoldFa(text ?? "")
+                    .Split(new[] { ' ' },
+                        StringSplitOptions.RemoveEmptyEntries));
+        }
+
         private static void Validate(DatabaseSpec spec, List<string> errors)
         {
             if ((spec.Kind ?? "").Length > 40 || HasUnsafeText(spec.Kind))
@@ -2136,12 +6199,17 @@ namespace OMNIX.Core.Agent.Database
                 else if (!entityKeys.Add(entity.Key))
                     errors.Add(at + ": duplicate entity key. Fix: rename one entity.");
                 if (!IsValidSheetName(entity.Sheet))
-                    errors.Add(at + ": sheet name \"" + Short(entity.Sheet) + "\" is invalid (1-31 chars, none of : \\ / ? * [ ], none of : \\ / ? * [ ]).");
-                else if (!sheetNames.Add(entity.Sheet))
+                    errors.Add(at + ": sheet name \"" + Short(entity.Sheet) + "\" is invalid (1-31 chars, none of : \\ / ? * [ ] |).");
+                else if (!sheetNames.Add(FoldedNameKey(entity.Sheet)))
                     errors.Add(at + ": duplicate sheet name \"" + Short(entity.Sheet) + "\". Fix: give each table its own sheet.");
                 if (IsReservedSheetName(entity.Sheet))
                     errors.Add(at + ": sheet name \"" + Short(entity.Sheet) + "\" is reserved by Excel. Fix: rename the sheet.");
-                if (string.Equals(entity.Sheet, ListsSheetName(spec), StringComparison.OrdinalIgnoreCase))
+                // Folded like duplicate sheets: فهرست ها (space)
+                // beside OMNIX's فهرست‌ها (ZWNJ) is one
+                // indistinguishable pair of sheets.
+                if (string.Equals(FoldedNameKey(entity.Sheet),
+                        FoldedNameKey(ListsSheetName(spec)),
+                        StringComparison.OrdinalIgnoreCase))
                     errors.Add(at + ": sheet name \"" + Short(entity.Sheet) + "\" collides with the reference-lists sheet " +
                                "OMNIX creates for long drop-downs. Fix: rename the entity sheet.");
                 if (HasUnsafeText(entity.Title) || FormulaLikeText(entity.Title))
@@ -2178,19 +6246,55 @@ namespace OMNIX.Core.Agent.Database
                         errors.Add(fat + ": label must be plain heading text, not starting with '=' (Excel formula).");
                     else if (!labels.Add(FoldKey(field.Label)))
                         errors.Add(fat + ": duplicate label \"" + Short(field.Label) + "\" in this entity (Excel table headers must be unique).");
+                    // required/unique guard CF skips computed
+                    // columns (filled down, never typed), so
+                    // the flag silently did nothing — same
+                    // silent-drop class as total on text.
+                    if ((field.Required || field.Unique) &&
+                        field.IsComputed)
+                        errors.Add(fat + ": required/unique on a computed field (" +
+                                   field.Type + ") can never fire; the column is " +
+                                   "generated. Fix: drop the flag, or guard the " +
+                                   "input field it derives from.");
                     // total on the id sequence sums ROW()-4 over the
                     // whole capacity (20100 for an empty table).
                     if (field.Total && field.Type == "id")
                         errors.Add(fat + ": total:true on the id field would sum the row-number sequence over the whole capacity. Fix: drop total (record counts are in the summary).");
+                    // total on a non-numeric column was silently
+                    // dropped by the compiler (Total && IsNumeric):
+                    // no totals row, no repair error.
+                    if (field.Total && !field.IsNumeric)
+                        errors.Add(fat + ": total:true on a " + field.Type +
+                                   " field cannot be summed. Fix: drop total; totals are for number/money/formula fields (record counts are in the summary).");
+                    if (field.Total &&
+                        AccountingSemantics.IsPercentLike(field))
+                        errors.Add(fat + ": total:true on a percent field would sum the percentages (80% + 90% = 170%). Fix: drop total; use a summary average for the mean percent.");
+                    // مقدار (لیتر/کیلو) totalled with no unit column:
+                    // litres and kilos land in one SUM with nothing
+                    // to split by (the label itself mixes units).
+                    if (field.Total && field.IsNumeric &&
+                        AccountingSemantics.MixedUnitsInLabel(
+                            field.Label).Length >= 2 &&
+                        AccountingSemantics.UnitField(entity) == null)
+                        errors.Add(fat + ": label \"" + field.Label +
+                                   "\" mixes units (" +
+                                   string.Join("/",
+                                       AccountingSemantics
+                                           .MixedUnitsInLabel(field.Label)) +
+                                   ") but '" + entity.Key +
+                                   "' has no unit column to split the total by — one SUM would add them together. Fix: add a unit choice field (واحد) so totals split per unit, or label the single unit this column holds.");
+                    // Transitive: seq={id}*1, doubled={seq}*2 with
+                    // total:true summed the row-number sequence
+                    // just like the direct {id} spelling.
                     if (field.Total && field.Type == "formula" &&
-                        entity.Fields.Any(f => f.Type == "id" &&
-                            (field.Formula ?? "").Contains("{" + f.Key + "}")))
+                        DerivesFromId(entity, field,
+                            new HashSet<string>()))
                         errors.Add(fat + ": total:true on a formula over {id} sums the row-number sequence over the whole capacity. Fix: drop total (record counts are in the summary).");
                     if (!Types.Contains(field.Type))
                         errors.Add(fat + ": unknown type \"" + field.Type + "\". Fix: use one of " + string.Join(", ", Types) + ".");
                     if (field.Type == "id" && ++idCount > 1)
                         errors.Add(fat + ": only one id field per entity.");
-                    if (field.Type == "choice" && (field.Choices == null || field.Choices.Count < 2 || field.Choices.Count > 60))
+                    if (field.Type == "choice" && (field.Choices == null || (field.Choices.Count < 2 && !field.ChoicesCollapsedToOne) || field.Choices.Count > 60))
                         errors.Add(fat + ": choice needs \"choices\":[\"...\",\"...\"] or \"choices\":\"provinces\".");
                     if (field.Choices != null)
                     {
@@ -2259,22 +6363,17 @@ namespace OMNIX.Core.Agent.Database
                     // Every currency the choice offers must be named, or
                     // none: "(افغانی/دالر)" on a sheet that also takes
                     // کلدار rows mislabels every کلدار amount.
+                    // The one currency vocabulary decides: a
+                    // heading naming a choice by code/symbol
+                    // (AFN/EUR, €, AED) names it, not only the
+                    // three hard-coded AFN/USD/PKR spellings.
+                    var labelCodes =
+                        AccountingSemantics.CurrenciesNamedInLabel(label);
                     var named = currencyField.Choices.Where(c =>
-                    {
-                        string choice = FoldKey(c);
-                        if (label.Contains(choice)) return true;
-                        // Same currency, other spelling/code either way:
-                        // choice USD $ vs heading (دالر), choice دالر
-                        // امریکایی vs heading (USD).
-                        if ((choice.Contains("افغانی") || choice.Contains("afn")) &&
-                            (label.Contains("افغانی") || label.Contains("afn")))
-                            return true;
-                        if ((choice.Contains("دالر") || choice.Contains("usd")) &&
-                            (label.Contains("دالر") || label.Contains("usd")))
-                            return true;
-                        return (choice.Contains("کلدار") || choice.Contains("pkr")) &&
-                               (label.Contains("کلدار") || label.Contains("pkr"));
-                    }).ToList();
+                        label.Contains(FoldKey(c)) ||
+                        AccountingSemantics.CurrenciesNamedInLabel(c)
+                            .Any(code => labelCodes.Contains(code)))
+                        .ToList();
                     if (named.Count > 0 && named.Count < currencyField.Choices.Count)
                         errors.Add("entity '" + entity.Key + "' field '" + field.Key +
                                    "': label \"" + field.Label + "\" names only " +
@@ -2446,6 +6545,21 @@ namespace OMNIX.Core.Agent.Database
                             var autoValueField = target.Field(field.AutoFromValueField ?? "");
                             if (autoValueField == null)
                                 errors.Add(fat + ": autoFrom valueField \"" + field.AutoFromValueField + "\" does not exist in '" + target.Key + "'.");
+                            else if (field.Type == "text" &&
+                                     (target.Field(field.AutoFromValueField).IsNumeric ||
+                                      target.Field(field.AutoFromValueField).Type == "date"))
+                                // Mirror of the numeric-pull rule:
+                                // INDEX returns the typed number/
+                                // serial, so text summary criteria
+                                // ("500") never match the pulled
+                                // cell and count a verified zero.
+                                errors.Add(fat + ": autoFrom valueField \"" + field.AutoFromValueField + "\" is numeric/date in '" + target.Key + "' but this field is text — the pull stores a number, not text, and text criteria never match it. Fix: make this field number/money, or pull a text field.");
+                            else if (field.IsNumeric &&
+                                     !target.Field(field.AutoFromValueField).IsNumeric)
+                                // match/value swapped (valueField=name):
+                                // INDEX pulled text into the money column
+                                // and every total silently summed zero.
+                                errors.Add(fat + ": autoFrom valueField \"" + field.AutoFromValueField + "\" is not numeric in '" + target.Key + "' but this field is — the pull would put text in a numeric column and totals would sum zero. Fix: point valueField at the numeric price/amount field (e.g. sell_price).");
                             else if (field.IsNumeric && !autoValueField.IsNumeric)
                                 errors.Add(fat + ": autoFrom valueField \"" + field.AutoFromValueField + "\" is type " + autoValueField.Type + " but this field is " + field.Type + "; a numeric field must pull a numeric value. Fix: pull the numeric price/amount field, or make this a text field.");
                             else if (!field.IsNumeric && autoValueField.IsNumeric)
@@ -2630,14 +6744,21 @@ namespace OMNIX.Core.Agent.Database
                             if (target.Key == entity.Key &&
                                 (term.ValueField == null ||
                                  target.Field(term.ValueField) == null ||
-                                 target.Field(term.ValueField).IsComputed ||
+                                 term.ValueField == field.Key ||
                                  term.MatchField == field.Key))
-                                // Self-aggregate over a TYPED movement column
-                                // is the cumulative-register shape (مانده
-                                // رخصتی per employee, تحویلخانه موجودی per
-                                // جنس) and is not circular; summing a
-                                // computed column of the same sheet would be.
-                                errors.Add(fat + ": aggregate cannot sum a computed field of its own entity (circular). Fix: sum a typed movement field, or aggregate another entity.");
+                                // Self-aggregate over a typed movement
+                                // column is the cumulative-register shape
+                                // (مانده رخصتی per employee, تحویلخانه
+                                // موجودی per جنس). Summing an acyclic
+                                // computed column of the same sheet is
+                                // equally non-circular (balance over
+                                // balance over a typed amount: each level
+                                // reads only the level below, expanding
+                                // range included); the computed-cycle
+                                // graph below refuses real cycles. What
+                                // stays circular is matching/summing the
+                                // aggregate field itself.
+                                errors.Add(fat + ": aggregate cannot match or sum its own field (circular). Fix: match on the key field and sum a typed or acyclic derived field.");
                             if (target.Field(term.MatchField ?? "") == null)
                                 errors.Add(fat + ": aggregate matchField \"" + term.MatchField +
                                            "\" does not exist in '" + target.Key + "'.");
@@ -2696,10 +6817,13 @@ namespace OMNIX.Core.Agent.Database
                                 errors.Add(fat + ": aggregate valueField \"" + term.ValueField +
                                            "\" must be a numeric field in '" + target.Key +
                                            "' (omit it to count rows).");
-                            // An aggregate SUMIFS has no currency criteria:
-                            // summing a money field of a mixed افغانی/دالر
-                            // movement sheet would add currencies together
-                            // into one derived balance.
+                            // Summing a money field of a mixed افغانی/دالر
+                            // movement sheet adds currencies together
+                            // into one derived balance — unless the
+                            // currency dimension itself is matched
+                            // (alsoMatch/also2Match on the واحد پول
+                            // field), which is the legitimate
+                            // per-currency aggregate.
                             var targetCurrency =
                                 AccountingSemantics.CurrencyField(target);
                             if (term.ValueField != null &&
@@ -2792,6 +6916,41 @@ namespace OMNIX.Core.Agent.Database
                                 errors.Add(fat + ": aggregate also2SelfField \"" + term.Also2SelfField +
                                            "\" does not exist here.");
                         }
+                        // Cross-sheet currencies: the mixed-sheet
+                        // reject above cannot see an AFN opening
+                        // balance minus USD payments from a
+                        // single-currency sheet — a plain SUMIFS
+                        // aggregate has no rate, so two distinct
+                        // single-currency headings among own label,
+                        // base and term value fields would silently
+                        // add currencies together.
+                        var aggregateCodes = new List<string>();
+                        Action<DbField> collectCode = f =>
+                        {
+                            if (f == null) return;
+                            var codes = AccountingSemantics
+                                .CurrenciesNamedInLabel(f.Label);
+                            if (codes.Length == 1 &&
+                                !aggregateCodes.Contains(codes[0]))
+                                aggregateCodes.Add(codes[0]);
+                        };
+                        collectCode(field);
+                        collectCode(entity.Field(
+                            field.AggregateBaseField ?? ""));
+                        foreach (var term in field.AggregateTerms)
+                        {
+                            var termTarget = spec.Entity(term.Entity ?? "");
+                            if (termTarget != null && term.ValueField != null)
+                                collectCode(termTarget.Field(
+                                    term.ValueField));
+                        }
+                        if (aggregateCodes.Count > 1)
+                            errors.Add(fat + ": aggregate mixes currencies (" +
+                                       string.Join("/", aggregateCodes) +
+                                       ") across its base/terms — one derived " +
+                                       "total would add currencies together. Fix: " +
+                                       "one aggregate field per currency over " +
+                                       "single-currency movement sheets.");
                     }
                     if (field.Type == "formula" && !string.IsNullOrWhiteSpace(field.Formula))
                         ValidateFormula(entity, field, fat, errors);
@@ -2838,8 +6997,7 @@ namespace OMNIX.Core.Agent.Database
                                 var target = spec.Entity(term.Entity ?? "");
                                 var dep = target == null || term.ValueField == null
                                     ? null : target.Field(term.ValueField);
-                                if (dep != null && dep.IsComputed &&
-                                    !(target.Key == entity.Key))
+                                if (dep != null && dep.IsComputed)
                                     deps.Add(target.Key + "." + dep.Key);
                             }
                         if (field.AutoFromEntity != null)
@@ -2934,24 +7092,46 @@ namespace OMNIX.Core.Agent.Database
             {
                 if (!IsValidSheetName(spec.Summary.Sheet))
                     errors.Add("summary.sheet \"" + Short(spec.Summary.Sheet) + "\" is invalid.");
-                else if (sheetNames.Contains(spec.Summary.Sheet))
+                else if (sheetNames.Contains(FoldedNameKey(spec.Summary.Sheet)))
                     errors.Add("summary.sheet \"" + Short(spec.Summary.Sheet) + "\" collides with an entity sheet. Fix: rename one.");
                 if (IsReservedSheetName(spec.Summary.Sheet) ||
-                    string.Equals(spec.Summary.Sheet, ListsSheetName(spec), StringComparison.OrdinalIgnoreCase))
+                    string.Equals(FoldedNameKey(spec.Summary.Sheet),
+                        FoldedNameKey(ListsSheetName(spec)),
+                        StringComparison.OrdinalIgnoreCase))
                     errors.Add("summary.sheet \"" + Short(spec.Summary.Sheet) + "\" is reserved or collides with the " +
                                "reference-lists sheet. Fix: rename the summary sheet.");
                 if ((spec.Summary.Title ?? "").Length > 120 || HasUnsafeText(spec.Summary.Title) ||
                     FormulaLikeText(spec.Summary.Title))
                     errors.Add("summary.title must be plain text of at most 120 characters.");
+                var metricLabels = new HashSet<string>(
+                    StringComparer.OrdinalIgnoreCase);
                 foreach (var metric in spec.Summary.Metrics)
                 {
+                    // Two metrics, one label: two
+                    // indistinguishable گزارش rows (field
+                    // labels already refuse duplicates).
+                    if (!string.IsNullOrWhiteSpace(metric.Label) &&
+                        !metricLabels.Add(FoldedNameKey(metric.Label)))
+                        errors.Add("summary metric \"" +
+                            Short(metric.Label) +
+                            "\": duplicate summary metric label. Fix: give each metric its own label.");
                     if (string.IsNullOrWhiteSpace(metric.Label) || metric.Label.Length > 120 ||
                         HasUnsafeText(metric.Label) ||
                         FormulaLikeText(metric.Label))
                         errors.Add("summary metric label must be plain text of 1-120 characters.");
+                    // The label lands as a summary-sheet cell:
+                    // formula-looking text is refused by the
+                    // table builder after entity sheets exist.
+                    if ((metric.Label ?? "").TrimStart().StartsWith("=",
+                            StringComparison.Ordinal))
+                        errors.Add("summary metric label must not start with '=' (it would be read as a formula). Fix: write the label without the '='.");
                     if ((metric.Criteria ?? "").Length > 200 || HasUnsafeText(metric.Criteria))
                         errors.Add("summary metric \"" + Short(metric.Label) +
                                    "\": criteria must be plain text of at most 200 characters.");
+                    // Escaping doubles ~*? past Excel's 255
+                    // criteria limit is fine: FormulaCatalog
+                    // routes such literals to the chunked
+                    // SUMPRODUCT twin instead of *IF(S).
                     foreach (string text in new[] { metric.Label, metric.Criteria })
                     {
                         string metricReplacement;
@@ -3052,18 +7232,75 @@ namespace OMNIX.Core.Agent.Database
                                            "use a numeric criteria or a " +
                                            "text/choice field.");
                         }
+                        else if (spec.EffectiveType(criteriaField) ==
+                                 "jalali-date")
+                        {
+                            int jy, jm, jd;
+                            if (!JalaliCalendar.TryParse(criteria,
+                                    out jy, out jm, out jd))
+                                errors.Add("summary metric \"" +
+                                           metric.Label +
+                                           "\": criteria \"" + criteria +
+                                           "\" is not a Jalali date but '" +
+                                           criteriaField.Key +
+                                           "' is a jalali-date column — " +
+                                           "it would always count zero. " +
+                                           "Fix: use a Jalali date like " +
+                                           "\"1403/07/15\".");
+                        }
+                        else if (spec.EffectiveType(criteriaField) ==
+                                 "phone")
+                        {
+                            if (AfghanReference.CanonicalPhone(
+                                    criteria) == null)
+                                errors.Add("summary metric \"" +
+                                           metric.Label +
+                                           "\": criteria \"" + criteria +
+                                           "\" is not an Afghan mobile " +
+                                           "number but '" +
+                                           criteriaField.Key +
+                                           "' is a phone column — " +
+                                           "it would always count zero. " +
+                                           "Fix: use a number like " +
+                                           "\"0700123456\".");
+                        }
+                        else if (criteriaField.Type == "date")
+                        {
+                            DateTime day;
+                            if (!DateTime.TryParseExact(criteria,
+                                    "yyyy-MM-dd",
+                                    System.Globalization.CultureInfo
+                                        .InvariantCulture,
+                                    System.Globalization
+                                        .DateTimeStyles.None, out day) ||
+                                day < new DateTime(1900, 1, 1))
+                                errors.Add("summary metric \"" +
+                                           metric.Label +
+                                           "\": criteria \"" + criteria +
+                                           "\" is not a Gregorian date " +
+                                           "on/after 1900-01-01 but '" +
+                                           criteriaField.Key +
+                                           "' is a date column — it " +
+                                           "would always count zero. " +
+                                           "Fix: use \"yyyy-MM-dd\".");
+                        }
                     }
                     if ((metric.Aggregate == "sum" ||
                          metric.Aggregate == "average") &&
                         entity.Field(metric.Field ?? "") != null &&
-                        entity.Field(metric.Field).Type == "id")
-                        errors.Add("summary metric \"" + metric.Label + "\": sum/average over the id field sums the row-number sequence. Fix: use count for record totals.");
+                        DerivesFromId(entity,
+                            entity.Field(metric.Field),
+                            new HashSet<string>()))
+                        errors.Add("summary metric \"" + metric.Label + "\": sum/average over the id field (or a formula derived from it) sums the row-number sequence. Fix: use count for record totals.");
                     if (metric.Aggregate == "sumif" &&
                         (entity.Field(metric.SumField ?? "") == null || !entity.Field(metric.SumField).IsNumeric))
                         errors.Add("summary metric \"" + metric.Label + "\": sumif needs a numeric sumField.");
                     if (metric.Aggregate == "sumif" &&
                         entity.Field(metric.SumField ?? "") != null &&
-                        (entity.Field(metric.SumField).Type == "id" ||
+                        (DerivesFromId(entity,
+                             entity.Field(metric.SumField),
+                             new HashSet<string>()) ||
+                         entity.Field(metric.SumField).Type == "id" ||
                          metric.SumField == "id" ||
                          AccountingSemantics.IsCumulative(entity,
                              entity.Field(metric.SumField))))
@@ -3079,6 +7316,15 @@ namespace OMNIX.Core.Agent.Database
                         entity.Field(metric.SumField ?? "") != null)
                     {
                         var unitField = AccountingSemantics.UnitField(entity);
+                        if (unitField == null &&
+                            AccountingSemantics.MixedUnitsInLabel(
+                                entity.Field(metric.SumField).Label)
+                                .Length >= 2)
+                            errors.Add("summary metric \"" + metric.Label +
+                                       "\": '" + metric.SumField +
+                                       "' label mixes units and '" +
+                                       entity.Key +
+                                       "' has no unit column to split by; this sumif would add them together. Fix: add a unit choice field (واحد) and one sumif metric per unit.");
                         if (unitField != null &&
                             metric.Field != unitField.Key &&
                             AccountingSemantics.IsQuantityLike(
@@ -3096,6 +7342,9 @@ namespace OMNIX.Core.Agent.Database
                     if (metric.Aggregate == "sumif" &&
                         entity.Field(metric.SumField ?? "") != null)
                     {
+                        if (AccountingSemantics.IsPercentLike(
+                                entity.Field(metric.SumField)))
+                            errors.Add("summary metric \"" + metric.Label + "\": sumif over a percent field adds the percentages together. Fix: sum the underlying counts and divide, or use average.");
                         var currencyField = AccountingSemantics.CurrencyField(entity);
                         if (currencyField != null &&
                             metric.Field != currencyField.Key &&
@@ -3111,6 +7360,9 @@ namespace OMNIX.Core.Agent.Database
                     if (metric.Aggregate == "sum" || metric.Aggregate == "average")
                     {
                         var field = entity.Field(metric.Field ?? "");
+                        if (metric.Aggregate == "sum" && field != null &&
+                            AccountingSemantics.IsPercentLike(field))
+                            errors.Add("summary metric \"" + metric.Label + "\": sum over a percent field adds the percentages together (80% + 90% = 170%). Fix: use average for the mean percent.");
                         var currencyField = AccountingSemantics.CurrencyField(entity);
                         if (field != null && currencyField != null &&
                             AccountingSemantics.IsMoneyLike(entity, field))
@@ -3134,6 +7386,19 @@ namespace OMNIX.Core.Agent.Database
                                        ". Fix: " + metric.Aggregate +
                                        " a typed movement field instead.");
                         var metricUnit = AccountingSemantics.UnitField(entity);
+                        if (field != null && metricUnit == null &&
+                            AccountingSemantics.MixedUnitsInLabel(
+                                field.Label).Length >= 2)
+                            errors.Add("summary metric \"" + metric.Label +
+                                       "\": '" + field.Key +
+                                       "' label mixes units (" +
+                                       string.Join("/",
+                                           AccountingSemantics
+                                               .MixedUnitsInLabel(field.Label)) +
+                                       ") and '" + entity.Key +
+                                       "' has no unit column to split by; a plain " +
+                                       metric.Aggregate +
+                                       " would add them together. Fix: add a unit choice field (واحد) and one sumif metric per unit.");
                         if (field != null && metricUnit != null &&
                             AccountingSemantics.IsQuantityLike(entity, field))
                             errors.Add("summary metric \"" + metric.Label + "\": '" +
@@ -3144,6 +7409,11 @@ namespace OMNIX.Core.Agent.Database
                                        "\", criteria the unit, sumField \"" +
                                        field.Key + "\").");
                     }
+                    string relabel = AccountingSemantics
+                        .MetricDimensionMismatch(entity, metric);
+                    if (relabel != null)
+                        errors.Add("summary metric \"" + metric.Label +
+                                   "\": " + relabel);
                 }
             }
 
@@ -3153,7 +7423,9 @@ namespace OMNIX.Core.Agent.Database
                 errors.Add("lookup/autoFrom/snapshotFrom references form a cycle. Fix: make one direction a plain text/choice field.");
         }
 
-        private static void ValidateFormula(DbEntity entity, DbField field, string fat, List<string> errors)
+        // Internal: DatabaseCompiler re-runs this for programmatic
+        // specs that bypass the parser (db1407d26).
+        internal static void ValidateFormula(DbEntity entity, DbField field, string fat, List<string> errors)
         {
             string formula = field.Formula.Trim();
             if (formula.Length > MaxFormulaChars)
@@ -3179,12 +7451,20 @@ namespace OMNIX.Core.Agent.Database
                 return;
             }
             foreach (Match literal in Regex.Matches(formula, @"[0-9][0-9.]*"))
-                if (literal.Value.Length > 20)
+            {
+                // Significant digits, as the message promises:
+                // raw length let 1234567890123456 (16 significant,
+                // Excel silently rounds it) through and refused
+                // the tiny 0.0000000000000000001 (1 significant).
+                string digits = literal.Value.Replace(".", "")
+                    .TrimStart('0').TrimEnd('0');
+                if (digits.Length > 15)
                 {
                     errors.Add(fat + ": numeric literal \"" + Short(literal.Value) +
                                "\" is too large. Fix: use realistic amounts (at most 15 significant digits).");
                     return;
                 }
+            }
             var placeholders = PlaceholderRegex.Matches(formula).Cast<Match>()
                 .Select(m => m.Groups[1].Value).Distinct().ToList();
             if (placeholders.Count == 0)
@@ -3231,12 +7511,498 @@ namespace OMNIX.Core.Agent.Database
                 // formulas that only failed inside Office.
                 errors.Add(fat + ": formula is not well-formed arithmetic. Fix: e.g. \"{fee}-{paid}\" " +
                            "or \"{qty}*{rate}\" (balanced parentheses, an operator between values).");
+            else if (HasConstantZeroDenominator(formula))
+                // {fee}/0 (or /(2-2), /({paid}-{paid})) built
+                // "successfully": IFERROR blanked every row and the
+                // total reported 0. A data-dependent denominator
+                // ({fee}/{qty}) may still blank on a zero row.
+                errors.Add(fat + ": formula divides by a constant zero " +
+                           "denominator, so every row would be blank. Fix: " +
+                           "divide by a field or a non-zero number.");
             else
-            {
-            }
+                CheckFormulaDimensions(entity, formula, fat, errors);
         }
 
-        /// <summary>Constant arithmetic only (no placeholders);
+        /// <summary>Same-row dimension mixing (db1637d26): an
+        /// additive group whose direct operands carry different
+        /// currencies/units/percent ({afn}-{usd}, {kg}+{carton},
+        /// {fee}-{discount %}) adds unlike quantities in one row.
+        /// Only a conversion-labelled/per-unit product operand
+        /// ({afn}-{usd}*{rate}) is unjudged; dimensionless/percent
+        /// scaling ({usd}*{one}, {usd}*{pct}) preserves the
+        /// dimension and is judged (db1707d26).
+        /// Nested groups are judged wherever they sit.</summary>
+        private static void CheckFormulaDimensions(DbEntity entity,
+            string formula, string fat, List<string> errors)
+        {
+            string conflict = AdditiveDimensionConflict(
+                entity, formula);
+            if (conflict != null)
+                errors.Add(fat + ": formula adds different " +
+                    "dimensions together (" + conflict + ") in " +
+                    "one row. Fix: one formula per currency/unit, " +
+                    "or convert through a rate field " +
+                    "({usd}*{rate}).");
+        }
+
+        private static string AdditiveDimensionConflict(
+            DbEntity entity, string expr)
+        {
+            var terms = SplitSignedTerms(expr);
+            if (terms.Count > 1)
+            {
+                var dims = terms
+                    .Select(t => TermDimension(entity, t.Value))
+                    .Where(d => d != null)
+                    .Distinct(StringComparer.Ordinal).ToList();
+                if (dims.Count > 1)
+                    return string.Join(" + ", dims);
+            }
+            // Judge every parenthesised group, even inside a
+            // product: ({afn}-{usd})*{rate} still mixes.
+            for (int i = 0; i < expr.Length; i++)
+            {
+                if (expr[i] != '(') continue;
+                int depth = 0, end = -1;
+                for (int k = i; k < expr.Length; k++)
+                {
+                    if (expr[k] == '(') depth++;
+                    else if (expr[k] == ')' && --depth == 0)
+                    { end = k; break; }
+                }
+                if (end < 0) break;
+                string inner = expr.Substring(i + 1, end - i - 1);
+                if (SplitSignedTerms(inner).Count > 1)
+                {
+                    string conflict = AdditiveDimensionConflict(
+                        entity, inner);
+                    if (conflict != null) return conflict;
+                }
+                i = end;
+            }
+            return null;
+        }
+
+        /// <summary>Dimension of one additive operand, or null
+        /// when it carries none / is a conversion product.</summary>
+        private static string TermDimension(DbEntity entity,
+            string term)
+        {
+            string t = (term ?? "").Trim();
+            while (t.Length >= 2 && t[0] == '(' &&
+                   t[t.Length - 1] == ')')
+            {
+                int depth = 0; bool wraps = true;
+                for (int i = 0; i < t.Length; i++)
+                {
+                    if (t[i] == '(') depth++;
+                    else if (t[i] == ')' && --depth == 0 &&
+                             i < t.Length - 1)
+                    { wraps = false; break; }
+                }
+                if (!wraps || depth != 0) break;
+                t = t.Substring(1, t.Length - 2).Trim();
+            }
+            var subTerms = SplitSignedTerms(t);
+            if (subTerms.Count > 1)
+            {
+                var dims = subTerms
+                    .Select(x => TermDimension(entity, x.Value))
+                    .Where(d => d != null)
+                    .Distinct(StringComparer.Ordinal).ToList();
+                return dims.Count == 1 ? dims[0] : null;
+            }
+            string fieldKey;
+            double coefficient;
+            if (TryFieldCoefficient(t, out fieldKey,
+                    out coefficient))
+            {
+                var field = entity == null ? null
+                    : entity.Field(fieldKey);
+                return field == null ? null
+                    : FieldDimension(entity, field);
+            }
+            // Multiplicative algebra (db1707d26): a dimensionless
+            // factor ({usd}*{one}, {usd}*{qty}) or percent scaler
+            // ({usd}*{pct}) preserves the dimension — only a
+            // conversion-labelled dimensionless field
+            // ({usd}*{rate}, نرخ تبادله) or an explicit per-unit
+            // factor ({carton}*{kg per carton}, فی واحد) changes
+            // it and stays unjudged. Same-dimension quotient is a
+            // ratio, inverse/squared/compound products are their
+            // own dimensions, never plain money/quantity.
+            var exponents = new Dictionary<string, int>(
+                StringComparer.Ordinal);
+            bool sawPercent = false, sawRatio = false;
+            bool dividedField = false, numeratorField = false;
+            foreach (var factor in SplitFactors(t))
+            {
+                string body = factor.Value.Trim();
+                int sign = factor.Key;
+                if (body.Length == 0) return null;
+                if (!body.Contains("{"))
+                {
+                    double constant;
+                    if (!TryEvalConstant(body, out constant))
+                        return null;
+                    continue;
+                }
+                if (sign < 0) dividedField = true;
+                else numeratorField = true;
+                string dim = null;
+                var single = Regex.Match(body,
+                    @"^\{([a-z][a-z0-9_]*)\}$");
+                if (single.Success)
+                {
+                    var field = entity == null ? null
+                        : entity.Field(single.Groups[1].Value);
+                    if (field == null) return null;
+                    if (IsConversionFactor(entity, field))
+                        return null;
+                    dim = FieldDimension(entity, field);
+                }
+                else
+                {
+                    dim = TermDimension(entity, body);
+                    if (dim == null && SplitSignedTerms(
+                            body.Trim('(', ')')).Count > 1)
+                        return null;
+                }
+                if (dim == null) continue;
+                if (dim == "percent") { sawPercent = true; continue; }
+                if (dim == "ratio") { sawRatio = true; continue; }
+                int existing;
+                exponents.TryGetValue(dim, out existing);
+                exponents[dim] = existing + sign;
+            }
+            var live = exponents.Where(p => p.Value != 0)
+                .OrderBy(p => p.Key, StringComparer.Ordinal)
+                .ToList();
+            if (live.Count == 0)
+            {
+                if (sawRatio || (dividedField && numeratorField))
+                    return "ratio";
+                return sawPercent ? "percent" : null;
+            }
+            return string.Join("*", live.Select(p =>
+                p.Value == 1 ? p.Key
+                : p.Value == -1 ? "1/" + p.Key
+                : p.Key + "^" + p.Value));
+        }
+
+        private static string FieldDimension(DbEntity entity,
+            DbField field)
+        {
+            if (AccountingSemantics.IsPercentLike(field))
+                return "percent";
+            // Own heading wins: a converted مجموع (افغانی) over
+            // {usd}*{rate} is AFN money, not AFN+USD.
+            var codes = AccountingSemantics
+                .CurrenciesNamedInLabel(field.Label);
+            if (codes.Length == 0)
+                codes = AccountingSemantics
+                    .DerivedCurrencyCodes(entity, field);
+            if (codes.Length > 0)
+                return "currency " + string.Join("/",
+                    codes.OrderBy(c => c,
+                        StringComparer.Ordinal));
+            if (AccountingSemantics.IsQuantityLike(entity, field))
+            {
+                var units = AccountingSemantics
+                    .DerivedUnitCodes(entity, field);
+                if (units.Length > 0)
+                    return "unit " + string.Join("/",
+                        units.OrderBy(u => u,
+                            StringComparer.Ordinal));
+            }
+            return null;
+        }
+
+        /// <summary>Factor that legitimately changes dimension:
+        /// a conversion-labelled dimensionless field (rate /
+        /// exchange / نرخ / تبادله, or a currency-pair heading)
+        /// or an explicit per-unit factor (فی واحد / per carton).
+        /// A plain نرخ (افغانی) money field is AFN dimension, and
+        /// فیصدی is percent, not فی-per.</summary>
+        private static bool IsConversionFactor(DbEntity entity,
+            DbField field)
+        {
+            string key = field.Key ?? "";
+            string label = AccountingSemantics.FoldFa(field.Label);
+            string lower = label.ToLowerInvariant();
+            bool perUnit = key.Contains("per_") ||
+                lower.Contains(" per ") ||
+                label.Contains("فی ") || label.Contains("فی‌") ||
+                label.Contains("فی/");
+            if (perUnit) return true;
+            bool conversion = key == "rate" ||
+                key.Contains("_rate") || key.Contains("rate_") ||
+                key.Contains("exchange") || key.Contains("_fx") ||
+                lower.Contains("exchange") ||
+                Regex.IsMatch(lower, @"\brate\b") ||
+                label.Contains("نرخ") || label.Contains("تبادله") ||
+                label.Contains("تبدیل");
+            if (!conversion) return false;
+            var codes = AccountingSemantics
+                .CurrenciesNamedInLabel(field.Label);
+            return codes.Length != 1;
+        }
+
+        /// <summary>Top-level * / factors with exponent sign
+        /// (+1 numerator, -1 denominator).</summary>
+        private static List<KeyValuePair<int, string>>
+            SplitFactors(string text)
+        {
+            var parts = new List<KeyValuePair<int, string>>();
+            int depth = 0, start = 0, sign = 1;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (c == '(') depth++;
+                else if (c == ')') depth--;
+                else if (depth == 0 && (c == '*' || c == '/'))
+                {
+                    parts.Add(new KeyValuePair<int, string>(
+                        sign, text.Substring(start, i - start)));
+                    sign = c == '/' ? -1 : 1;
+                    start = i + 1;
+                }
+            }
+            parts.Add(new KeyValuePair<int, string>(
+                sign, text.Substring(start)));
+            return parts;
+        }
+
+
+        /// <summary>Denominator that is zero for every row: a zero
+        /// literal, a constant expression evaluating to zero, or
+        /// ({x}-{x}). Field denominators are data-dependent.</summary>
+        private static bool HasConstantZeroDenominator(string formula)
+        {
+            for (int i = 0; i < formula.Length; i++)
+            {
+                if (formula[i] != '/') continue;
+                int j = i + 1;
+                while (j < formula.Length &&
+                       (char.IsWhiteSpace(formula[j]) ||
+                        formula[j] == '+' || formula[j] == '-')) j++;
+                if (j >= formula.Length) continue;
+                if (formula[j] == '(')
+                {
+                    int depth = 0, end = -1;
+                    for (int k = j; k < formula.Length; k++)
+                    {
+                        if (formula[k] == '(') depth++;
+                        else if (formula[k] == ')' && --depth == 0)
+                        { end = k; break; }
+                    }
+                    if (end < 0) continue;
+                    string group = formula.Substring(j, end - j + 1);
+                    if (Regex.IsMatch(group,
+                            @"^\(\s*\{([a-z][a-z0-9_]*)\}\s*-\s*\{\1\}\s*\)$"))
+                        return true;
+                    // ({qty}*0), (0*{qty}), ({qty}-{qty}+0): zero
+                    // for every row although a field is named.
+                    if (IsAlwaysZeroExpr(group)) return true;
+                    double value;
+                    if (!group.Contains("{") &&
+                        TryEvalConstant(group, out value) && value == 0)
+                        return true;
+                }
+                else if (char.IsDigit(formula[j]) || formula[j] == '.')
+                {
+                    int k = j;
+                    while (k < formula.Length &&
+                           (char.IsDigit(formula[k]) || formula[k] == '.'))
+                        k++;
+                    double value;
+                    if (double.TryParse(formula.Substring(j, k - j),
+                            System.Globalization.NumberStyles.Float,
+                            System.Globalization.CultureInfo.InvariantCulture,
+                            out value) && value == 0)
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>Expression that is zero for every row even
+        /// though it names fields: a *0 factor, a sum/difference
+        /// of such terms, or {x}-{x}. Conservative: anything
+        /// unrecognised is not always-zero.</summary>
+        private static bool IsAlwaysZeroExpr(string text)
+        {
+            string t = (text ?? "").Trim();
+            while (t.Length >= 2 && t[0] == '(' &&
+                   t[t.Length - 1] == ')')
+            {
+                int depth = 0; bool wraps = true;
+                for (int i = 0; i < t.Length; i++)
+                {
+                    if (t[i] == '(') depth++;
+                    else if (t[i] == ')' && --depth == 0 &&
+                             i < t.Length - 1) { wraps = false; break; }
+                }
+                if (!wraps || depth != 0) break;
+                t = t.Substring(1, t.Length - 2).Trim();
+            }
+            if (Regex.IsMatch(t,
+                    @"^\{([a-z][a-z0-9_]*)\}\s*-\s*\{\1\}" +
+                    @"(\s*[+-]\s*0(\.0*)?)*$") ||
+                Regex.IsMatch(t,
+                    @"^0(\.0*)?\s*[+-]\s*\{([a-z][a-z0-9_]*)\}" +
+                    @"\s*-\s*\{\2\}$"))
+                return true;
+            // 0/{qty}: a zero numerator is zero (or #DIV/0!)
+            // on every row, whatever the denominator does.
+            var quotient = SplitTopLevel(t, '/');
+            if (quotient.Count > 1 &&
+                IsAlwaysZeroExpr(quotient[0]))
+                return true;
+            // Signed-term algebra: constants must cancel and
+            // each field's coefficient must cancel, so
+            // (2-2+{qty}*0) and ({qty}-{qty}*1) are zero while
+            // ({qty}-1) and (2-{qty}) stay data-dependent.
+            var signed = SplitSignedTerms(t);
+            if (signed.Count > 1)
+            {
+                double constant = 0;
+                var coefficients =
+                    new Dictionary<string, double>(
+                        StringComparer.Ordinal);
+                foreach (var term in signed)
+                {
+                    string body = term.Value.Trim();
+                    double value;
+                    if (!body.Contains("{") &&
+                        TryEvalConstant(body, out value))
+                    {
+                        constant += term.Key * value;
+                        continue;
+                    }
+                    if (IsAlwaysZeroExpr(body)) continue;
+                    string fieldKey;
+                    double coefficient;
+                    if (!TryFieldCoefficient(body, out fieldKey,
+                            out coefficient))
+                        return false;
+                    double existing;
+                    coefficients.TryGetValue(fieldKey, out existing);
+                    coefficients[fieldKey] =
+                        existing + term.Key * coefficient;
+                }
+                return constant == 0 &&
+                    coefficients.Values.All(v => v == 0);
+            }
+            var factors = SplitTopLevel(t, '*');
+            if (factors.Count > 1)
+                return factors.Any(IsAlwaysZeroExpr);
+            double parsed;
+            return double.TryParse(t,
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out parsed) && parsed == 0;
+        }
+
+        /// <summary>Top-level +/- terms with their signs; a
+        /// leading sign belongs to the first term.</summary>
+        private static List<KeyValuePair<int, string>>
+            SplitSignedTerms(string text)
+        {
+            var parts = new List<KeyValuePair<int, string>>();
+            int depth = 0, start = 0, sign = 1;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (c == '(') depth++;
+                else if (c == ')') depth--;
+                else if (depth == 0 && (c == '+' || c == '-'))
+                {
+                    string body = text.Substring(start, i - start);
+                    if (body.Trim().Length > 0)
+                        parts.Add(new KeyValuePair<int, string>(
+                            sign, body));
+                    sign = c == '-' ? -1 : 1;
+                    start = i + 1;
+                }
+            }
+            string tail = text.Substring(start);
+            if (tail.Trim().Length > 0)
+                parts.Add(new KeyValuePair<int, string>(sign, tail));
+            return parts;
+        }
+
+        /// <summary>{x}, {x}*c, c*{x}, {x}/c as a field with a
+        /// constant coefficient; anything else is unrecognised.</summary>
+        private static bool TryFieldCoefficient(string term,
+            out string fieldKey, out double coefficient)
+        {
+            fieldKey = null;
+            coefficient = 0;
+            var match = Regex.Match(term,
+                @"^\{([a-z][a-z0-9_]*)\}$");
+            if (match.Success)
+            {
+                fieldKey = match.Groups[1].Value;
+                coefficient = 1;
+                return true;
+            }
+            match = Regex.Match(term,
+                @"^\{([a-z][a-z0-9_]*)\}\s*\*\s*([0-9]*\.?[0-9]+)$");
+            if (!match.Success)
+                match = Regex.Match(term,
+                    @"^([0-9]*\.?[0-9]+)\s*\*\s*\{([a-z][a-z0-9_]*)\}$");
+            if (match.Success)
+            {
+                bool fieldFirst = term.TrimStart().StartsWith("{",
+                    StringComparison.Ordinal);
+                fieldKey = match.Groups[fieldFirst ? 1 : 2].Value;
+                return double.TryParse(
+                    match.Groups[fieldFirst ? 2 : 1].Value,
+                    System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo
+                        .InvariantCulture, out coefficient);
+            }
+            match = Regex.Match(term,
+                @"^\{([a-z][a-z0-9_]*)\}\s*/\s*([0-9]*\.?[0-9]+)$");
+            if (match.Success)
+            {
+                double divisor;
+                if (!double.TryParse(match.Groups[2].Value,
+                        System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo
+                            .InvariantCulture, out divisor) ||
+                    divisor == 0)
+                    return false;
+                fieldKey = match.Groups[1].Value;
+                coefficient = 1 / divisor;
+                return true;
+            }
+            return false;
+        }
+
+        private static List<string> SplitTopLevel(
+            string text, params char[] separators)
+        {
+            var parts = new List<string>();
+            int depth = 0, start = 0;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (c == '(') depth++;
+                else if (c == ')') depth--;
+                else if (depth == 0 && i > start &&
+                         separators.Contains(c))
+                {
+                    parts.Add(text.Substring(start, i - start));
+                    start = i + 1;
+                }
+            }
+            parts.Add(text.Substring(start));
+            return parts;
+        }
+
+
         /// false on division by zero or malformed input.</summary>
         /// <summary>فیصدی/percent field holding a fraction (db1937):
         /// money and amount-after-discount headings are money, not
@@ -3475,9 +8241,11 @@ namespace OMNIX.Core.Agent.Database
                     case 'ك': c = 'ک'; break;
                     case 'ة': c = 'ه'; break;
                     case 'ؤ': c = 'و'; break;
+                    case 'أ': case 'إ': case 'آ': case 'ٱ': c = 'ا'; break;
                     case 'ـ': continue; // tatweel
                 }
-                if (c == '\u200C' || char.IsWhiteSpace(c))
+                if (c == '\u200C' || c == '\u200B' || c == '\u200D' ||
+                    char.IsWhiteSpace(c))
                 {
                     pendingSpace = sb.Length > 0;
                     continue;
@@ -3933,6 +8701,7 @@ namespace OMNIX.Core.Agent.Database
         public static List<DbEntity> DependencyOrder(DatabaseSpec spec)
         {
             var result = new List<DbEntity>();
+            if (spec == null || spec.Entities == null) return result;
             var state = new Dictionary<string, int>(StringComparer.Ordinal); // 1=visiting 2=done
             foreach (var entity in spec.Entities)
                 if (!Visit(spec, entity, state, result)) return null;
@@ -3941,11 +8710,14 @@ namespace OMNIX.Core.Agent.Database
 
         private static bool Visit(DatabaseSpec spec, DbEntity entity, Dictionary<string, int> state, List<DbEntity> result)
         {
+            if (entity == null) return true;
+            string key = entity.Key ?? "";
             int mark;
-            if (state.TryGetValue(entity.Key, out mark)) return mark == 2;
-            state[entity.Key] = 1;
-            foreach (var field in entity.Fields)
+            if (state.TryGetValue(key, out mark)) return mark == 2;
+            state[key] = 1;
+            foreach (var field in entity.Fields ?? new List<DbField>())
             {
+                if (field == null) continue;
                 foreach (string dep in new[]
                          {
                              field.Type == "lookup" ? field.LookupEntity : null,
@@ -3957,7 +8729,7 @@ namespace OMNIX.Core.Agent.Database
                     if (target != null && !Visit(spec, target, state, result)) return false;
                 }
             }
-            state[entity.Key] = 2;
+            state[key] = 2;
             result.Add(entity);
             return true;
         }
@@ -3980,7 +8752,12 @@ namespace OMNIX.Core.Agent.Database
             // legitimate Persian orthography and stay allowed.
             return !string.IsNullOrWhiteSpace(name) && name.Length <= 31 &&
                    name == name.Trim() &&
-                   name.IndexOfAny(new[] { ':', '\\', '/', '?', '*', '[', ']' }) < 0 &&
+                   // '|' is legal in an Excel sheet name but
+                   // OMNIX's formula safety reads 'a|b'!A1 as a
+                   // DDE topic and refuses every cross-sheet
+                   // formula to it, so such a spec parsed clean
+                   // and died mid-build at apply.
+                   name.IndexOfAny(new[] { ':', '\\', '/', '?', '*', '[', ']', '|' }) < 0 &&
                    !name.StartsWith("'") && !name.EndsWith("'") && !HasUnsafeText(name);
         }
 
@@ -4028,7 +8805,11 @@ namespace OMNIX.Core.Agent.Database
         {
             if (string.IsNullOrEmpty(text)) return "";
             string flat = text.Replace('\r', ' ').Replace('\n', ' ');
-            return flat.Length <= 60 ? flat : flat.Substring(0, 60) + "…";
+            if (flat.Length <= 60) return flat;
+            // Never split an astral pair: a lone surrogate in
+            // the repair hint breaks JSON/COM echo of the error.
+            int cut = char.IsHighSurrogate(flat[59]) ? 59 : 60;
+            return flat.Substring(0, cut) + "…";
         }
 
         private static string Str(JObject obj, string key, string fallback,
@@ -4066,7 +8847,10 @@ namespace OMNIX.Core.Agent.Database
             if (token.Type == JTokenType.Boolean) return (bool)token;
             // Weak models emit "true"/1/yes (Ali bug file: sampleData
             // rejected twice, burning slow rounds). Coerce, don't reject.
-            string text = token.Type == JTokenType.String ? ((string)token ?? "").Trim().ToLowerInvariant() : null;
+            string text = token.Type == JTokenType.String
+                ? JalaliCalendar.NormalizeDigits(
+                      ((string)token ?? "").Trim()).ToLowerInvariant()
+                : null;
             if (text == "true" || text == "yes" || text == "1" || text == "on" || text == "بلی" || text == "بله") return true;
             if (text == "false" || text == "no" || text == "0" || text == "off" || text == "نخیر" || text == "نه") return false;
             if (token.Type == JTokenType.Integer || token.Type == JTokenType.Float) return (double)token != 0;
@@ -4076,16 +8860,33 @@ namespace OMNIX.Core.Agent.Database
         private static int Int(JObject obj, string key, int fallback, List<string> errors, string at)
         {
             var token = obj[key];
+            // Null means absent, as Bool/Str already read it:
+            // capacity:null errored instead of defaulting.
             if (token == null || token.Type == JTokenType.Null)
                 return fallback;
             if (token.Type == JTokenType.String || token.Type == JTokenType.Float)
             {
                 double parsed;
-                // Persian AND Arabic-Indic digits (٢٠٠), like every
-                // other numeric path via NormalizeDigits.
                 string digits = JalaliCalendar.NormalizeDigits(
-                    token.ToString());
-                if (double.TryParse(digits, System.Globalization.NumberStyles.Any,
+                    token.ToString()).Trim()
+                    .Replace('\u066C', ',');
+                // Not NumberStyles.Any: "(200)", "200-"
+                // and currency forms are not integers a
+                // model meant to send. A string must spell
+                // the integer plainly: AllowThousands read
+                // decimal-comma "2,00"/"20,0" as 200 and
+                // Float read exponent "2e2" as 200. Real
+                // thousands groups ("1,000", fa ٬) and a
+                // trailing .0 stay legal; a JSON float
+                // token is already a number, not a spelling.
+                bool spelled = token.Type != JTokenType.String ||
+                    System.Text.RegularExpressions.Regex.IsMatch(
+                        digits,
+                        @"^[+-]?(\d{1,3}(,\d{3})+|\d+)(\.0+)?$");
+                if (spelled && double.TryParse(digits,
+                        System.Globalization.NumberStyles.Float |
+                        System.Globalization.NumberStyles
+                            .AllowThousands,
                         System.Globalization.CultureInfo.InvariantCulture, out parsed) &&
                     parsed == Math.Floor(parsed) && Math.Abs(parsed) < 2147483647)
                     return (int)parsed;

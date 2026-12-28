@@ -24,7 +24,7 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         private readonly OpenAiCompatibleClient _client;
         private readonly HttpClient _probeClient;
-        private ProviderCredentials _creds;
+        private volatile ProviderCredentials _creds;
         private HashSet<string> _visionModels;
         private DateTime _visionModelsAtUtc;
 
@@ -115,15 +115,17 @@ namespace OMNIX.Core.AiGateway.Adapters
                         {
                             string err = await SseLineReader.ReadErrorBodyAsync(response, ct).ConfigureAwait(false);
                             throw HttpStatusMapper.Map((int)response.StatusCode, err, "OpenRouter",
-                                OpenAiCompatibleClient.RetryAfterSeconds(response));
+                                OpenAiCompatibleClient.RetryAfterSeconds(response),
+                                false, false);
                         }
 
                         string json = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxCatalogBytes, ct).ConfigureAwait(false);
-                        var root = ProviderProtocol.ParseObjectBounded(json);
+                        var root = ProviderProtocol.ParseCatalogRoot(json);
                         int? catalogError = ProviderProtocol.EmbeddedErrorStatus(root);
                         if (catalogError.HasValue)
                             throw HttpStatusMapper.Map(catalogError.Value, "", "OpenRouter",
-                                ProviderProtocol.EmbeddedRetryAfterSeconds(root));
+                                ProviderProtocol.EmbeddedRetryAfterSeconds(root),
+                                false, false);
                         if (ProviderProtocol.HasEmbeddedError(root))
                             throw OmnixException.Provider(
                                 "OpenRouter model catalog returned an embedded error." +
@@ -132,29 +134,35 @@ namespace OMNIX.Core.AiGateway.Adapters
                         var free = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                         var vision = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-                        var data = root["data"] as JArray;
+                        // {value}-wrapped data/entry/id is the
+                        // same catalog (HuggingFace shape).
+                        var data = ProviderProtocol.NavArray(root["data"]) ??
+                            ProviderProtocol.ValueArray(root["data"]);
                         var seenIds = new HashSet<string>(StringComparer.Ordinal);
                         if (data != null)
-                        foreach (var m in data.OfType<JObject>())
+                        foreach (JToken entryToken in data)
                         {
+                            var m = ProviderProtocol.CatalogEntryObject(entryToken);
+                            if (m == null) continue;
                             if (all.Count >= MaxModels) break;
                             string id = ProviderProtocol.NormalizeModelId(
-                                ProviderProtocol.SafeString(m["id"]));
+                                ProviderProtocol.CatalogEntryId(m));
                             if (id == null) continue;
-                            // Dedupe during the scan: duplicates counted
-                            // toward MaxModels and truncated the catalog
-                            // before real models (seenIds was unused).
-                            // Duplicate entries still contribute
-                            // free/vision evidence below; only the
-                            // id list dedupes.
+                            // Duplicates must not consume the cap
+                            // before later unique models are read;
+                            // free/vision scan still runs per row.
                             if (seenIds.Add(id)) all.Add(id);
 
                             if (IsFreeModel(m, id)) free.Add(id);
 
                             try
                             {
-                                var modalities = m.SelectToken("architecture.input_modalities") as JArray;
-                                if (modalities != null && modalities.Any(t => string.Equals(ProviderProtocol.SafeString(t), "image", StringComparison.OrdinalIgnoreCase)))
+                                var architecture = ProviderProtocol
+                                    .NavObject(m["architecture"]);
+                                var modalities = architecture == null
+                                    ? null : ProviderProtocol.NavArray(
+                                        architecture["input_modalities"]);
+                                if (modalities != null && modalities.Any(t => string.Equals(ProviderProtocol.ScalarText(t), "image", StringComparison.OrdinalIgnoreCase)))
                                     vision.Add(id);
                             }
                             catch { }
@@ -226,9 +234,13 @@ namespace OMNIX.Core.AiGateway.Adapters
                 // when token prices are zero. Unknown/absent pricing is
                 // never "free".
                 decimal p, c, r;
-                if (TryPrice(model.SelectToken("pricing.prompt"), out p) &&
-                    TryPrice(model.SelectToken("pricing.completion"), out c) &&
-                    (!TryPrice(model.SelectToken("pricing.request"), out r) || r == 0m))
+                var pricing = ProviderProtocol.NavObject(
+                    (model as JObject) == null ? null
+                        : ((JObject)model)["pricing"]);
+                if (pricing != null &&
+                    TryPrice(pricing["prompt"], out p) &&
+                    TryPrice(pricing["completion"], out c) &&
+                    (!TryPrice(pricing["request"], out r) || r == 0m))
                     return p == 0m && c == 0m;
             }
             catch { }
@@ -239,6 +251,9 @@ namespace OMNIX.Core.AiGateway.Adapters
         private static bool TryPrice(JToken token, out decimal value)
         {
             value = 0m;
+            // {value:"0"} pricing is the same price;
+            // reading it unknown hid a free route.
+            token = ProviderProtocol.UnwrapValue(token);
             if (token == null) return false;
             if (token.Type == JTokenType.Integer || token.Type == JTokenType.Float)
             {

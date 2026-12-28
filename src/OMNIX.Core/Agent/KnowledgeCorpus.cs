@@ -10,7 +10,7 @@ namespace OMNIX.Core.Agent
 {
     /// <summary>
     /// Bundled training/knowledge corpus (knowledge/excel-training-corpus.jsonl,
-    /// embedded as OMNIX.KnowledgeCorpus.jsonl): 9,543 structured records —
+    /// embedded as OMNIX.KnowledgeCorpus.jsonl): 19,557 structured records —
     /// Excel functions/shortcuts/techniques, formula recipes, Word/PowerPoint
     /// techniques, the 323 implemented Office capabilities, 134 composition
     /// primitives, the Dari lexicon, skill routing, template entities,
@@ -49,6 +49,19 @@ namespace OMNIX.Core.Agent
             "expected_skill", "expected_tool", "source"
         };
 
+        // Optional fields are cast to string by SearchText,
+        // Search and the trainer's FromCorpus: a record whose
+        // name/guidance was a JSON object/array passed
+        // ingestion (only required fields were checked), then
+        // the cast threw inside the SearchText lazy and corpus
+        // search died for every query. Validate type/length
+        // at ingestion like the required fields; absent or
+        // JSON null stays allowed (name/guidance optional).
+        private static readonly string[] OptionalFields =
+        {
+            "name", "guidance"
+        };
+
         internal static string CanonicalHost(string host)
         {
             string h = (host ?? "").Trim();
@@ -71,6 +84,15 @@ namespace OMNIX.Core.Agent
                 string v = r[f] != null && r[f].Type == JTokenType.String
                     ? (string)r[f] : null;
                 if (string.IsNullOrWhiteSpace(v) || v.Length > 4000)
+                    return false;
+            }
+            foreach (string f in OptionalFields)
+            {
+                JToken token = r[f];
+                if (token == null || token.Type == JTokenType.Null)
+                    continue;
+                if (token.Type != JTokenType.String ||
+                    ((string)token).Length > 4000)
                     return false;
             }
             string host = CanonicalHost((string)r["host"] ?? "any");

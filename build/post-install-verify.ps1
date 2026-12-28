@@ -33,7 +33,12 @@ $expectedHosts = @($HostNames -split ',' | ForEach-Object { $_.Trim() } |
 $scriptPath = $MyInvocation.MyCommand.Path
 if ([string]::IsNullOrWhiteSpace($scriptPath)) { $scriptPath = Join-Path $PSScriptRoot 'post-install-verify.ps1' }
 $installDir = [IO.Path]::GetFullPath((Split-Path -Parent $scriptPath))
-$logDir = if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+# Known folder first (matches src/installer), env fallback.
+$knownLocalAppData = [Environment]::GetFolderPath('LocalApplicationData')
+$logDir = if (-not [string]::IsNullOrWhiteSpace($knownLocalAppData) -and $knownLocalAppData -match '^[A-Za-z]:[\\/]|^\\\\') {
+    Join-Path $knownLocalAppData 'OMNIX\logs'
+} elseif ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA) -or
+    $env:LOCALAPPDATA -notmatch '^[A-Za-z]:[\\/]|^\\\\') { # ui0837d27 fully-qualified env only
     Join-Path $installDir 'logs'
 } else {
     Join-Path $env:LOCALAPPDATA 'OMNIX\logs'
@@ -324,9 +329,13 @@ function Verify-Host([string]$hostName, [string]$progId) {
         if ($null -eq $app) {
             # GetActiveObject can throw while Office IS running (just
             # opened, ROT not ready, elevated). New-Object would attach
-            # to that singleton, hide it and Quit() the user's session:
-            # a running host process with no attach fails read-only.
-            if (Get-Process -Name $processName -ErrorAction SilentlyContinue) {
+            # to that same singleton, hide it and Quit() the user's
+            # session. A running host process with no attach = fail
+            # read-only, never create.
+            $processName = @{ 'Excel'='EXCEL'; 'Word'='WINWORD'; 'PowerPoint'='POWERPNT' }[$hostName]
+            # Session-scoped: another session's Office is not this
+            # session's unattachable singleton.
+            if (Get-Process -Name $processName -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq [Diagnostics.Process]::GetCurrentProcess().SessionId }) {
                 Log "FAIL [$hostName]: $processName is running but could not be attached read-only; refusing to create/hide/quit the user's Office."
                 return $false
             }

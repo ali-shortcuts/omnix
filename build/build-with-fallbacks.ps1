@@ -94,6 +94,10 @@ function Test-OmnixXmlRibbonArchitecture {
 }
 
 function Resolve-InstalledOfficeToolsDirectory {
+    # ui0937d27: fully-qualified env only (planted vswhere in cwd).
+    if (${env:ProgramFiles(x86)} -notmatch '^[A-Za-z]:[\\/]|^\\\\') {
+        throw 'ProgramFiles(x86) is not fully qualified; cannot locate vswhere.exe safely.'
+    }
     $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
     if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
         throw 'vswhere.exe was not found; cannot create the isolated VSTO OfficeTools overlay.'
@@ -454,6 +458,8 @@ function Invoke-Strategy2-DirectMsbuild {
 
 function Invoke-Strategy3-Devenv {
     Write-Host "`n=== STRATEGY 3: devenv.com /Build ==="
+    # ui0937d27: fully-qualified env only (planted vswhere in cwd).
+    if (${env:ProgramFiles(x86)} -notmatch '^[A-Za-z]:[\\/]|^\\\\') { Write-Host 'ProgramFiles(x86) not fully qualified, skipping strategy 3'; return $false }
     $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
     if (-not (Test-Path $vswhere)) { Write-Host 'vswhere not found, skipping strategy 3'; return $false }
     $vsPath = & $vswhere -latest -property installationPath

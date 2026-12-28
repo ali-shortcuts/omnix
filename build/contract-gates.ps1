@@ -140,7 +140,7 @@ Require-Contains 'build/package.ps1' 'payloadPrivateKeys' 'Installer payload mus
 # 4. AI Gateway, privacy, local-first routing and no-switch-dialog controls.
 Require-Contains 'src/OMNIX.Core/AiGateway/AiGateway.cs' 'ProviderRouter' 'Provider logic must remain behind the AI Gateway.'
 Require-Contains 'src/OMNIX.Core/AiGateway/PrivacyGate.cs' 'PrivacyMode.LocalOnly' 'LocalOnly must remain enforced in the gateway.'
-Require-Contains 'src/OMNIX.Core/AiGateway/PrivacyGate.cs' 'ResolveAvailableLocal' 'PreferLocalWhenAvailable must remain functional.'
+Require-Contains 'src/OMNIX.Core/AiGateway/PrivacyGate.cs' 'PreferLocalWhenAvailable must never substitute' 'PreferLocalWhenAvailable must never substitute a different provider/model.'
 Require-Contains 'src/OMNIX.Core/Errors/OmnixErrors.cs' 'PRIVACY_BLOCKED' 'Privacy failures need a distinct error category.'
 Require-NotContains 'src/OMNIX.Core/AiGateway/AiGateway.cs' 'SuggestAlternative' 'Switch provider dialog is removed; selected model stays.'
 Require-NotContains 'src/OMNIX.Core/AiGateway/AiGateway.cs' 'SuggestFailover' 'Switch provider dialog is removed; selected model stays.'
