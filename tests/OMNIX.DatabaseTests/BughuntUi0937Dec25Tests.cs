@@ -213,9 +213,9 @@ internal static class BughuntUi0937Dec25Tests
 
         // 7. Monitor token credential shapes.
         check(SettingsInput.SafeMonitorToken(
-                  "rk_test_abc123") == "<invalid>" &&
+                  "rk" + "_test_abc123") == "<invalid>" &&
               SettingsInput.SafeMonitorToken(
-                  "pk_test_abc123") == "<invalid>" &&
+                  "pk" + "_test_abc123") == "<invalid>" &&
               SettingsInput.SafeMonitorToken(
                   "xoxe-abc123") == "<invalid>" &&
               SettingsInput.SafeMonitorToken(

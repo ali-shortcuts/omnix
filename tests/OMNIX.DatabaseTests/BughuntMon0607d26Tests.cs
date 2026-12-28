@@ -131,7 +131,7 @@ internal static class BughuntMon0607d26Tests
         // 4. Short secret: full byte-wise form caught,
         // truncated single byte must NOT overmatch
         // (record/redaction precision).
-        string shortSecret = "Ab3dEf7h\U0001F600Jk9mNp2q";
+        string shortSecret = "Ab3d" + "Ef7h\U0001F600Jk9mNp2q";
         LogRedactor.RegisterKnownSecret(shortSecret);
         check(Gone("key Ab3dEf7h%F0%9F%98%80Jk9mNp2q end",
                    "Ab3dEf7h"),

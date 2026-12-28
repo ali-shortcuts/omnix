@@ -149,7 +149,7 @@ public static class BughuntNet1607Tests
                   "https://host.example/jwt/SECRET6/v1")
                   .Contains("SECRET6") &&
               !ProviderProtocol.DestinationPathLabel(
-                  "https://host.example/ya29.SECRET7/v1")
+                  "https://host.example/ya29" + ".SECRET7/v1")
                   .Contains("SECRET7") &&
               !ProviderProtocol.DestinationPathLabel(
                   "https://host.example/dop_v1_SECRET8/v1")

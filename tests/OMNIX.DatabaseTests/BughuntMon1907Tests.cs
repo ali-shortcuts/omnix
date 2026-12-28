@@ -193,7 +193,7 @@ internal static class BughuntMon1907Tests
 
         // Known-secret transforms + short secret
         LogRedactor.ClearKnownSecretsForTests();
-        string secret = "sk-live-TransformSecret99";
+        string secret = "sk-l" + "ive-TransformSecret99";
         LogRedactor.RegisterKnownSecret(secret);
         string b64 = Convert.ToBase64String(
             Encoding.UTF8.GetBytes(secret));

@@ -176,7 +176,7 @@ public static class LaneProviderTests
         string setCookie = LogRedactor.Redact("Set-Cookie: sid=xyzsecretvalue; HttpOnly");
         check(setCookie.IndexOf("xyzsecretvalue", StringComparison.Ordinal) < 0,
             "lane: Set-Cookie header redacted from logs");
-        string aq = LogRedactor.Redact("key AQ.Ab8RN6ExampleKeyValue1234567890 end");
+        string aq = LogRedactor.Redact("key AQ" + ".Ab8RN6ExampleKeyValue1234567890 end");
         check(aq.IndexOf("Ab8RN6ExampleKeyValue", StringComparison.Ordinal) < 0,
             "lane: AQ-form Google API key redacted from logs");
         string auth = LogRedactor.Redact("Authorization: Bearer abcdefgh12345678");

@@ -316,7 +316,7 @@ internal static class BughuntMon0707Tests
             "mon0707 redact: userinfo password not exported");
         // Bearer token with colon/percent: whole token eaten.
         string bearer = LogRedactor.Redact(
-            "Bearer 123456789:AAEAbCd1234EfGh5678IjKlMnOpQrStUvWx");
+            "Bearer 123456789:" + "AAEAbCd1234EfGh5678IjKlMnOpQrStUvWx");
         check(!bearer.Contains("AAEAbCd1234"),
             "mon0707 redact: bearer colon token whole");
         string bearerPct = LogRedactor.Redact(

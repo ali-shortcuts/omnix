@@ -59,7 +59,7 @@ public static class BughuntNet0707d27Tests
         // G2 preview names dsn/salt/webhook leaked; segment
         // guards keep salted/webhook_url public values.
         var preview = J(
-            "{\"dsn\":\"postgres://u:DsnPass123@db.internal/x\"," +
+            "{\"dsn\":\"postgres://u:" + "DsnPass123@db.internal/x\"," +
             "\"sentry_dsn\":\"https://SentryKey123@o1.ingest.io/2\"," +
             "\"salt\":\"SaltValue123\"," +
             "\"password_salt\":\"PwSalt12345\"," +

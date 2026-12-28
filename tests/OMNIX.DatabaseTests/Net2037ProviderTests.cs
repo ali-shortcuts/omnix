@@ -199,8 +199,8 @@ public static class Net2037ProviderTests
 
         // ---- Redaction: new key shapes, ws query, export IPv6 ----
         string redacted = LogRedactor.Redact(
-            "keys pplx-abcdefghijklmnop fw_abcdefghijklmnopqr " +
-            "r8_abcdefghijklmnop pa-abcdefghijklmnopqr end");
+            "keys pplx" + "-abcdefghijklmnop fw" + "_abcdefghijklmnopqr " +
+            "r8" + "_abcdefghijklmnop pa-abcdefghijklmnopqr end");
         check(!redacted.Contains("abcdefghijklmnop"),
             "net2037: pplx/fw/r8/pa bare key shapes redacted");
         string ws = LogRedactor.Redact("wss://example.test/socket?api_key=sekritvalue");

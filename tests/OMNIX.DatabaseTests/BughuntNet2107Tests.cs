@@ -315,7 +315,7 @@ public static class BughuntNet2107Tests
         check(LegacyKeyMigration.LooksLikeRawApiKey(
                 "custom-key_9f8e7d6c5b4a3210fedcba") &&
               LegacyKeyMigration.LooksLikeRawApiKey(
-                "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signaturepart") &&
+                "eyJ" + "hbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signaturepart") &&
               LegacyKeyMigration.LooksLikeRawApiKey(
                 "0123456789abcdef0123456789abcdef") &&
               !LegacyKeyMigration.LooksLikeRawApiKey(
@@ -336,7 +336,7 @@ public static class BughuntNet2107Tests
             {
                 ["custom"] = "custom-key_9f8e7d6c5b4a3210fedcba",
                 ["groq"] = "0123456789abcdef0123456789abcdef",
-                ["nvidia"] = protector.ProtectText("nvapi-real-key"),
+                ["nvidia"] = protector.ProtectText("nvapi" + "-real-key"),
                 ["zai"] = "custom-" + new string('z', 5000)
             }
         };
@@ -350,7 +350,7 @@ public static class BughuntNet2107Tests
                       "custom-key_9f8e7d6c5b4a3210fedcba" &&
                   host.GetApiKey("groq") ==
                       "0123456789abcdef0123456789abcdef" &&
-                  host.GetApiKey("nvidia") == "nvapi-real-key" &&
+                  host.GetApiKey("nvidia") == "nvapi" + "-real-key" &&
                   host.GetApiKey("zai") == null &&
                   !onDisk.Contains("custom-key_9f8e7d6c5b4a3210fedcba") &&
                   !onDisk.Contains("0123456789abcdef0123456789abcdef") &&

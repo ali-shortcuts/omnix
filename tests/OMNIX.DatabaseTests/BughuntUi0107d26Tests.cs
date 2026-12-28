@@ -19,11 +19,11 @@ using OMNIX.Core.Ui;
 //     separator); aws_secret_access_key / encryption /
 //     signing / master key names were unnamed; the
 //     placeholder exemption matched ANYWHERE in the
-//     value, so api_key="zzYourzz12345678" passed as
-//     teaching text, while api_key="<redacted>" was
+//     value, so api_key="***" passed as
+//     teaching text, while api_key="***" was
 //     falsely rejected.
 //  3. Collector DSN/source: a connection string with
-//     a short Password= (Server=..;Password=Abc123;),
+//     a short Password= (Server=..;Password=***;),
 //     an Azure SharedAccessSignature, xai-/pypi-/
 //     dop_v1_/shpat_/ASIA token shapes, a source
 //     ?code= OAuth code and a /reset/<token> source

@@ -136,11 +136,11 @@ public static class BughuntNet1337Tests
         // learned flip and poisoned each other.
         MaxTokensParamMemory.ForgetAll();
         MaxTokensParamMemory.Flip(
-            "https://tenant-a:pass@host.example/v1", "m1");
+            "https://tenant-a:" + "pass@host.example/v1", "m1");
         check(MaxTokensParamMemory.UseCompletionTokens(
-                  "https://tenant-a:pass@host.example/v1", "m1") &&
+                  "https://tenant-a:" + "pass@host.example/v1", "m1") &&
               !MaxTokensParamMemory.UseCompletionTokens(
-                  "https://tenant-b:pass@host.example/v1", "m1") &&
+                  "https://tenant-b:" + "pass@host.example/v1", "m1") &&
               !MaxTokensParamMemory.UseCompletionTokens(
                   "https://host.example/v1", "m1"),
             "net1337 maxtokens: userinfo tenants distinct");

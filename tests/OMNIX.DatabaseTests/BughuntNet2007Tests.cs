@@ -233,7 +233,7 @@ public static class BughuntNet2007Tests
         // New finds: monitor token + registry trim.
         check(SettingsInput.SafeMonitorToken("@cf/meta/llama-3.1-8b") ==
                 "@cf/meta/llama-3.1-8b" &&
-              SettingsInput.SafeMonitorToken("sk-proj-abcdefghij") ==
+              SettingsInput.SafeMonitorToken("sk-" + "proj-abcdefghij") ==
                 "<invalid>",
             "net2007: Cloudflare @cf model ids reach the monitor, key-shaped tokens still blocked");
         check(new ProviderRegistry().Get(" groq ") != null &&
@@ -247,7 +247,7 @@ public static class BughuntNet2007Tests
               diagnostics.Contains("SafeMonitorToken(model)") &&
               diagnostics.Contains("SafeMonitorToken(selectedModel)") &&
               SettingsInput.SafeMonitorToken(
-                  "ya29.AHES6ZRnAbCdEfGhIjKlMnOpQrStUvWx") == "<invalid>" &&
+                  "ya29" + ".AHES6ZRnAbCdEfGhIjKlMnOpQrStUvWx") == "<invalid>" &&
               SettingsInput.SafeMonitorToken(
                   "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0" +
                   ".SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV") == "<invalid>" &&

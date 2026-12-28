@@ -44,8 +44,8 @@ internal static class BughuntDb0337d27Tests
             StringComparison.Ordinal);
         string dim = dimAt < 0 ? "" : hash.Substring(dimAt,
             Math.Min(3000, hash.Length - dimAt));
-        Check(dim.Contains("block.CustomHeight") &&
-              dim.Contains("block.CustomWidth"),
+        Check(dim.Contains("block).CustomHeight") &&
+              dim.Contains("block).CustomWidth"),
             "db0337 dim: custom height+width read raw");
         Check(!dim.Contains(
                 "Convert.ToBoolean(\n                    block.CustomHeight)"),
@@ -88,8 +88,8 @@ internal static class BughuntDb0337d27Tests
         // per-cell branch and single-cell bulk blocks.
         Check(hash.Contains("RichTextParticle"),
             "db0337 rich: run particle helper");
-        Check(hash.Contains("cell.Characters(") ||
-              hash.Contains(".Characters("),
+        Check(hash.Contains("cell.Characters[") ||
+              hash.Contains(".Characters["),
             "db0337 rich: characters enumerated");
         Check(hash.Contains("rich:"),
             "db0337 rich: run signature in hash");
@@ -100,16 +100,16 @@ internal static class BughuntDb0337d27Tests
             // Odd/even/first-page header-footer text: only the
             // odd LeftHeader... particles were hashed, so a
             // first-page/even header edit was invisible.
-            "page.OddHeader", "page.EvenHeader",
-            "page.FirstPageHeader", "page.OddFooter",
-            "page.EvenFooter", "page.FirstPageFooter",
+            "page.LeftHeader", "page.EvenPage.LeftHeader",
+            "page.FirstPage.LeftHeader", "page.LeftFooter",
+            "page.EvenPage.LeftFooter", "page.FirstPage.LeftFooter",
             // Header/footer picture geometry (filename only).
             "page.LeftHeaderPicture", "picture.Width",
             "picture.Brightness", "picture.CropLeft",
             "page.RightFooterPicture",
             // Sparkline first/last point colours (display
             // flags hashed, colours not).
-            "group.FirstpointColor", "group.LastpointColor",
+            "group.Points.Firstpoint.Color", "group.Points.Lastpoint.Color",
             // Form-control shape state (linked cell/value).
             "shape.ControlFormat.LinkedCell",
             "shape.ControlFormat.ListFillRange",
@@ -163,7 +163,7 @@ internal static class BughuntDb0337d27Tests
             "Font.Subscript", "Font.NameAscii",
             "Font.NameFarEast", "Font.UnderlineColor",
             "Format.SpaceBeforeAuto", "Format.SpaceAfterAuto",
-            "Format.ContextualSpacing", "Format.Shading",
+            "Format).ContextualSpacing", "Format.Shading",
             "Format.Borders", "Format.TabStops",
             "range.LanguageID", "range.NoProofing",
             "each.OutlineLevel"
@@ -182,7 +182,7 @@ internal static class BughuntDb0337d27Tests
             Math.Min(20000, ppt.Length - pptAt));
         foreach (string particle in new[]
         {
-            "comment.Initials", "slide.Layout",
+            "comment.AuthorInitials", "slide.Layout",
             "Background.Fill.BackColor",
             "Background.Fill.Transparency"
         })

@@ -45,7 +45,7 @@ internal static class BughuntDb0307d27Tests
             "db0307 dim: outline read in block");
         Check(dim.Contains("outline.Length == 0"),
             "db0307 dim: mixed outline subdivides");
-        Check(dim.Contains("block.CustomHeight"),
+        Check(dim.Contains("block).CustomHeight"),
             "db0307 dim: row custom-height hashed");
         Check(!dim.Contains(
                 "block.OutlineLevel.ToString(inv)"),
@@ -96,7 +96,7 @@ internal static class BughuntDb0307d27Tests
             "private static string StyleBulkParticles",
             StringComparison.Ordinal);
         string bulk = bulkAt < 0 ? "" : hash.Substring(bulkAt,
-            Math.Min(6000, hash.Length - bulkAt));
+            Math.Min(9000, hash.Length - bulkAt));
         foreach (string particle in new[]
         {
             "xlDiagonalDown", "xlDiagonalUp",
@@ -108,7 +108,7 @@ internal static class BughuntDb0307d27Tests
         // Fresh sheet particles never hashed.
         foreach (string particle in new[]
         {
-            "ws.RowBreaks", "ws.ColumnBreaks",
+            "ws.HPageBreaks", "ws.VPageBreaks",
             "xlPageBreakManual", "ws.QueryTables",
             "ws.Scenarios", "AllowEditRanges",
             "page.LeftHeaderPicture", "page.RightFooterPicture",

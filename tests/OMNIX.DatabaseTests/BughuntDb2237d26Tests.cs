@@ -84,7 +84,7 @@ internal static class BughuntDb2237d26Tests
             "db2237 numbers: firstPage=false without different-first");
         string ext = Source("src", "OMNIX.Core", "Context",
             "OfficeCapabilityExtensions.cs");
-        Check(ext.Contains("numbers.ShowFirstPage"),
+        Check(ext.Contains("numbers.ShowFirstPageNumber"),
             "db2237 numbers: applier sets ShowFirstPage");
         Check(!ext.Contains("numbers.Add(want,true)"),
             "db2237 numbers: Add no longer hardcodes first page");

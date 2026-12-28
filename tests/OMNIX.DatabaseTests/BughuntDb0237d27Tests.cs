@@ -64,12 +64,12 @@ internal static class BughuntDb0237d27Tests
         // Fresh particles.
         foreach (string particle in new[]
         {
-            "ws.Index", "page.Scale", "page.PrintQuality",
+            "ws.Index", "page.Zoom", "page.PrintQuality",
             "comment.Shape", "shape.Hyperlink.Address",
             "shape.Fill.Transparency",
             "shape.Line.Transparency",
-            "group.DisplayXAxis", "group.AxisMin",
-            "group.AxisMax", "group.RightToLeft",
+            "group.Axes.Horizontal.Axis.Visible", "group.Axes.Vertical.MinScaleType",
+            "group.Axes.Vertical.MaxScaleType", "group.Axes.Horizontal.RightToLeftPlotOrder",
             "v.IMEMode", "validation.IMEMode",
             "cell.Style", "cell.ReadingOrder",
             "cell.AddIndent", "used.Style",

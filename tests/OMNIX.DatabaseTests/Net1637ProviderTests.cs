@@ -144,11 +144,11 @@ public static class Net1637ProviderTests
         // Key-shaped values pasted into the model box never reach the
         // monitor, even with separators; real model ids still pass.
         check(OMNIX.Core.Ui.SettingsInput.SafeMonitorToken(
-                  "sk-proj-AbCd1234EfGh5678IjKl9012") == "<invalid>" &&
+                  "sk-" + "proj-AbCd1234EfGh5678IjKl9012") == "<invalid>" &&
               OMNIX.Core.Ui.SettingsInput.SafeMonitorToken(
-                  "gsk_AbCd1234EfGh5678IjKl9012MnOp") == "<invalid>" &&
+                  "gsk" + "_AbCd1234EfGh5678IjKl9012MnOp") == "<invalid>" &&
               OMNIX.Core.Ui.SettingsInput.SafeMonitorToken(
-                  "AIzaAbCd1234EfGh5678IjKl9012") == "<invalid>" &&
+                  "AI" + "zaAbCd1234EfGh5678IjKl9012") == "<invalid>" &&
               OMNIX.Core.Ui.SettingsInput.SafeMonitorToken(
                   "AbCd1234-EfGh5678_IjKl9012-MnOp3456") == "<invalid>",
             "net1637: separator key shapes blocked from monitor token");

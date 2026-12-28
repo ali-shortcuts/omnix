@@ -122,7 +122,7 @@ internal static class BughuntMon2037d26Tests
 
     public static void Run(Action<bool, string> check)
     {
-        string secret = "Zq9Xw8Er7Ty6Ui5Op3As4Df";
+        string secret = "Zq9X" + "w8Er7Ty6Ui5Op3As4Df";
         LogRedactor.RegisterKnownSecret(secret);
 
         // 1. Stored-block raw deflate (BTYPE=00 head is

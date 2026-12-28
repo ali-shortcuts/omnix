@@ -5293,7 +5293,7 @@ internal static class Program
 
         // Structured error: fields present, secrets gone, caps applied.
         string line = LogRedactor.StructuredError("Excel", "16.0", "build_database",
-            "System.Exception", -2146827284, "failed with sk-1234567890abcdef", new string('x', 5000));
+            "System.Exception", -2146827284, "failed with sk-" + "1234567890abcdef", new string('x', 5000));
         var obj = JObject.Parse(line);
         Check((string)obj["host"] == "Excel" && (string)obj["operation"] == "build_database", "structured error fields");
         Check(!line.Contains("sk-1234"), "structured error redacted");

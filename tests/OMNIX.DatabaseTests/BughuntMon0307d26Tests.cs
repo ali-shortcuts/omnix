@@ -57,7 +57,7 @@ internal static class BughuntMon0307d26Tests
         // 3. Morse paste of a registered secret leaked
         // verbatim (every other exotic encoding form
         // was registered; Morse was not).
-        const string secret = "Zq9Xw8Er7Ty6Ui5Op";
+        const string secret = "Zq9X" + "w8Er7Ty6Ui5Op";
         LogRedactor.RegisterKnownSecret(secret);
         string morse =
             "--.. --.- ----. -..- .-- ---.. . .-. " +

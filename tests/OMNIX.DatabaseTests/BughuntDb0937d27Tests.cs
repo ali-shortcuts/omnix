@@ -203,8 +203,8 @@ internal static class BughuntDb0937d27Tests
         // (3)+(4) capture/validate/restore wiring both hosts.
         foreach (string src in new[] { ppt, excel })
         {
-            Check(src.Contains(".Line.Cap") &&
-                  src.Contains(".Line.Join"),
+            Check(src.Contains("Line).Cap") &&
+                  src.Contains("Line).Join"),
                 "db0937 cap/join capture+restore wired");
             Check(src.Contains(".Glow.Radius") &&
                   src.Contains(".Reflection.Type") &&

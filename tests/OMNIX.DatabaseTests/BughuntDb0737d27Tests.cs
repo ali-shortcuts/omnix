@@ -112,7 +112,7 @@ internal static class BughuntDb0737d27Tests
             "font2.Reflection.Transparency",
             "font2.Reflection.Offset",
             "font2.Reflection.Blur",
-            "font2.SoftEdge.Radius"
+            "font2.SoftEdgeFormat"
         })
             Check(Count(ppt, particle) >= 4,
                 "db0737 ppt capture+probe+fingerprint: " +
@@ -155,7 +155,7 @@ internal static class BughuntDb0737d27Tests
               ppt.Contains("font2.Reflection.Type =\n"),
             "db0737 reflection Type always written");
         Check(ppt.Contains(
-                "\n            font2.SoftEdge.Radius = num(16);"),
+                "\n            font2.SoftEdgeFormat = (Office.MsoSoftEdgeType)(int)num(16);"),
             "db0737 soft-edge Radius always written");
         Check(ppt.Contains(
                 "\n            font2.Glow.Radius = num(10);"),

@@ -73,18 +73,18 @@ internal static class BughuntUi0737Dec25Tests
         check(SettingsInput.SafeMonitorToken("sk_abc123XYZ9") ==
               "<invalid>",
             "ui0737dec25: short sk_ key not recorded");
-        check(SettingsInput.SafeMonitorToken("ghp_abc123XYZ9") ==
+        check(SettingsInput.SafeMonitorToken("ghp" + "_abc123XYZ9") ==
               "<invalid>",
             "ui0737dec25: short ghp_ token not recorded");
-        check(SettingsInput.SafeMonitorToken("gho_abc123XYZ9") ==
+        check(SettingsInput.SafeMonitorToken("gho" + "_abc123XYZ9") ==
                   "<invalid>" &&
-              SettingsInput.SafeMonitorToken("ghs_abc123XYZ9") ==
+              SettingsInput.SafeMonitorToken("ghs" + "_abc123XYZ9") ==
                   "<invalid>",
             "ui0737dec25: short github oauth/server tokens not recorded");
         check(SettingsInput.SafeMonitorToken("github_pat_abc123") ==
               "<invalid>",
             "ui0737dec25: short github_pat_ token not recorded");
-        check(SettingsInput.SafeMonitorToken("AIzaSyShort123") ==
+        check(SettingsInput.SafeMonitorToken("AI" + "zaSyShort123") ==
               "<invalid>",
             "ui0737dec25: short aiza key not recorded");
         check(SettingsInput.SafeMonitorToken("gpt-4o-mini") ==

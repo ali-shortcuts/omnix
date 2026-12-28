@@ -128,7 +128,7 @@ internal static class BughuntDb0407d27Tests
             Math.Min(30000, ppt.Length - shapeAt));
         foreach (string particle in new[]
         {
-            "shape.TextFrame2.Column.Count",
+            "shape.TextFrame2.Column.Number",
             "shape.TextFrame2.Column.Spacing",
             "shape.TextFrame2.WordWrap",
             "shape.TextFrame2.AutoSize",
@@ -143,7 +143,7 @@ internal static class BughuntDb0407d27Tests
             "shape.ThreeD.RotationX",
             "shape.ThreeD.RotationY",
             "shape.ThreeD.RotationZ",
-            "line.Cap", "line.Join",
+            "line).Cap", "line).Join",
             "line.BeginArrowheadLength",
             "line.EndArrowheadWidth",
             "line.BackColor.RGB"

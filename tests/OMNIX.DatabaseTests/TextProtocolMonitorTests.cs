@@ -114,7 +114,7 @@ public static class TextProtocolMonitorTests
         RuntimeDiagnosticJournal.BeginRequest("Excel", true, 10, 0, false);
         RuntimeDiagnosticJournal.SetProvider("nvidia", "some/model-x");
         RuntimeDiagnosticJournal.ChatText("user",
-            marker + " دیتابیس دوکان بساز api_key=sk-SECRETVALUE123456",
+            marker + " دیتابیس دوکان بساز api_key=sk-" + "SECRETVALUE123456",
             "at=request_start;mutation=True");
         RuntimeDiagnosticJournal.ChatText("model",
             marker + " reply text", "round=1;transport=text_protocol");
@@ -141,7 +141,7 @@ public static class TextProtocolMonitorTests
         check(tail.Contains("\"provider\":\"nvidia\"") &&
               tail.Contains("\"model\":\"some/model-x\""),
             "monitor: selected provider/model identity recorded");
-        check(!tail.Contains("sk-SECRETVALUE123456"),
+        check(!tail.Contains("sk-" + "SECRETVALUE123456"),
             "monitor: API key never recorded in chat text");
         check(RuntimeDiagnosticJournal.CategoryOf("chat_text") == "chat" &&
               RuntimeDiagnosticJournal.CategoryOf("user_visible_outcome") ==

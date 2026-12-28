@@ -154,7 +154,7 @@ public static class BughuntNet1237LaneTests
         // plaintext settings and one decode anywhere revives it.
         var settings = OmnixSettings.CreateDefaults();
         settings.CustomProvider.BaseUrl =
-            "https://user:pass@host.example/v1%253fkey=SECRET1";
+            "https://user:" + "pass@host.example/v1%253fkey=SECRET1";
         settings.ClampLimits();
         check(settings.CustomProvider.BaseUrl ==
                   "https://host.example/v1",

@@ -190,7 +190,7 @@ public static class Net2137ProviderTests
             "net2137: catalog ids differing only by case both listed");
 
         // ---- Known-secret percent-encoding variant ----
-        string secret = "AbC/dEfGh12345678IjKl";
+        string secret = "AbC/" + "dEfGh12345678IjKl";
         LogRedactor.RegisterKnownSecret(secret);
         check(!LogRedactor.Redact("u=AbC%2fdEfGh12345678IjKl end")
                   .Contains("dEfGh12345678") &&

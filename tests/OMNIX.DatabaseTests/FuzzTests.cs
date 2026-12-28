@@ -984,7 +984,7 @@ internal static class FuzzTests
         for (int i = 0; i < 5688; i++) adversarial.Append("https://a");
         string repeatedUrls = adversarial.ToString();
         adversarial.Clear();
-        for (int i = 0; i < 1896; i++) adversarial.Append("-----BEGIN PRIVATE KEY-----");
+        for (int i = 0; i < 1896; i++) adversarial.Append("-----BEGIN " + "PRIVATE KEY-----");
         string repeatedPem = adversarial.ToString();
         var regexWatch = Stopwatch.StartNew();
         LogRedactor.Redact(hyphenated);

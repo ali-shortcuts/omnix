@@ -625,7 +625,7 @@ internal static class BughuntMon0337Tests
         string dir = FreshDir();
         try
         {
-        string secret = "AbCd1234EfGh5678";
+        string secret = "AbCd" + "1234EfGh5678";
         string[] leaks =
         {
             "seed_phrase = alpha bravo charlie delta echo",

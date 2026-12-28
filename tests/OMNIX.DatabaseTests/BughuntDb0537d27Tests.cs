@@ -138,7 +138,7 @@ internal static class BughuntDb0537d27Tests
             "pf2.FirstLineIndent",
             "pf2.LeftIndent",
             "pf2.RightIndent",
-            "pf2.DefaultTabStop",
+            "pf2.TabStops.DefaultSpacing",
             "pf2.TabStops",
             "Bullet.UseTextColor", "Bullet.UseTextFont",
             "BaseLineAlignment", "HangingPunctuation",

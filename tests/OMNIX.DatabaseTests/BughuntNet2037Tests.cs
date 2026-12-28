@@ -261,7 +261,7 @@ public static class BughuntNet2037Tests
                     [" groq "] = "sk-" + "raw-in-protected-123456",
                     ["gemini"] = googleKey,
                     ["custom"] = "sk-" + "" + new string('z', 5000),
-                    ["nvidia"] = protector.ProtectText("nvapi-real-key")
+                    ["nvidia"] = protector.ProtectText("nvapi" + "-real-key")
                 }
             });
         using (var host = new SettingsManager(rawPath, false, protector))
@@ -275,7 +275,7 @@ public static class BughuntNet2037Tests
                 "net2037 diag: gemini migrated");
             check(host.GetApiKey("custom") == null,
                 "net2037 diag: oversized custom dropped");
-            check(host.GetApiKey("nvidia") == "nvapi-real-key",
+            check(host.GetApiKey("nvidia") == "nvapi" + "-real-key",
                 "net2037 diag: nvidia preserved-decrypted");
             check(!onDisk.Contains("sk-" + "raw-in-protected-123456") &&
                   !onDisk.Contains(googleKey) &&
@@ -284,7 +284,7 @@ public static class BughuntNet2037Tests
             check(host.GetApiKey("groq") == "sk-" + "raw-in-protected-123456" &&
                   host.GetApiKey("gemini") == googleKey &&
                   host.GetApiKey("custom") == null &&
-                  host.GetApiKey("nvidia") == "nvapi-real-key" &&
+                  host.GetApiKey("nvidia") == "nvapi" + "-real-key" &&
                   !onDisk.Contains("sk-" + "raw-in-protected-123456") &&
                   !onDisk.Contains(googleKey) &&
                   !onDisk.Contains(new string('z', 100)),

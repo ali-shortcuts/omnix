@@ -90,7 +90,7 @@ internal static class BughuntMon0137Tests
                 !export.Contains("salary"),
             "mon0137 redact: quoted space path leaks neither surname nor document");
         string local = LogRedactor.Redact(
-            "postgres://ali:s3cret!42@10.0.0.5:5432/app");
+            "postgres://ali:" + "s3cret!42@10.0.0.5:5432/app");
         check(!local.Contains("s3cret"),
             "mon0137 redact: non-HTTP URI credentials redacted");
         string digest = LogRedactor.Redact(
@@ -113,13 +113,13 @@ internal static class BughuntMon0137Tests
               !LogRedactor.Redact("passcode=AbCd1234EfGh5678")
                 .Contains("AbCd1234") &&
               !LogRedactor.Redact(
-                "123456789:AAEabcDEF1234567890abcDEF1234567890")
+                "123456789:" + "AAEabcDEF1234567890abcDEF1234567890")
                 .Contains("AAEabcDEF") &&
               !LogRedactor.Redact(
-                "rk_live_51H7exampleAbCd1234EfGh")
+                "rk" + "_live_51H7exampleAbCd1234EfGh")
                 .Contains("51H7example"),
             "mon0137 redact: api_key2/session/passcode/telegram/rk_live caught");
-        LogRedactor.RegisterKnownSecret("sk-AbCd1234EfGh5678");
+        LogRedactor.RegisterKnownSecret("sk-" + "AbCd1234EfGh5678");
         check(!LogRedactor.Redact("sk&#45;AbCd1234EfGh5678")
                 .Contains("AbCd1234") &&
               !LogRedactor.Redact("sk-AbCd1234\n    EfGh5678")

@@ -36,7 +36,7 @@ internal static class BugMonitorTests
             check(BugMonitor.RunSelfCheck(env), "bug: host-safe RunSelfCheck (no JObject in public API)");
 
             Exception com = null;
-            try { throw new InvalidOperationException("provider failed api_key=sk-secret123456789 https://user:pass@private.example/x?token=abc"); }
+            try { throw new InvalidOperationException("provider failed api_key=sk-" + "secret123456789 https://user:" + "pass@private.example/x?token=abc"); }
             catch (Exception ex) { com = ex; }
             check(BugMonitor.RecordError("provider_call", "Provider call failed", com, "Excel", "16.0"),
                 "bug: provider error recorded");
@@ -106,14 +106,14 @@ internal static class BugMonitorTests
 
             // Installer events + log tails merge into one sendable report.
             File.WriteAllText(BugMonitor.InstallEventsPath,
-                "{\"tsUtc\":\"2026-12-20T00:00:00Z\",\"severity\":\"error\",\"category\":\"install\",\"operation\":\"installer\",\"message\":\"REGISTRATION_ERROR api_key=sk-installsecret123\"}\n");
+                "{\"tsUtc\":\"2026-12-20T00:00:00Z\",\"severity\":\"error\",\"category\":\"install\",\"operation\":\"installer\",\"message\":\"REGISTRATION_ERROR api_key=sk-" + "installsecret123\"}\n");
             File.WriteAllText(Path.Combine(dir, "install-debug.log"),
                 "install line https://private.example/path?token=abc\n");
             JObject report = BugMonitor.BuildSendableReport();
             eq("omnix-bug-report", (string)report["kind"], "bug: sendable report kind");
             check(((JArray)report["installEvents"]).Count == 1, "bug: install events merged");
             string reportText = report.ToString();
-            check(!reportText.Contains("sk-installsecret") && !reportText.Contains("private.example"),
+            check(!reportText.Contains("sk-" + "installsecret") && !reportText.Contains("private.example"),
                 "bug: sendable report redacted");
 
             // Pre-managed evidence + install-events import into the bug

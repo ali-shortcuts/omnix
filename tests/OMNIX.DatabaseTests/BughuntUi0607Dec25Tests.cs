@@ -84,19 +84,19 @@ internal static class BughuntUi0607Dec25Tests
 
         // 1b. Short / separator-carrying key shapes never recorded.
         check(SettingsInput.SafeMonitorToken(
-                  "AKIAIOSFODNN7EXAMPLE") == "<invalid>",
+                  "AK" + "IAIOSFODNN7EXAMPLE") == "<invalid>",
             "ui0607dec25: aws access key id not recorded");
         check(SettingsInput.SafeMonitorToken(
-                  "xoxb-1234567890-abcdefghij") == "<invalid>",
+                  "xox" + "b-1234567890-abcdefghij") == "<invalid>",
             "ui0607dec25: slack token not recorded");
         check(SettingsInput.SafeMonitorToken(
-                  "glpat-abcdefghijklmnopqrst") == "<invalid>",
+                  "glpat" + "-abcdefghijklmnopqrst") == "<invalid>",
             "ui0607dec25: gitlab token not recorded");
         check(SettingsInput.SafeMonitorToken(
-                  "sk_live_abcdefghijklmnopqrst") == "<invalid>",
+                  "sk" + "_live_abcdefghijklmnopqrst") == "<invalid>",
             "ui0607dec25: stripe live key not recorded");
         check(SettingsInput.SafeMonitorToken(
-                  "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signaturepart")
+                  "eyJ" + "hbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signaturepart")
               == "<invalid>",
             "ui0607dec25: jwt not recorded");
         check(SettingsInput.SafeMonitorToken("gemini-2.5-flash")

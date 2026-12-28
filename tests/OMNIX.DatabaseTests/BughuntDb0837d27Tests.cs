@@ -230,7 +230,7 @@ internal static class BughuntDb0837d27Tests
             "font.Spacing", "font.Scaling", "font.Position",
             "font.NameAscii", "font.NameOther",
             "font.NameFarEast", "character.LanguageID",
-            "character.LanguageIDBi", "character.NoProofing"
+            "character).LanguageIDBi", "character.NoProofing"
         })
             Check(rich.Contains(p),
                 "db0837 word rich signs " + p);
@@ -249,7 +249,7 @@ internal static class BughuntDb0837d27Tests
             "shape.ThreeD.ExtrusionColorType",
             "shape.ThreeD.PresetExtrusionDirection",
             "shape.ThreeD.PresetLightingDirection",
-            "shape.ThreeD.LightingAngle",
+            "shape.ThreeD.LightAngle",
             "shape.ThreeD.FieldOfView", "shape.ThreeD.Z"
         })
             Check(threeD.Contains(p),

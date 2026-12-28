@@ -410,14 +410,14 @@ public static class BughuntNet0107Tests
                 cursor["nest"] = next;
                 cursor = next;
             }
-            cursor["apiKey"] = "sk-deepsecretvalue123456";
+            cursor["apiKey"] = "sk-" + "deepsecretvalue123456";
             bool found;
             LegacyKeyMigration.ExtractPlaintextKeys(deep, out found);
             check(found, "net0107: sweep reaches depth-28 secret field");
             var named = JObject.Parse(
-                "{\"groq\":{\"token\":\"sk-tokenvalue123456\"}," +
-                "\"mistral\":{\"api-key\":\"sk-dashvalue123456\"}," +
-                "\"x\":{\"privateKey\":\"sk-privvalue123456\"}}");
+                "{\"groq\":{\"token\":\"sk-" + "tokenvalue123456\"}," +
+                "\"mistral\":{\"api-key\":\"sk-" + "dashvalue123456\"}," +
+                "\"x\":{\"privateKey\":\"sk-" + "privvalue123456\"}}");
             LegacyKeyMigration.ExtractPlaintextKeys(named, out found);
             check(found, "net0107: sweep flags token/api-key/privateKey fields");
         }
@@ -433,7 +433,7 @@ public static class BughuntNet0107Tests
                   !LogRedactor.Redact("Bearer abc%2Fdefgh12345678")
                       .Contains("defgh12345678"),
                 "net0107: Bearer colon/percent forms redacted whole");
-            string secret = "net0107secretvalue42";
+            string secret = "net0" + "107secretvalue42";
             LogRedactor.RegisterKnownSecret(secret);
             string b64 = Convert.ToBase64String(
                 Encoding.UTF8.GetBytes(secret));

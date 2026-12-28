@@ -254,7 +254,7 @@ internal static class BughuntDb2237Tests
             "bughunt-db2237: shape/notes script design applied");
         Check(pptExt.Contains("case \"notes.append\":") &&
               pptExt.Contains(
-                  "PowerPointHostAdapter.ApplyScriptTextDesign("),
+                  "PowerPointMasterCom.ApplyScriptTextDesign("),
             "bughunt-db2237: notes.append script design applied");
         Check(ppt.Contains("ApplyScriptTextDesign(noteShape"),
             "bughunt-db2237: add_speaker_notes script design applied");

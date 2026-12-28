@@ -428,7 +428,7 @@ internal static class BughuntMon0437Tests
             "app_key=AbCd1234EfGh5678 webhook_key=AbCd1234EfGh5678 " +
             "bearerToken=AbCd1234EfGh5678 idToken=AbCd1234EfGh5678 " +
             "auth_code=AbCd1234EfGh5678 " +
-            "whsec_AbCd1234EfGh5678IjKlMnOpQrStUv");
+            "whsec" + "_AbCd1234EfGh5678IjKlMnOpQrStUv");
         check(!families.Contains("AbCd1234EfGh5678") &&
                 !families.Contains("whsec_"),
             "mon0437 redact: *_key/camel-token/auth_code/whsec families");

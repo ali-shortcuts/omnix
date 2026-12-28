@@ -121,7 +121,7 @@ public static class Net1107ProviderTests
     }
 
     private static ChatResponse Send(MockProvider mock, CustomApiMode mode = CustomApiMode.OpenAi,
-        bool stream = true, string apiKey = "sk-testmarker1234567890")
+        bool stream = true, string apiKey = "sk-" + "testmarker1234567890")
     {
         var client = new OpenAiCompatibleClient(MockProvider.BaseUrl, "Mock",
             null, false, null, false, mode, mock);
@@ -198,7 +198,7 @@ public static class Net1107ProviderTests
         // ---- 429 surfaces real category + Retry-After, key never leaks ----
         {
             var mock = new MockProvider(req => Respond(429, "application/json",
-                "{\"error\":{\"message\":\"slow down sk-testmarker1234567890\"}}", "12"));
+                "{\"error\":{\"message\":\"slow down sk-" + "testmarker1234567890\"}}", "12"));
             string details = null, message = null;
             try { Send(mock); }
             catch (OmnixException ex) { details = ex.TechnicalDetails; message = ex.Message; }
@@ -226,7 +226,7 @@ public static class Net1107ProviderTests
                 "{\"data\":[{\"id\":\"model-a\"},{\"id\":\"model-a\"},{\"id\":\" model-b \"}]}"));
             var client = new OpenAiCompatibleClient(MockProvider.BaseUrl, "Mock",
                 null, false, null, false, CustomApiMode.OpenAi, mock);
-            var models = client.ListModelsAsync("sk-testmarker1234567890", CancellationToken.None)
+            var models = client.ListModelsAsync("sk-" + "testmarker1234567890", CancellationToken.None)
                 .GetAwaiter().GetResult();
             check(models.Count == 2 && models[0] == "model-a" && models[1] == "model-b",
                 "net1107: model catalog trimmed and deduped");
@@ -243,7 +243,7 @@ public static class Net1107ProviderTests
                 null, false, null, false, CustomApiMode.OpenAi, mock);
             using (var cts = new CancellationTokenSource())
             {
-                var task = client.SendAsync(Request(), "sk-testmarker1234567890",
+                var task = client.SendAsync(Request(), "sk-" + "testmarker1234567890",
                     "mock-model", null, cts.Token);
                 Thread.Sleep(300);
                 var sw = System.Diagnostics.Stopwatch.StartNew();

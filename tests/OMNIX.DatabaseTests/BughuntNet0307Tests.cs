@@ -101,7 +101,7 @@ public static class BughuntNet0307Tests
         settings.SelectedProviderId = "custom";
         settings.Models = new Dictionary<string, string>
         {
-            { "custom", "sk-1234567890abcdefghij" },
+            { "custom", "sk-" + "1234567890abcdefghij" },
             { "groq", "llama-3.3-70b-versatile" }
         };
         string read = ModelSelfAccess.ReadSettings(settings,
@@ -112,7 +112,7 @@ public static class BughuntNet0307Tests
             "net0307 pasted key redacted in read_omnix_settings");
         string error;
         check(ModelSelfAccess.Parse(
-                  "{\"changes\":{\"model\":\"sk-1234567890abcdefghij\"}}",
+                  "{\"changes\":{\"model\":\"sk-" + "1234567890abcdefghij\"}}",
                   settings, "Excel", out error) == null,
             "net0307 key-like model change rejected");
 

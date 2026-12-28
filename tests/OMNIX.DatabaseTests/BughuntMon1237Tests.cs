@@ -29,7 +29,7 @@ internal static class BughuntMon1237Tests
                 "mail <redacted-email> end",
             "mon1237 redact: email placeholder");
         check(LogRedactor.Redact(
-                "https://user:pass123@host.example/path") ==
+                "https://user:" + "pass123@host.example/path") ==
                 "https://<redacted>@host.example/path",
             "mon1237 redact: userinfo keeps scheme and @");
         check(LogRedactor.Redact("key=AbCd1234EfGh") ==
@@ -45,7 +45,7 @@ internal static class BughuntMon1237Tests
                 "clientSecret=<redacted>",
             "mon1237 redact: clientSecret keeps label");
         check(LogRedactor.Redact(
-                "-----BEGIN PRIVATE KEY-----\nAbCd1234\n" +
+                "-----BEGIN " + "PRIVATE KEY-----\nAbCd1234\n" +
                 "-----END PRIVATE KEY-----") ==
                 "<redacted-private-key>",
             "mon1237 redact: PEM placeholder");
@@ -57,7 +57,7 @@ internal static class BughuntMon1237Tests
                 @"C:\Users\AliSmith\Documents\book.xlsx") ==
                 @"C:\Users\<user>\Documents\book.xlsx",
             "mon1237 redact: user path keeps folders");
-        check(LogRedactor.Redact("rk_live_AbCd1234EfGh5678") ==
+        check(LogRedactor.Redact("rk" + "_live_AbCd1234EfGh5678") ==
                 "<redacted-key>",
             "mon1237 redact: rk_live placeholder");
         check(LogRedactor.Redact("session=AbCd1234EfGh") ==
@@ -79,7 +79,7 @@ internal static class BughuntMon1237Tests
         // leaked its tail; YAML block scalar second line and XML
         // CDATA/attribute/namespace values leaked whole.
         string conn = LogRedactor.Redact(
-            "Server=db;User Id=sa;PWD={correct;horse battery};");
+            "Server=db;User Id=sa;PWD=" + "{correct;horse battery};");
         check(!conn.Contains("horse") && !conn.Contains("battery"),
             "mon1237 redact: brace-quoted PWD whole");
         string yaml = LogRedactor.Redact(

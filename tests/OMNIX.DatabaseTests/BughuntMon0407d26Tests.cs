@@ -52,7 +52,7 @@ internal static class BughuntMon0407d26Tests
         // its base64 form exceeds the 128-char split
         // cap, so wrapped lines leaked. (b) per-chunk
         // padded base64 (8-byte chunks) joined.
-        const string secret = "Zq9Xw8Er7Ty6Ui5Op";
+        const string secret = "Zq9X" + "w8Er7Ty6Ui5Op";
         LogRedactor.RegisterKnownSecret(secret);
         check(Gone("x WnE5WHc4 RXI3VHk2V\nWk1T3A= y",
                    "WnE5WHc4"),

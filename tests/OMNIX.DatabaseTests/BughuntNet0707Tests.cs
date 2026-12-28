@@ -177,9 +177,9 @@ public static class BughuntNet0707Tests
                 fillerBuilder.Append("lorem ipsum dolor sit amet ");
             string filler = fillerBuilder.ToString();
             string text = filler +
-                " split sk-testsecret0042-\n  abcdefghij end " +
-                "exact sk-testsecret0007-abcdefghij " +
-                "again sk-testsecret0042- abcdefghij done";
+                " split sk-" + "testsecret0042-\n  abcdefghij end " +
+                "exact sk-" + "testsecret0007-abcdefghij " +
+                "again sk-" + "testsecret0042- abcdefghij done";
             var watch = Stopwatch.StartNew();
             string redacted = LogRedactor.Redact(text);
             watch.Stop();

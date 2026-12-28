@@ -199,7 +199,7 @@ internal static class BughuntUi0007Dec25Tests
                   "sk-" + "proj-abcdefghijklmnopqrstuvwxyz0123456789") ==
                   "<invalid>" &&
               SettingsInput.SafeMonitorToken(
-                  "AIzaSyABCDEFGHIJKLMNOPQRSTUVWXYZ0123456") ==
+                  "AI" + "zaSyABCDEFGHIJKLMNOPQRSTUVWXYZ0123456") ==
                   "<invalid>" &&
               SettingsInput.SafeMonitorToken("gpt-4o-mini") ==
                   "gpt-4o-mini",

@@ -144,9 +144,9 @@ internal static class BughuntDb0337bTests
         string excel = Source("src", "OMNIX.Core", "Context",
             "ExcelHostAdapter.cs");
         Check(excel.Contains("ShapeTextRunsUnrestorable(shape)") &&
-              excel.Contains("Characters(i, 1)"),
+              excel.Contains("Characters[i, 1]"),
             "bughunt-db0337b: excel shape capture probes runs");
-        Check(excel.Contains("ShapeIdAmbiguous(ws, shape.Id)") &&
+        Check(excel.Contains("ShapeIdAmbiguous(ws, shape.ID)") &&
               excel.Contains("shares this shape id"),
             "bughunt-db0337b: excel duplicate shape id guarded");
     }

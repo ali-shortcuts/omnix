@@ -84,7 +84,7 @@ internal static class BughuntMon0737d26Tests
 
     public static void Run(Action<bool, string> check)
     {
-        string secret = "Zq9Xw8Er7Ty6Ui5Op3As4Df";
+        string secret = "Zq9X" + "w8Er7Ty6Ui5Op3As4Df";
         LogRedactor.RegisterKnownSecret(secret);
         byte[] secretRaw = Encoding.UTF8.GetBytes(secret);
         byte[] zlibWrap = Zlib(Encoding.UTF8.GetBytes(

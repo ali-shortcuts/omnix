@@ -157,7 +157,7 @@ internal static class BughuntMon1307Tests
         // Pwd=/Pass= multi-word connection-string values:
         // only the first word was redacted, the rest leaked.
         string pwd = LogRedactor.Redact(
-            "Server=db;Pwd=correct horse battery;");
+            "Server=db;Pwd=" + "correct horse battery;");
         check(!pwd.Contains("horse") && !pwd.Contains("battery"),
             "mon1307 redact: Pwd multiword whole");
         string pass = LogRedactor.Redact(

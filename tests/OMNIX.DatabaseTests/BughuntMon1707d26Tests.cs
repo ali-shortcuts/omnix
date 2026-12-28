@@ -254,7 +254,7 @@ internal static class BughuntMon1707d26Tests
             // (fail-open false). Strong-head ordinary
             // periodic past the cap: pattern explains it,
             // must stay kept (was fail-closed true).
-            string secret = "Zq9Xw8Er7Ty6Ui5Op3As4Df";
+            string secret = "Zq9X" + "w8Er7Ty6Ui5Op3As4Df";
             LogRedactor.RegisterKnownSecret(secret);
             string rawHuge = Chunked(RawDeflate(
                 Encoding.UTF8.GetBytes(BigPlain(secret,

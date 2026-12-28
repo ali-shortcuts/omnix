@@ -89,7 +89,7 @@ internal static class BughuntDb0207d27Tests
             "axis.ScaleType", "axis.HasMajorGridlines",
             "axis.TickLabels.NumberFormat", "chart.Chart.PlotBy",
             "chart.Chart.HasDataTable", "chart.Chart.Legend.Position",
-            "chart.Chart.DisplayBlanksAs", "chart.Chart.ShowHiddenData",
+            "chart.Chart.DisplayBlanksAs", "chart.Chart.HasHiddenContent",
             "series.MarkerStyle", "series.Smooth",
             "series.HasDataLabels", "series.Trendlines",
             "\"chartgroup|\""
@@ -139,13 +139,13 @@ internal static class BughuntDb0207d27Tests
         foreach (string particle in new[]
         {
             "ws.Cells.SparklineGroups",
-            "group.DisplayFirstpoint",
-            "group.DisplayNegative", "group.SeriesColor",
+            "group.Points.Firstpoint.Visible",
+            "group.Points.Negative.Visible", "group.SeriesColor",
             "ws.Protection.AllowFormattingCells",
             "ws.Protection.AllowUsingPivotTables",
             "ws.EnableAutoFilter", "ws.EnablePivotTable",
-            "ws.Tab.ThemeColor", "page.FitToPage",
-            "shape.OnAction", "shape.PrintObject",
+            "ws.Tab.ThemeColor", "page.FitToPagesWide",
+            "shape.OnAction", "shape.DrawingObject).PrintObject",
             "table.Comment", "comment.Visible",
             "sort.SortMethod"
         })
@@ -157,12 +157,12 @@ internal static class BughuntDb0207d27Tests
             "PowerPointHostAdapter.cs");
         foreach (string particle in new[]
         {
-            "shape.Title", "shape.Decorative",
+            "shape.Title", "shape).Decorative",
             "shape.LockAspectRatio", "shape.Tags",
             "slide.Tags", "TextFrame.WordWrap",
             "TextFrame.AutoSize", "ParagraphFormat.SpaceBefore",
             ".LineRuleWithin",
-            "font.BaselineOffset", "font.NameEastAsian",
+            "font.BaselineOffset", "font.NameFarEast",
             "fill.BackColor", "line.Transparency",
             "shape.Shadow.Blur", "shape.Glow.Radius",
             "shape.Reflection.Type", "shape.SoftEdge.Radius",

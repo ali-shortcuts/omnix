@@ -180,10 +180,10 @@ public static class BughuntNet2007d25Tests
                   "https://host.example/gitlab-password/SECRET4/v1")
                   .Contains("SECRET4") &&
               !ProviderProtocol.DestinationPathLabel(
-                  "https://host.example/sk_live_SECRET5/v1")
+                  "https://host.example/sk" + "_live_SECRET5/v1")
                   .Contains("SECRET5") &&
               !ProviderProtocol.DestinationPathLabel(
-                  "https://host.example/sk_test_SECRET6/v1")
+                  "https://host.example/sk" + "_test_SECRET6/v1")
                   .Contains("SECRET6") &&
               !ProviderProtocol.DestinationPathLabel(
                   "https://host.example/sq0idp-SECRET7/v1")

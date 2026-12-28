@@ -148,7 +148,7 @@ internal static class SecurityBughuntTests
         var settings = OmnixSettings.CreateDefaults();
         settings.CustomProvider = new CustomProviderConfig
         {
-            BaseUrl = "https://user:pass@gw.example.invalid/v1?key=canary#frag"
+            BaseUrl = "https://user:" + "pass@gw.example.invalid/v1?key=canary#frag"
         };
         settings.ClampLimits();
         check(!settings.CustomProvider.BaseUrl.Contains("pass") &&

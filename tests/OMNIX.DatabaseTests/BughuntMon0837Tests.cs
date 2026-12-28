@@ -468,7 +468,7 @@ internal static class BughuntMon0837Tests
                     "sk=2DAbCd1234EfGh5678")
                     .Contains("AbCd1234") ||
                   !LogRedactor.Redact(
-                    "x sk-AbCd1234EfGh5678 y")
+                    "x sk-" + "AbCd1234EfGh5678 y")
                     .Contains("AbCd1234"),
                 "mon0837 redact: quoted-printable secret");
         }

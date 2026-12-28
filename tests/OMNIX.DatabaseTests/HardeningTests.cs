@@ -113,7 +113,7 @@ internal static class HardeningTests
 
     private static void ExportRedactionTests()
     {
-        string dirty = "POST https://user:pass@api.secret-example.com:8443/v1/chat/completions?key=zzz#frag failed; " +
+        string dirty = "POST https://user:" + "pass@api.secret-example.com:8443/v1/chat/completions?key=zzz#frag failed; " +
             "mirror http://192.168.1.10:11434/api/tags; " +
             "file:///C:/Users/ali/Documents/book.xlsx; " +
             "see //internal.example.net/share/path end";

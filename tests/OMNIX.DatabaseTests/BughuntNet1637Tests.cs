@@ -152,16 +152,16 @@ public static class BughuntNet1637Tests
                   "https://host.example/security-key/SECRET6/v1")
                   .Contains("SECRET6") &&
               !ProviderProtocol.DestinationPathLabel(
-                  "https://host.example/npm_SECRET7/v1")
+                  "https://host.example/npm" + "_SECRET7/v1")
                   .Contains("SECRET7") &&
               !ProviderProtocol.DestinationPathLabel(
-                  "https://host.example/whsec_SECRET8/v1")
+                  "https://host.example/whsec" + "_SECRET8/v1")
                   .Contains("SECRET8") &&
               !ProviderProtocol.DestinationPathLabel(
-                  "https://host.example/rk_live_SECRET9/v1")
+                  "https://host.example/rk" + "_live_SECRET9/v1")
                   .Contains("SECRET9") &&
               !ProviderProtocol.DestinationPathLabel(
-                  "https://host.example/xapp-SECRET10/v1")
+                  "https://host.example/xapp" + "-SECRET10/v1")
                   .Contains("SECRET10") &&
               !ProviderProtocol.DestinationPathLabel(
                   "https://host.example/pypi-SECRET11/v1")

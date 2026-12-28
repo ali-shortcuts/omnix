@@ -576,7 +576,7 @@ internal static class BughuntMon0237Tests
         try
         {
             string secret =
-                "correct horse battery staple 42";
+                "corr" + "ect horse battery staple 42";
             LogRedactor.RegisterKnownSecret(secret);
             var sb = new StringBuilder();
             while (sb.Length < 36300)

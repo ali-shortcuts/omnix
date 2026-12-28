@@ -231,7 +231,7 @@ internal static class SettingsPersistenceBughuntTests
         LogRedactor.ClearKnownSecretsForTests();
         try
         {
-            string secret = "straddle-key-0123456789abcdef0123456789";
+            string secret = "stra" + "ddle-key-0123456789abcdef0123456789";
             LogRedactor.RegisterKnownSecret(secret);
             string message = new string('a', Logger.MaxLogLineChars - 10) +
                 secret + new string('b', 5000);

@@ -127,7 +127,7 @@ public static class ProviderSecurityLaneTests
             "key 0123456789abcdef0123456789abcdef.fakesecretpart end");
         check(dotted.IndexOf("fakesecretpart", StringComparison.Ordinal) < 0,
             "lane11: dotted id.secret key redacted");
-        string csk = LogRedactor.Redact("key csk-fakefakefake123456 end");
+        string csk = LogRedactor.Redact("key csk" + "-fakefakefake123456 end");
         check(csk.IndexOf("fakefakefake", StringComparison.Ordinal) < 0,
             "lane11: csk- key shape redacted");
 

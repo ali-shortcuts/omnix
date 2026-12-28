@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Generate OMNIX bundled skill packs (165) and the training/knowledge corpus
-(1851 records) from curated, distinct domain specs plus the program's own
-catalogs (capability registry, composition primitives, Dari lexicon,
-knowledge-pack templates). Deterministic; rerun after editing specs:
+"""Generate OMNIX bundled skill packs (165) and the base training/knowledge
+corpus (1851 records) from curated, distinct domain specs plus the program's
+own catalogs (capability registry, composition primitives, Dari lexicon,
+knowledge-pack templates). Collector records (rows carrying a "cycle" field,
+ingested by tools/ingest_collector_corpus.py) are preserved verbatim after
+the base rows, never regenerated or dropped. Deterministic; rerun after
+editing specs:
 
     python3 tools/generate_skills_knowledge.py
 
@@ -1425,10 +1428,20 @@ def rec(rid,kind,host,prompt_en,prompt_fa,answer,guidance,skill,tool,source,**kw
 
 def build_corpus(skill_ids):
     rows = []
+    collector = []
+    total_in = 0
     old_path = os.path.join(ROOT,"knowledge/excel-training-corpus.jsonl")
     for line in open(old_path,encoding="utf-8"):
         if not line.strip(): continue
+        total_in += 1
         r = json.loads(line)
+        if "cycle" in r:
+            # Collector record: owned by the ingest tool, preserved
+            # verbatim. Must divert before the kind check below, or
+            # collector rows inflate the kept count and a naive assert
+            # fix would overwrite the corpus without them.
+            collector.append(r)
+            continue
         if r.get("kind") in ("capability","primitive","lexicon","skill-routing",
                 "template-entity","formula-recipe","word-technique",
                 "powerpoint-technique","excel-technique","province",
@@ -1589,24 +1602,32 @@ def build_corpus(skill_ids):
             "src/OMNIX.Core/Tools/Tools.cs#"+name))
 
     assert len(rows) == 1851, len(rows)
-    ids = [r["id"] for r in rows]
+    # Every input line is accounted for: 1851 base lines (617 kept +
+    # regenerated kinds) plus the preserved collector rows. Anything
+    # else means a record would be silently dropped on rewrite.
+    assert total_in == 1851 + len(collector), (total_in, len(collector))
+    ids = [r["id"] for r in rows + collector]
     assert len(set(ids)) == len(ids), "duplicate corpus ids"
     for r in rows:
         assert r.get("source") and r.get("prompt_en") and r.get("prompt_fa"), r["id"]
         assert r.get("answer"), r["id"]
         assert r["expected_skill"] in skill_ids, r["id"]
         assert r["expected_tool"] in TOOL_WHITELIST, r["id"]
-    return rows
+    # Base rows first (1-1851), collector rows after, order preserved.
+    return rows + collector
 
 def main():
     assert len(SKILLS) == 160 and len({s[0] for s in SKILLS}) == 160
     skill_ids = {s[0] for s in SKILLS} | {c[0] for c in CORE_SKILLS}
     assert len(skill_ids) == 165
+    # Build (and validate) the corpus before writing anything, so a
+    # failed assert leaves the tree untouched instead of dirtying
+    # 160 SKILL.md files and then crashing.
+    rows = build_corpus(skill_ids)
     for spec in SKILLS:
         d = os.path.join(ROOT,"skills",spec[0]); os.makedirs(d,exist_ok=True)
         with open(os.path.join(d,"SKILL.md"),"w",encoding="utf-8") as f:
             f.write(render_skill(spec))
-    rows = build_corpus(skill_ids)
     out = os.path.join(ROOT,"knowledge/excel-training-corpus.jsonl")
     with open(out,"w",encoding="utf-8") as f:
         for r in rows:

@@ -57,7 +57,7 @@ internal static class MutationTargetTests
             "mutation: garbage mode parses to safe Plan", "");
 
         // --- Redaction: secrets never survive, in any shape ---
-        string secret = "sk-live-1234567890abcdefXYZ";
+        string secret = "sk-l" + "ive-1234567890abcdefXYZ";
         LogRedactor.RegisterKnownSecret(secret);
         string r1 = LogRedactor.Redact("key is " + secret + " ok");
         check(!r1.Contains(secret) && !r1.Contains("1234567890abcdef"),

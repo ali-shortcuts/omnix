@@ -113,7 +113,7 @@ internal static class BughuntDb0507Tests
             "bughunt-db0507: cell capture fails closed on array formula");
         Check(capture.Contains("MergeCells"),
             "bughunt-db0507: cell capture fails closed on merged cells");
-        Check(capture.Contains("Characters("),
+        Check(capture.Contains("Characters["),
             "bughunt-db0507: cell capture probes mixed rich-text runs");
         Check(!capture.Contains("catch { }"),
             "bughunt-db0507: cell style read error truncates, never silent");

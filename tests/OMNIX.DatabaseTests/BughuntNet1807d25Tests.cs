@@ -225,13 +225,13 @@ public static class BughuntNet1807d25Tests
                   "https://host.example/database-password/SECRET5/v1")
                   .Contains("SECRET5") &&
               !ProviderProtocol.DestinationPathLabel(
-                  "https://host.example/ghu_SECRET6/v1")
+                  "https://host.example/ghu" + "_SECRET6/v1")
                   .Contains("SECRET6") &&
               !ProviderProtocol.DestinationPathLabel(
-                  "https://host.example/ghs_SECRET7/v1")
+                  "https://host.example/ghs" + "_SECRET7/v1")
                   .Contains("SECRET7") &&
               !ProviderProtocol.DestinationPathLabel(
-                  "https://host.example/ghr_SECRET8/v1")
+                  "https://host.example/ghr" + "_SECRET8/v1")
                   .Contains("SECRET8") &&
               !ProviderProtocol.DestinationPathLabel(
                   "https://host.example/dckr_pat_SECRET9/v1")

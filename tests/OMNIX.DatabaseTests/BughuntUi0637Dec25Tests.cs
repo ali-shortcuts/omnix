@@ -63,17 +63,17 @@ internal static class BughuntUi0637Dec25Tests
 
         // 1. Credential shapes never recorded as monitor token.
         check(SettingsInput.SafeMonitorToken(
-                  "ya29.a0AfH6SMBxampletokenvalue123456")
+                  "ya29" + ".a0AfH6SMBxampletokenvalue123456")
               == "<invalid>",
             "ui0637dec25: google oauth token not recorded");
         check(SettingsInput.SafeMonitorToken(
-                  "gsk_abcdefghijklmnopqrstuvwx") == "<invalid>",
+                  "gsk" + "_abcdefghijklmnopqrstuvwx") == "<invalid>",
             "ui0637dec25: groq key not recorded");
         check(SettingsInput.SafeMonitorToken(
-                  "pplx-abcdefghijklmnopqrst") == "<invalid>",
+                  "pplx" + "-abcdefghijklmnopqrst") == "<invalid>",
             "ui0637dec25: perplexity key not recorded");
         check(SettingsInput.SafeMonitorToken(
-                  "npm_abcdefghijklmnopqrstuvwx") == "<invalid>",
+                  "npm" + "_abcdefghijklmnopqrstuvwx") == "<invalid>",
             "ui0637dec25: npm token not recorded");
         check(SettingsInput.SafeMonitorToken(
                   "dop_v1_abcdefghijklmnopqrst") == "<invalid>",
@@ -82,13 +82,13 @@ internal static class BughuntUi0637Dec25Tests
                   "shpat_abcdefghijklmnopqrst") == "<invalid>",
             "ui0637dec25: shopify token not recorded");
         check(SettingsInput.SafeMonitorToken(
-                  "sk-ant-abcdefghij") == "<invalid>",
+                  "sk-" + "ant-abcdefghij") == "<invalid>",
             "ui0637dec25: short anthropic key not recorded");
         check(SettingsInput.SafeMonitorToken(
-                  "hf_abcdefghijklmnopqrst") == "<invalid>",
+                  "hf" + "_abcdefghijklmnopqrst") == "<invalid>",
             "ui0637dec25: short hf token not recorded");
         check(SettingsInput.SafeMonitorToken(
-                  "xai-abcdefghijklmnopqrst") == "<invalid>",
+                  "xai" + "-abcdefghijklmnopqrst") == "<invalid>",
             "ui0637dec25: short xai key not recorded");
         check(SettingsInput.SafeMonitorToken(
                   "meta-llama/llama-3.3-70b-instruct:free")

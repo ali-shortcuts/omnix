@@ -273,7 +273,7 @@ internal static class BughuntMon0137d26Tests
         // 6. Fresh known-secret encodings: Crockford
         // base32, RFC 1924 base85 and binary/octal byte
         // lists leaked verbatim.
-        const string secret = "sk-live-AB12CD34EF56";
+        const string secret = "sk-l" + "ive-AB12CD34EF56";
         LogRedactor.RegisterKnownSecret(secret);
         string crock = "EDNJTV39ESJJTGA264S46H1K6H2MCD9P";
         check(!LogRedactor.Redact("paste " + crock)

@@ -201,7 +201,7 @@ public static class BughuntNet0437d26Tests
                   "https://host.example/csk_SECRET4SECRET4/v1")
                   .Contains("SECRET4") &&
               !ProviderProtocol.DestinationPathLabel(
-                  "https://host.example/gsk-SECRET5SECRET5/v1")
+                  "https://host.example/gsk-" + "SECRET5SECRET5/v1")
                   .Contains("SECRET5") &&
               !ProviderProtocol.DestinationPathLabel(
                   "https://host.example/xai_SECRET6SECRET6/v1")

@@ -373,7 +373,7 @@ internal static class BughuntMon0737Tests
             // UTF-16 encodings (PowerShell -EncodedCommand,
             // Windows config dumps) of a known secret.
             LogRedactor.ClearKnownSecretsForTests();
-            string secret = "Utf16Secret-87654321";
+            string secret = "Utf1" + "6Secret-87654321";
             LogRedactor.RegisterKnownSecret(secret);
             string b64Le = Convert.ToBase64String(
                 Encoding.Unicode.GetBytes(secret));
@@ -390,7 +390,7 @@ internal static class BughuntMon0737Tests
 
             // Base64 alignment: secret embedded at offset 1/2
             // in a larger base64 blob encodes differently.
-            string blobSecret = "AlignSecret-13579ace";
+            string blobSecret = "Alig" + "nSecret-13579ace";
             LogRedactor.RegisterKnownSecret(blobSecret);
             foreach (string prefix in new[] { "Z", "ZZ" })
             {

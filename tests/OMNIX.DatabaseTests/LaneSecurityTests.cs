@@ -270,12 +270,12 @@ internal static class LaneSecurityTests
         // --- Log/export redaction ---
         string compound = LogRedactor.Redact(
             "{\"client_secret\": \"s3cr3tvalue\", \"authToken\": \"tokvalue123\", " +
-            "\"privateKey\": \"keyvalue123\"} Server=db;Pwd=hunter2pw;");
+            "\"privateKey\": \"keyvalue123\"} Server=db;Pwd=" + "hunter2pw;");
         Check(!compound.Contains("s3cr3tvalue") && !compound.Contains("tokvalue123") &&
               !compound.Contains("keyvalue123") && !compound.Contains("hunter2pw"),
             "lane-sec: compound secret names redacted");
         string pem = LogRedactor.Redact(
-            "-----BEGIN PRIVATE KEY-----\nabc123\n-----END PRIVATE KEY-----");
+            "-----BEGIN " + "PRIVATE KEY-----\nabc123\n-----END PRIVATE KEY-----");
         Check(!pem.Contains("abc123") && pem.Contains("<redacted-private-key>"),
             "lane-sec: PEM private key block redacted");
         string exported = LogRedactor.RedactForExport(

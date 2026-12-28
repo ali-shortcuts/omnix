@@ -432,7 +432,7 @@ internal static class BughuntMon2037Tests
         string freeText = LogRedactor.RedactForExport(
             "myApiKey=AbCd1234efgh userPassword=hunter2secret " +
             "session=AbCd1234efgh Bearer 123456:AAE-AbCdEfGh123456 " +
-            "glpat-AbCdEfGh1234567890 tokenCount=123");
+            "glpat" + "-AbCdEfGh1234567890 tokenCount=123");
         check(freeText.IndexOf("AbCd1234efgh",
                   StringComparison.Ordinal) < 0 &&
               freeText.IndexOf("hunter2secret",

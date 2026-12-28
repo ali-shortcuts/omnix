@@ -86,7 +86,7 @@ internal static class BughuntDb0437d27Tests
             "db0437 cf-icons: custom blanked band splits");
         Check(cf.Contains("ic.IconCriteria.Count"),
             "db0437 cf-icons: hash signs criteria count");
-        Check(cf.Contains("ic.IconSet.Count"),
+        Check(cf.Contains("ic.IconSet).Count"),
             "db0437 cf-icons: hash signs icon-set count");
 
         // (2) PivotCache/CalculatedFields: only CacheIndex was
@@ -99,9 +99,9 @@ internal static class BughuntDb0437d27Tests
             "pivot.PivotCache()", "pivotCache.SourceType",
             "pivotCache.SourceData", "pivotCache.CommandText",
             "pivotCache.CommandType", "pivotCache.Connection",
-            "pivotCache.RefreshPeriod", "pivotCache.SaveData",
+            "pivotCache.RefreshPeriod", "pivot.SaveData",
             "pivotCache.EnableRefresh", "pivotCache.BackgroundQuery",
-            "pivotCache.MissingItemsLimit", "pivotCache.OptimizeMemory",
+            "pivotCache.MissingItemsLimit", "pivotCache.OptimizeCache",
             "pivotCache.UpgradeOnRefresh", "pivotCache.OLAP",
             "pivot.CalculatedFields()",
             "calcField.Formula", "calcField.StandardFormula",
@@ -135,7 +135,7 @@ internal static class BughuntDb0437d27Tests
             "font2.UnderlineStyle", "font2.UnderlineColor.RGB",
             "font2.Highlight.RGB", "font2.Glow.Radius",
             "font2.Glow.Color.RGB", "font2.Reflection.Type",
-            "font2.WordArtFormat", "font2.Equalize"
+            "font2.WordArtformat", "font2.Equalize"
         })
             Check(shape.Contains(particle),
                 "db0437 ppt: hashes " + particle);
@@ -183,7 +183,7 @@ internal static class BughuntDb0437d27Tests
         {
             "font.Underline", "character.HighlightColorIndex",
             "font.Superscript", "font.Subscript",
-            "font.Strikethrough", "font.AllCaps",
+            "font.StrikeThrough", "font.AllCaps",
             "font.SmallCaps", "font.Hidden",
             "font.DoubleStrikeThrough", "font.ItalicBi",
             "font.NameAscii", "font.NameFarEast"

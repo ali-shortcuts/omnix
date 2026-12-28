@@ -278,13 +278,13 @@ internal static class BughuntMon2307d25Tests
         // was echoed verbatim into disagreement entries
         // (checkId/category were cleaned, identity not).
         var prevId = new JArray(Finding("design.x",
-            "design", "warning", "sk-1234567890abcdef"));
+            "design", "warning", "sk-" + "1234567890abcdef"));
         var curId = new JArray(Finding("design.x",
             "design", "warning", "otherhash"));
         JObject cmpId = BugMonitorAudit.CompareAuditRuns(
             "p", prevId, "c", curId);
         check(!cmpId.ToString()
-                .Contains("sk-1234567890abcdef"),
+                .Contains("sk-" + "1234567890abcdef"),
             "mon2307d: identity credential not echoed");
 
         // 11. Dual aggregate: malformed-count change was

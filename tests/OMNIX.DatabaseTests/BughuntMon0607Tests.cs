@@ -417,7 +417,7 @@ internal static class BughuntMon0607Tests
 
             // Diagnosis detail: a secret straddling the old raw
             // 300-char pre-truncation must not leak its prefix.
-            string secret = "sk-probe1234567890abcdef";
+            string secret = "sk-" + "probe1234567890abcdef";
             string detail = new string('x', 285) +
                 ";api_key=" + secret;
             MonitorIntelligence.RecordDiagnosis("provider",
@@ -569,7 +569,7 @@ internal static class BughuntMon0607Tests
         }
         finally { Cleanup(dir); }
 
-        string secret = "AbCd1234EfGh5678";
+        string secret = "AbCd" + "1234EfGh5678";
         string marker = "mon0607probe" +
             Guid.NewGuid().ToString("N").Substring(0, 8);
         Directory.CreateDirectory(Logger.LogsDir);

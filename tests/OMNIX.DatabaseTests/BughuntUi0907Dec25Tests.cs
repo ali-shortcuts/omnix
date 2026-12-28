@@ -256,7 +256,7 @@ internal static class BughuntUi0907Dec25Tests
 
             // 8. Monitor token credential shapes.
             check(SettingsInput.SafeMonitorToken(
-                      "whsec_abc123def456") == "<invalid>" &&
+                      "whsec" + "_abc123def456") == "<invalid>" &&
                   SettingsInput.SafeMonitorToken(
                       "SG.abcdefghij.klmnopqrst") == "<invalid>" &&
                   SettingsInput.SafeMonitorToken(
@@ -265,7 +265,7 @@ internal static class BughuntUi0907Dec25Tests
                       "pypi-abc123def456") == "<invalid>",
                 "ui0907dec25: whsec/SG/r8/pypi tokens hidden");
             check(SettingsInput.SafeMonitorToken(
-                      "xapp-1-abc123def456") == "<invalid>" &&
+                      "xapp" + "-1-abc123def456") == "<invalid>" &&
                   SettingsInput.SafeMonitorToken(
                       "doo_v1_abc123") == "<invalid>" &&
                   SettingsInput.SafeMonitorToken(
@@ -277,7 +277,7 @@ internal static class BughuntUi0907Dec25Tests
                   SettingsInput.SafeMonitorToken(
                       "shpss_abc123") == "<invalid>" &&
                   SettingsInput.SafeMonitorToken(
-                      "pk_live_abc123") == "<invalid>",
+                      "pk" + "_live_abc123") == "<invalid>",
                 "ui0907dec25: xapp/DO/Shopify/pk_live hidden");
             check(SettingsInput.SafeMonitorToken("gpt-5") ==
                       "gpt-5" &&

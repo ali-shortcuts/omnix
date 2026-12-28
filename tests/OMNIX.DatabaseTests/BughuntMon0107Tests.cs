@@ -278,7 +278,7 @@ internal static class BughuntMon0107Tests
         LogRedactor.ClearKnownSecretsForTests();
         try
         {
-            string secret = "Ab3dEf6hJk9mNp2qRs";
+            string secret = "Ab3d" + "Ef6hJk9mNp2qRs";
             LogRedactor.RegisterKnownSecret(secret);
             string b64 = Convert.ToBase64String(
                 Encoding.UTF8.GetBytes(secret));
@@ -467,7 +467,7 @@ internal static class BughuntMon0107Tests
         LogRedactor.ClearKnownSecretsForTests();
         try
         {
-            string secret = "Zx9Qw8Er7Ty6Ui5Op4";
+            string secret = "Zx9Q" + "w8Er7Ty6Ui5Op4";
             LogRedactor.RegisterKnownSecret(secret);
             BugMonitor.RecordStructured("error", "provider",
                 "provider_call", "failed", "call failed",

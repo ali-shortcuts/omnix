@@ -160,7 +160,7 @@ internal static class BughuntDb0807d27Tests
         string probe = Segment(ppt,
             "private static bool TextRangeUnrestorable",
             "private static bool LayoutPlaceholderUnrestorable");
-        Check(probe.Contains("font2.LanguageID"),
+        Check(probe.Contains("font2).LanguageID"),
             "db0807 ppt probe signs LanguageID");
         Check(WordReview.HeaderFooterFormatParticleCount == 50,
             "db0807 word-hf: 50 particles incl LanguageIDBi");
@@ -203,16 +203,16 @@ internal static class BughuntDb0807d27Tests
                 "db0807 word-hf: invalid particle " + bad[0] +
                 "=" + bad[1] + " refused");
         }
-        Check(engine.Contains("range.LanguageIDBi"),
+        Check(engine.Contains("range).LanguageIDBi"),
             "db0807 word-hf: capture/restore LanguageIDBi");
         string hfProbe = Segment(engine,
             "string firstKey = null;",
             "public static string HeaderFooterUniformFormat");
         Check(hfProbe.Contains("character.LanguageID") &&
-              hfProbe.Contains("character.LanguageIDBi") &&
+              hfProbe.Contains("character).LanguageIDBi") &&
               hfProbe.Contains("character.NoProofing"),
             "db0807 word-hf probe signs language/proofing");
-        Check(word.Contains("range.LanguageIDBi"),
+        Check(word.Contains("range).LanguageIDBi"),
             "db0807 word signature signs LanguageIDBi");
         Check(word.Contains("HeaderFooterFormatMatches"),
             "db0807 word-hf guard/read-back legacy-aware");
@@ -222,13 +222,13 @@ internal static class BughuntDb0807d27Tests
             "private static bool RestoreRichTextFormat",
             "private static JournalPptShapeState CaptureShapeState");
         int wordArt = restoreRich.IndexOf(
-            "font2.WordArtFormat =", StringComparison.Ordinal);
+            "font2.WordArtformat =", StringComparison.Ordinal);
         foreach (string particle in new[]
         {
             "font2.Kerning =", "font2.Spacing =",
             "font2.Glow.Color.RGB =", "font2.Glow.Radius =",
             "font2.Reflection.Size =",
-            "font2.SoftEdge.Radius =",
+            "font2.SoftEdgeFormat =",
             "font2.Fill.Background()", "font2.Line.Weight =",
             "font2.Shadow.Type ="
         })
@@ -304,14 +304,14 @@ internal static class BughuntDb0807d27Tests
             "internal static bool ShapeHyperlinkUnrestorable");
         foreach (string particle in new[]
         {
-            "font.LanguageID", "font.Kerning", "font.Spacing",
-            "font.WordArtFormat", "font.Glow.Radius",
+            "font).LanguageID", "font.Kerning", "font.Spacing",
+            "font.WordArtformat", "font.Glow.Radius",
             "font.Glow.Transparency", "font.Reflection.Type",
-            "font.Reflection.Size", "font.SoftEdge.Radius",
+            "font.Reflection.Size", "font.SoftEdgeFormat",
             "font.Highlight.RGB", "font.UnderlineColor.RGB",
             "font.Allcaps", "font.Smallcaps", "font.Caps",
             "font.DoubleStrikeThrough", "font.Equalize",
-            "font.NameComplexScript", "font.NameEastAsian",
+            "font.NameComplexScript", "font.NameFarEast",
             "font.Fill.BackColor.RGB",
             "font.Fill.Transparency", "font.Line.Visible",
             "font.Shadow.Visible"

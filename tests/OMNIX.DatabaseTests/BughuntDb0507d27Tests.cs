@@ -43,7 +43,7 @@ internal static class BughuntDb0507d27Tests
         Check(probe.Contains("Ppt.Shape shape"),
             "db0507 ppt-font2: probe takes the shape");
         Check(probe.Contains("shape.TextFrame2.TextRange") &&
-              probe.Contains(".Characters(run.Start"),
+              probe.Contains(".Characters[run.Start"),
             "db0507 ppt-font2: Font2 read per run span");
         foreach (string particle in new[]
         {
@@ -52,8 +52,8 @@ internal static class BughuntDb0507d27Tests
             "font2.Kerning", "font2.Spacing",
             "font2.UnderlineStyle", "font2.UnderlineColor.RGB",
             "font2.Highlight.RGB", "font2.Glow.Radius",
-            "font2.Reflection.Type", "font2.WordArtFormat",
-            "font2.Equalize", "font.NameEastAsian",
+            "font2.Reflection.Type", "font2.WordArtformat",
+            "font2.Equalize", "font.NameFarEast",
             "font.NameOther", "font.BaselineOffset",
             "Bullet.Type", "Bullet.Character",
             "Bullet.Font.Name", "Bullet.RelativeSize"
@@ -123,7 +123,7 @@ internal static class BughuntDb0507d27Tests
             "run.ParagraphFormat.LineRuleWithin",
             "run.ParagraphFormat.TextDirection",
             "font2.Smallcaps", "font2.Kerning",
-            "font2.UnderlineColor.RGB", "font2.WordArtFormat",
+            "font2.UnderlineColor.RGB", "font2.WordArtformat",
             "font.NameComplexScript", "font.BaselineOffset"
         })
             Check(helper.Contains(particle),

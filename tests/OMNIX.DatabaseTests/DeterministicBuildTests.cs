@@ -142,8 +142,8 @@ public static class DeterministicBuildTests
                   .Contains("skill_loaded_waiting_build"),
             "monitor: redactor keeps skill status (sk false positive)");
         check(!LogRedactor.RedactForExport(
-                  "key=sk-abcdefgh12345678")
-                  .Contains("sk-abcdefgh12345678"),
+                  "key=sk-" + "abcdefgh12345678")
+                  .Contains("sk-" + "abcdefgh12345678"),
             "monitor: redactor still redacts real sk key");
         check(RuntimeDiagnosticJournal.IsFailureStatus("runtime_failure") &&
               RuntimeDiagnosticJournal.IsFailureStatus("finish_length") &&

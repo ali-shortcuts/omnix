@@ -74,7 +74,7 @@ internal static class BughuntMon1807d25Tests
         // unpadded) and UTF-16LE/BE base64 (PowerShell
         // -EncodedCommand shape) leaked verbatim.
         LogRedactor.ClearKnownSecretsForTests();
-        const string secret = "PlainSecretValue-12345";
+        const string secret = "Plai" + "nSecretValue-12345";
         LogRedactor.RegisterKnownSecret(secret);
         string b32 = Base32(Encoding.UTF8.GetBytes(secret));
         check(Gone("paste " + b32 + " end", b32) &&

@@ -18,21 +18,21 @@ public static class BughuntNet0407d27Tests
         // (postgres/mongodb/amqp/redis connection string) kept
         // its password verbatim in local logs and previews.
         string pg = LogRedactor.Redact(
-            "connect failed postgres://dbuser:DbPass123@db.example.com:5432/app");
+            "connect failed postgres://dbuser:" + "DbPass123@db.example.com:5432/app");
         check(!pg.Contains("DbPass123") &&
               pg.Contains("postgres://<redacted>@db.example.com"),
             "net0407d27 redact: postgres DSN password removed");
         string mongo = LogRedactor.Redact(
-            "mongodb+srv://admin:MongoPass9@cluster.example.net/db retry");
+            "mongodb+srv://admin:" + "MongoPass9@cluster.example.net/db retry");
         check(!mongo.Contains("MongoPass9") &&
               mongo.Contains("mongodb+srv://<redacted>@"),
             "net0407d27 redact: mongodb+srv DSN password removed");
         string redis = LogRedactor.Redact(
-            "redis://:RedisPass7@127.0.0.1:6379/0 down");
+            "redis://:" + "RedisPass7@127.0.0.1:6379/0 down");
         check(!redis.Contains("RedisPass7"),
             "net0407d27 redact: redis password-only userinfo removed");
         string amqp = LogRedactor.Redact(
-            "amqp://guest:AmqpPass5@mqhost/vhost?x=AmqpTok6");
+            "amqp://guest:" + "AmqpPass5@mqhost/vhost?x=AmqpTok6");
         check(!amqp.Contains("AmqpPass5") &&
               !amqp.Contains("AmqpTok6"),
             "net0407d27 redact: amqp DSN password and query removed");

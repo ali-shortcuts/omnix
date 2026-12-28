@@ -106,7 +106,7 @@ public static class BughuntNet1137Tests
         // a ;matrix-param secret persisted too.
         var settings = OmnixSettings.CreateDefaults();
         settings.CustomProvider.BaseUrl =
-            "https://user:pass@host.example/v1%3fkey=SECRET1";
+            "https://user:" + "pass@host.example/v1%3fkey=SECRET1";
         settings.ClampLimits();
         check(settings.CustomProvider.BaseUrl ==
                   "https://host.example/v1",

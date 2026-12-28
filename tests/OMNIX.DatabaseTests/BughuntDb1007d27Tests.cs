@@ -96,7 +96,7 @@ internal static class BughuntDb1007d27Tests
             "db1007 title/decorative fields");
         Check(object.Equals(Field(state, "LineForeThemeColor"), -1) &&
               object.Equals(Field(state, "TextOrientation"), -1) &&
-              object.Equals(Field(state, "ShapeTitle"), -1),
+              Field(state, "ShapeTitle") == null,
             "db1007 unknown defaults -1");
 
         // (1) line theme rides lineColor + line_weight.
@@ -270,10 +270,10 @@ internal static class BughuntDb1007d27Tests
         Check(ppt.Contains(".TextFrame.Orientation") &&
               ppt.Contains(".TextFrame.VerticalAnchor") &&
               ppt.Contains(".TextFrame.WordWrap") &&
-              ppt.Contains("TextFrame2.Column.Count"),
+              ppt.Contains("TextFrame2.Column.Number"),
             "db1007 text-frame capture+restore wired");
         Check(ppt.Contains("shape.Title") &&
-              ppt.Contains("shape.Decorative"),
+              ppt.Contains("shape).Decorative"),
             "db1007 title/decorative wired");
         Check(ppt.Contains("case \"LineForeThemeColor\":") &&
               ppt.Contains("case \"FontThemeColor\":") &&

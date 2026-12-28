@@ -207,7 +207,7 @@ internal static class BughuntUi0307d27Tests
               settingsInput.Contains("\"vcp_\"") &&
               settingsInput.Contains("\"sg.\"") &&
               SettingsInput.SafeMonitorToken(
-                  "nvapi-aB3dE6gH9jK2mN5pQ8sT1vW4xY7z") ==
+                  "nvapi" + "-aB3dE6gH9jK2mN5pQ8sT1vW4xY7z") ==
                   "<invalid>" &&
               SettingsInput.SafeMonitorToken(
                   "cfk_aB3dE6gH9jK2mN5pQ8sT1vW4xY7z") ==

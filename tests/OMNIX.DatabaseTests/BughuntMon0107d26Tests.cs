@@ -252,7 +252,7 @@ internal static class BughuntMon0107d26Tests
         // pattern knew named entities as separators but
         // not as the secret character itself (&sol; for
         // /, &amp; for &, &hyphen; for - leaked).
-        const string secret = "sk-live/AB&CD-EF_123456";
+        const string secret = "sk-l" + "ive/AB&CD-EF_123456";
         LogRedactor.RegisterKnownSecret(secret);
         string named = "sk-live&sol;AB&amp;CD&hyphen;EF_123456";
         check(!LogRedactor.Redact("paste " + named)

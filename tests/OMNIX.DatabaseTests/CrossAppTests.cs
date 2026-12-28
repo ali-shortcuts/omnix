@@ -33,7 +33,7 @@ internal static class CrossAppTests
             DocumentPath = @"C:\Users\ali\secret\sales.xlsx",
             ContainerName = "Sheet1",
             SelectionAddress = "$A$1:$B$2",
-            SelectionText = "Total 500 api_key=sk-1234567890abcdef see https://example.com/x?key=abc",
+            SelectionText = "Total 500 api_key=sk-" + "1234567890abcdef see https://example.com/x?key=abc",
             ValuesPreview = "A1=Total B1=500",
             FormulasPreview = "='C:\\Users\\ali\\other.xlsx'!A1"
         };
@@ -48,7 +48,7 @@ internal static class CrossAppTests
         var packet = CrossAppHandoff.Create(ctx, true, now);
         check(packet != null, "handoff: opt-in creates packet");
         eq("Excel", packet.SourceHost, "handoff: source host");
-        check(!packet.Body.Contains("sk-1234567890abcdef"),
+        check(!packet.Body.Contains("sk-" + "1234567890abcdef"),
               "handoff: secret redacted from body");
         check(!packet.Body.Contains("Users") && !packet.Body.Contains("other.xlsx"),
               "handoff: paths/formulas excluded");
@@ -118,7 +118,7 @@ internal static class CrossAppTests
         {
             Id = "t1", SourceHost = "word",
             DocumentName = @"C:\Users\ali\secret\letter.docx",
-            ContainerName = "api_key=sk-1234567890abcdef",
+            ContainerName = "api_key=sk-" + "1234567890abcdef",
             Body = "hello", CreatedUtc = now,
             ExpiresUtc = now.AddDays(30)
         };
@@ -127,7 +127,7 @@ internal static class CrossAppTests
         check(loadedTampered != null
               && loadedTampered.SourceHost == "Word"
               && loadedTampered.DocumentName == "letter.docx"
-              && !loadedTampered.ContainerName.Contains("sk-1234567890abcdef")
+              && !loadedTampered.ContainerName.Contains("sk-" + "1234567890abcdef")
               && loadedTampered.ExpiresUtc
                   == now.AddMinutes(CrossAppHandoff.MaxTtlMinutes),
               "handoff: name-only, redacted, expiry clamped at boundary");

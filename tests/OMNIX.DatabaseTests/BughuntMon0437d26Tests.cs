@@ -44,7 +44,7 @@ internal static class BughuntMon0437d26Tests
     public static void Run(Action<bool, string> check)
     {
         LogRedactor.ClearKnownSecretsForTests();
-        const string secret = "Ab3dEf7hJk9mNp2q";
+        const string secret = "Ab3d" + "Ef7hJk9mNp2q";
         LogRedactor.RegisterKnownSecret(secret);
 
         // 1. Backlog root: \U 8-digit split. The

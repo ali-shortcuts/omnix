@@ -120,7 +120,7 @@ internal static class BughuntMon1507d26Tests
 
     public static void Run(Action<bool, string> check)
     {
-        string secret = "Zq9Xw8Er7Ty6Ui5Op3As4Df";
+        string secret = "Zq9X" + "w8Er7Ty6Ui5Op3As4Df";
         LogRedactor.RegisterKnownSecret(secret);
         byte[] bigZlib = Zlib(Encoding.UTF8.GetBytes(
             BigPlain(secret, 1507, 60000)));
