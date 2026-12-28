@@ -33,7 +33,7 @@ jobs:
       - name: Path filter (PR only; main/dispatch always run)
         id: filter
         if: github.event_name == 'pull_request'
-        uses: dorny/paths-filter@v3
+        uses: dorny/paths-filter@v4
         with:
           filters: |
             code:
@@ -106,13 +106,13 @@ jobs:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 1
       - name: Cache NuGet packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.nuget/packages
           key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/*.props', '**/packages.lock.json', '**/packages.config') }}
           restore-keys: nuget-${{ runner.os }}-
       - name: Cache obj intermediates (per shard)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: tests/OMNIX.DatabaseTests/obj
           key: obj-${{ runner.os }}-shard${{ matrix.shard }}-${{ hashFiles('tests/OMNIX.DatabaseTests/*.csproj', 'src/**/*.cs') }}
@@ -129,7 +129,7 @@ jobs:
           dotnet run --project tests/OMNIX.DatabaseTests/OMNIX.DatabaseTests.csproj -c Release -p:UseSharedCompilation=true -p:BuildInParallel=true | tee test-output-shard-${{ matrix.shard }}.log
       - name: Upload shard results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: database-tests-shard-${{ matrix.shard }}
           path: test-output-shard-${{ matrix.shard }}.log
@@ -150,7 +150,7 @@ jobs:
           fetch-depth: 1
       - name: Download shard results
         if: needs.shard.result == 'success'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: database-tests-shard-*
           merge-multiple: true

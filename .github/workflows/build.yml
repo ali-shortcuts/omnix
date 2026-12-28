@@ -35,7 +35,7 @@ jobs:
       - name: Path filter (PR only; main/dispatch always run)
         id: filter
         if: github.event_name == 'pull_request'
-        uses: dorny/paths-filter@v3
+        uses: dorny/paths-filter@v4
         with:
           filters: |
             code:
@@ -71,7 +71,7 @@ jobs:
           fetch-depth: 1
 
       - name: Cache NuGet packages (free speed)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.nuget/packages
