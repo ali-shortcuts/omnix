@@ -1,6 +1,10 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 
 namespace OMNIX.Core.Ui
@@ -38,6 +42,52 @@ namespace OMNIX.Core.Ui
                 // Dispatcher shut down between the check and the queue.
                 return Task.FromResult(0);
             }
+        }
+
+        // Nested-scroll wheel chaining: an inner scroller at its
+        // limit (model list, execution history, confirm details)
+        // swallowed the wheel, so the page below was unreachable
+        // until the pointer moved off it. Forward the wheel to
+        // the parent when the inner scroller cannot move.
+        public static void AttachScrollChaining(UIElement element)
+        {
+            if (element == null) return;
+            element.PreviewMouseWheel += (sender, args) =>
+            {
+                var viewer = FindScrollViewer(element);
+                if (viewer == null) return;
+                bool atTop = viewer.VerticalOffset <= 0;
+                bool atBottom = viewer.VerticalOffset >=
+                    viewer.ScrollableHeight;
+                if ((args.Delta > 0 && !atTop) ||
+                    (args.Delta < 0 && !atBottom))
+                    return;
+                var parent = VisualTreeHelper.GetParent(element)
+                    as UIElement;
+                if (parent == null) return;
+                args.Handled = true;
+                parent.RaiseEvent(new MouseWheelEventArgs(
+                    args.MouseDevice, args.Timestamp, args.Delta)
+                {
+                    RoutedEvent = UIElement.MouseWheelEvent,
+                    Source = element
+                });
+            };
+        }
+
+        private static ScrollViewer FindScrollViewer(
+            DependencyObject root)
+        {
+            var viewer = root as ScrollViewer;
+            if (viewer != null) return viewer;
+            int count = VisualTreeHelper.GetChildrenCount(root);
+            for (int i = 0; i < count; i++)
+            {
+                viewer = FindScrollViewer(
+                    VisualTreeHelper.GetChild(root, i));
+                if (viewer != null) return viewer;
+            }
+            return null;
         }
     }
 }

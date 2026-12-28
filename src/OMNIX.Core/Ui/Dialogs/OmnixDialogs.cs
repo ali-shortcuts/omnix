@@ -91,7 +91,7 @@ namespace OMNIX.Core.Ui.Dialogs
                 // DPI scaling): buttons must stay reachable.
                 MinWidth = Math.Min(380, SystemParameters.WorkArea.Width * 0.95),
                 MaxWidth = Math.Min(460, SystemParameters.WorkArea.Width * 0.95),
-                MaxHeight = Math.Max(320, SystemParameters.WorkArea.Height * 0.92),
+                MaxHeight = SystemParameters.WorkArea.Height * 0.92,
                 // Arial-like like every pane view (dialogs used to
                 // fall back to Segoe UI, smaller than the pane).
                 FontFamily = new System.Windows.Media.FontFamily("Arial, Tahoma"),
@@ -174,6 +174,30 @@ namespace OMNIX.Core.Ui.Dialogs
             // Screen readers / font fallback follow the UI language, and
             // the title bar follows Dark mode (WPF chrome otherwise stays
             // light above a dark dialog body).
+            // Ctrl+C is the pane's stop key (no Stop button):
+            // in a modal confirmation it did nothing, forcing
+            // Esc/click first. With no text selection to copy,
+            // Ctrl+C closes as the safe cancel (DialogResult
+            // false, exactly like Esc/IsCancel).
+            w.PreviewKeyDown += delegate(object sender,
+                System.Windows.Input.KeyEventArgs e)
+            {
+                // Exactly Ctrl: Ctrl+Shift+C / Ctrl+Alt+C are not
+                // copy and must not cancel either (pane rule).
+                if (e.Key != System.Windows.Input.Key.C ||
+                    System.Windows.Input.Keyboard.Modifiers !=
+                    System.Windows.Input.ModifierKeys.Control)
+                    return;
+                // A selection anywhere in the dialog wins, not
+                // only in the focused box: select preview text,
+                // Tab to Apply, Ctrl+C used to cancel instead of
+                // copying the still-lit selection.
+                if (FindSelectedTextBox(w) != null) return;
+                RuntimeDiagnosticJournal.Ui("dialog_ctrl_c_cancel");
+                e.Handled = true;
+                try { w.DialogResult = false; } catch { }
+                w.Close();
+            };
             bool fa = Localization.Strings.IsPersian(Lang);
             w.Language = System.Windows.Markup.XmlLanguage.GetLanguage(
                 fa ? "fa-AF" : "en-US");
@@ -193,6 +217,33 @@ namespace OMNIX.Core.Ui.Dialogs
                 catch { /* title-bar tint only; never block the dialog */ }
             };
             return w;
+        }
+
+        private static System.Windows.Controls.Primitives.TextBoxBase
+            FindSelectedTextBox(DependencyObject parent)
+        {
+            int count = System.Windows.Media.VisualTreeHelper
+                .GetChildrenCount(parent);
+            for (int i = 0; i < count; i++)
+            {
+                var child = System.Windows.Media.VisualTreeHelper
+                    .GetChild(parent, i);
+                var box = child as
+                    System.Windows.Controls.Primitives.TextBoxBase;
+                // SelectionLength is on TextBox, not TextBoxBase;
+                // RichTextBox exposes its selection as a range.
+                var textBox = box as TextBox;
+                var richBox = box as RichTextBox;
+                if (box != null && box.IsVisible &&
+                    ((textBox != null &&
+                      textBox.SelectionLength > 0) ||
+                     (richBox != null &&
+                      !richBox.Selection.IsEmpty)))
+                    return box;
+                var nested = FindSelectedTextBox(child);
+                if (nested != null) return nested;
+            }
+            return null;
         }
 
         private static Brush Safe(string key)
@@ -440,7 +491,7 @@ namespace OMNIX.Core.Ui.Dialogs
                 .StripSpoofingControls(title);
             var window = BuildShell(safeTitle);
             window.FlowDirection = fa ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
-            var panel = new StackPanel { Margin = new Thickness(16), MinWidth = Math.Min(380, SystemParameters.WorkArea.Width * 0.9) };
+            var panel = new StackPanel { Margin = new Thickness(16), MinWidth = Math.Max(0, Math.Min(380, SystemParameters.WorkArea.Width * 0.9) - 32) };
             panel.Children.Add(new ThemeText(
                 Localization.BidiText.ForUi(safeTitle, fa), 14, bold: true));
             panel.Children.Add(new ThemeText(
@@ -535,7 +586,7 @@ namespace OMNIX.Core.Ui.Dialogs
             bool hasDiff = preview.Diff != null && preview.Diff.Entries != null
                            && preview.Diff.Entries.Count > 0;
 
-            var panel = new StackPanel { Margin = new Thickness(16), MinWidth = Math.Min(380, SystemParameters.WorkArea.Width * 0.9) };
+            var panel = new StackPanel { Margin = new Thickness(16), MinWidth = Math.Max(0, Math.Min(380, SystemParameters.WorkArea.Width * 0.9) - 32) };
             panel.Children.Add(new ThemeText(
                 Localization.BidiText.ForUi(safeTitle, fa), 14, bold: true));
 
@@ -573,7 +624,9 @@ namespace OMNIX.Core.Ui.Dialogs
                               !preview.JournalSnapshot.Truncated &&
                               preview.JournalSnapshot.Kind != Tools.JournalRevertKind.None;
             panel.Children.Add(new ThemeText(Localization.Strings.T(
-                preview.Safety == Tools.WriteSafety.SafeNewSheets
+                Tools.ConfirmationPresentation.IsEvidenceOnly(preview)
+                    ? "S.Journal.EvidenceOnlyWarning"
+                    : preview.Safety == Tools.WriteSafety.SafeNewSheets
                     ? "S.Dialog.SafeNewSheets"
                     : journalled ? "S.Journal.WillJournal"
                     : preview.ToolName == Tools.ToolNames.CreateDataTable
@@ -677,8 +730,9 @@ namespace OMNIX.Core.Ui.Dialogs
                 Content = content,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                MaxHeight = Math.Max(280,
-                    SystemParameters.WorkArea.Height * 0.88)
+                // No height floor: a 280 floor itself exceeded
+                // a small/high-DPI work area.
+                MaxHeight = SystemParameters.WorkArea.Height * 0.88
             };
         }
 

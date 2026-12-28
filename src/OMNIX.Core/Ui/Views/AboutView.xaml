@@ -5,7 +5,7 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              mc:Ignorable="d"
              d:DesignWidth="360" d:DesignHeight="620"
-             Background="{DynamicResource B.Background}">
+             Background="{DynamicResource B.Background}" FontFamily="Arial, Tahoma" FontSize="13">
 
     <UserControl.Resources>
         <ResourceDictionary>
@@ -110,7 +110,7 @@
                 <Setter Property="FlowDirection" Value="LeftToRight" />
                 <Setter Property="TextAlignment" Value="Left" />
                 <Setter Property="TextTrimming" Value="CharacterEllipsis" />
-                <Setter Property="FontSize" Value="11" />
+                <Setter Property="FontSize" Value="12" />
                 <Setter Property="Foreground" Value="{DynamicResource B.ForegroundDim}" />
             </Style>
         </ResourceDictionary>
@@ -121,8 +121,14 @@
 
             <TextBlock Text="OMNIX" FontSize="20" FontWeight="Bold"
                        Foreground="{DynamicResource B.Accent}" />
-            <TextBlock x:Name="VersionText" Text="" FontSize="11"
-                       Foreground="{DynamicResource B.ForegroundDim}" Margin="0,0,0,10" />
+            <TextBlock x:Name="VersionText" Text="" FontSize="12"
+                       Foreground="{DynamicResource B.ForegroundDim}" Margin="0,0,0,6" />
+            <Button x:Name="CheckForUpdatesButton" Content="{DynamicResource S.Update.Check}"
+                    Click="CheckForUpdates" Style="{StaticResource AboutButton}"
+                    HorizontalAlignment="Left" Margin="0,0,0,6" />
+            <TextBlock x:Name="UpdateStatus" AutomationProperties.LiveSetting="Polite"
+                       TextWrapping="Wrap" FontSize="12" Margin="0,0,0,10"
+                       Foreground="{DynamicResource B.ForegroundDim}" />
 
 
             <Border x:Name="MonitorSection" Visibility="Collapsed" Background="{DynamicResource B.Surface}" CornerRadius="10" Padding="12,10" Margin="0,0,0,10">
@@ -131,7 +137,7 @@
                                Foreground="{DynamicResource B.Foreground}" />
                     <TextBlock Text="{DynamicResource S.BugMonitor.Explain}" FontSize="12" TextWrapping="Wrap"
                                Foreground="{DynamicResource B.ForegroundDim}" Margin="0,4,0,6" />
-                    <TextBlock x:Name="BugFilePathText" FontSize="11" TextWrapping="Wrap"
+                    <TextBlock x:Name="BugFilePathText" FontSize="12" TextWrapping="Wrap"
                                AutomationProperties.Name="{DynamicResource S.A11y.BugFilePath}"
                                FlowDirection="LeftToRight" TextAlignment="Left"
                                Foreground="{DynamicResource B.Foreground}" Margin="0,0,0,6" />
@@ -169,7 +175,7 @@
             <TextBlock Text="{DynamicResource S.About.Title}" FontSize="15" FontWeight="Bold"
                        Foreground="{DynamicResource B.Foreground}" Margin="0,0,0,6" />
 
-            <TextBlock FontSize="11.5" TextWrapping="Wrap" LineHeight="17"
+            <TextBlock FontSize="12" TextWrapping="Wrap" LineHeight="17"
                        Foreground="{DynamicResource B.ForegroundDim}"
                        Text="{DynamicResource S.About.Text}" />
 

@@ -183,7 +183,7 @@ namespace OMNIX.Core.Ui
             // message text itself copies it.
             _header = new TextBlock
             {
-                FontSize = 11,
+                FontSize = 12,
                 FontWeight = FontWeights.SemiBold,
                 Margin = new Thickness(2, 0, 2, 2),
                 TextTrimming = TextTrimming.CharacterEllipsis,
@@ -219,6 +219,17 @@ namespace OMNIX.Core.Ui
                 SelectionOpacity = 0.85,
                 ToolTip = Localization.Strings.T("S.Chat.Copy", lang)
             };
+            // Theme accent pair (contrast-proven, High Contrast maps
+            // to Highlight/HighlightText), never a hardcoded blue.
+            // On the blue user tint the Light accent IS that blue,
+            // so a selection there had no visible extent. Invert
+            // the user pair for selection inside user bubbles.
+            _body.SetResourceReference(
+                System.Windows.Controls.Primitives.TextBoxBase.SelectionBrushProperty,
+                IsUser ? "B.BubbleUserForeground" : "B.Accent");
+            _body.SetResourceReference(
+                System.Windows.Controls.Primitives.TextBoxBase.SelectionTextBrushProperty,
+                IsUser ? "B.BubbleUser" : "B.AccentForeground");
             System.Windows.Automation.AutomationProperties.SetAutomationId(
                 _body, IsUser ? "OMNIX.UserMessageBody" : "OMNIX.AssistantMessageBody");
             System.Windows.Automation.AutomationProperties.SetName(
@@ -231,13 +242,21 @@ namespace OMNIX.Core.Ui
             _body.IsDocumentEnabled = true;
             _body.IsTabStop = false;
             _body.PreviewMouseLeftButtonUp += OnBodyClicked;
+            // Flush a theme re-render deferred over a live
+            // selection as soon as the selection clears.
+            _body.SelectionChanged += (s, a) =>
+            {
+                if (_markdownDirty && IsLoaded && IsVisible &&
+                    _body.Selection.IsEmpty)
+                    AppendMarkdown(_rawText);
+            };
             stack.Children.Add(_body);
 
             // Tiny time only, at the bottom beside the text.
             _timeLabel = new TextBlock
             {
                 Text = TimeText(lang),
-                FontSize = 11,
+                FontSize = 12,
                 Margin = new Thickness(2, 1, 2, 0),
                 HorizontalAlignment = IsUser
                     ? (persianPane ? HorizontalAlignment.Left : HorizontalAlignment.Right)
@@ -336,6 +355,10 @@ namespace OMNIX.Core.Ui
                 Theming.ThemeManager.Instance.ThemeChanged -= RefreshTheme;
                 if (_copyFeedbackTimer != null) { _copyFeedbackTimer.Stop(); _copyFeedbackTimer = null; }
                 if (_timeLabel != null) _timeLabel.Text = TimeText(UiLanguage);
+                // Assistant copy feedback lives on _header: unloading
+                // inside the 1.2s window stopped the restore timer
+                // and left "Copied" as the header forever.
+                if (_header != null) _header.Text = HeaderText(UiLanguage);
             };
         }
 
@@ -410,10 +433,24 @@ namespace OMNIX.Core.Ui
             }
             _lastCitations = citations;
             _lastNavigate = onNavigate;
+            // fa/en rebuild destroyed the focused chip and dropped
+            // keyboard focus to nowhere: capture its index and
+            // re-home onto the same (or last) chip after rebuild.
+            int focusedChip = -1;
+            if (_citationsPanel.IsKeyboardFocusWithin)
+                for (int i = 0; i < _citationsPanel.Children.Count; i++)
+                {
+                    var old = _citationsPanel.Children[i] as Button;
+                    if (old != null && old.IsKeyboardFocused)
+                        focusedChip = i;
+                }
             _citationsPanel.Children.Clear();
             if (citations == null || citations.Count == 0)
             {
                 _citationsPanel.Visibility = Visibility.Collapsed;
+                if (focusedChip >= 0 && _body != null &&
+                    _body.IsVisible)
+                    _body.Focus();
                 return;
             }
             const int maxChips = 30;
@@ -472,7 +509,7 @@ namespace OMNIX.Core.Ui
                 {
                     Text = "+" + Localization.BidiText.LocalizeDigits(
                         (citations.Count - shown).ToString(), persian),
-                    FontSize = 11,
+                    FontSize = 12,
                     VerticalAlignment = VerticalAlignment.Center,
                     Margin = new Thickness(2, 0, 2, 4)
                 };
@@ -481,6 +518,18 @@ namespace OMNIX.Core.Ui
             }
             _citationsPanel.Visibility = _citationsPanel.Children.Count > 0
                 ? Visibility.Visible : Visibility.Collapsed;
+            if (focusedChip >= 0)
+            {
+                Button target = null;
+                for (int i = Math.Min(focusedChip,
+                         _citationsPanel.Children.Count - 1); i >= 0; i--)
+                {
+                    target = _citationsPanel.Children[i] as Button;
+                    if (target != null) break;
+                }
+                if (target != null) target.Focus();
+                else if (_body != null && _body.IsVisible) _body.Focus();
+            }
         }
 
 
@@ -512,17 +561,49 @@ namespace OMNIX.Core.Ui
             _lastAccept = onAccept;
             _lastReject = onReject;
             _lastNavigate = onNavigate;
+            // fa/en rebuild destroyed the focused Accept/Reject
+            // and dropped keyboard focus: capture row + side and
+            // re-home after rebuild (state text when decided).
+            int focusedRow = -1;
+            bool focusedReject = false;
+            if (_journalPanel.IsKeyboardFocusWithin)
+                for (int i = 1; i < _journalPanel.Children.Count; i++)
+                {
+                    var oldRow = _journalPanel.Children[i] as StackPanel;
+                    if (oldRow == null || oldRow.Children.Count < 2)
+                        continue;
+                    var oldButtons =
+                        oldRow.Children[1] as StackPanel;
+                    if (oldButtons == null ||
+                        oldButtons.Children.Count < 2) continue;
+                    var oldAccept =
+                        oldButtons.Children[0] as Button;
+                    var oldReject =
+                        oldButtons.Children[1] as Button;
+                    if (oldAccept != null &&
+                        oldAccept.IsKeyboardFocused)
+                    { focusedRow = i - 1; focusedReject = false; }
+                    else if (oldReject != null &&
+                        oldReject.IsKeyboardFocused)
+                    { focusedRow = i - 1; focusedReject = true; }
+                }
             _journalPanel.Children.Clear();
             if (entries == null || entries.Count == 0)
             {
                 _journalPanel.Visibility = Visibility.Collapsed;
+                if (focusedRow >= 0 && _body != null &&
+                    _body.IsVisible)
+                    _body.Focus();
                 return;
             }
+            var rebuiltAccepts = new List<Button>();
+            var rebuiltRejects = new List<Button>();
+            var rebuiltStates = new List<TextBlock>();
             string lang = persian ? "fa" : "en";
             var title = new TextBlock
             {
                 Text = Localization.Strings.T("S.Journal.ReviewTitle", lang),
-                FontSize = 11,
+                FontSize = 12,
                 FontWeight = FontWeights.SemiBold,
                 Margin = new Thickness(0, 0, 0, 3)
             };
@@ -569,7 +650,7 @@ namespace OMNIX.Core.Ui
                 };
                 var stateText = new TextBlock
                 {
-                    FontSize = 11,
+                    FontSize = 12,
                     VerticalAlignment = VerticalAlignment.Center,
                     Margin = new Thickness(3, 0, 3, 0),
                     TextWrapping = TextWrapping.Wrap
@@ -579,6 +660,12 @@ namespace OMNIX.Core.Ui
                     stateText, "OMNIX.JournalEntryState");
                 System.Windows.Automation.AutomationProperties.SetLiveSetting(
                     stateText, System.Windows.Automation.AutomationLiveSetting.Polite);
+                // Programmatic focus landing pad only (no tab
+                // stop): deciding disables both buttons, so the
+                // focused one must hand focus here, not drop it.
+                stateText.Focusable = true;
+                System.Windows.Input.KeyboardNavigation.SetIsTabStop(
+                    stateText, false);
 
                 // SR name carries the target: rows of bare
                 // Accept/Reject are indistinguishable by ear.
@@ -601,14 +688,12 @@ namespace OMNIX.Core.Ui
                 {
                     bool decided = entry.State == Tools.JournalState.Accepted ||
                                    entry.State == Tools.JournalState.Rejected;
-                    // Deciding disables the just-activated button:
-                    // move focus to the row label's panel first so
-                    // keyboard focus is not dropped to the document.
-                    if (decided && (accept.IsKeyboardFocused ||
-                                    reject.IsKeyboardFocused))
-                        _body.Focus();
+                    bool decisionHadFocus = decided &&
+                        (accept.IsKeyboardFocused ||
+                         reject.IsKeyboardFocused);
                     accept.IsEnabled = !decided;
                     reject.IsEnabled = !decided && entry.Reversible;
+                    if (decisionHadFocus) stateText.Focus();
                     stateText.Text =
                         entry.State == Tools.JournalState.Accepted
                             ? Localization.Strings.T("S.Journal.Accepted", lang)
@@ -643,6 +728,9 @@ namespace OMNIX.Core.Ui
                 buttons.Children.Add(stateText);
                 row.Children.Add(buttons);
                 refresh();
+                rebuiltAccepts.Add(accept);
+                rebuiltRejects.Add(reject);
+                rebuiltStates.Add(stateText);
                 _journalPanel.Children.Add(row);
             }
             if (entries.Count > 50)
@@ -653,7 +741,7 @@ namespace OMNIX.Core.Ui
                         Localization.Strings.T("S.Review.More", lang),
                         Localization.BidiText.LocalizeDigits(
                             (entries.Count - 50).ToString(), persian)),
-                    FontSize = 11,
+                    FontSize = 12,
                     TextWrapping = TextWrapping.Wrap
                 };
                 more.SetResourceReference(TextBlock.ForegroundProperty,
@@ -661,6 +749,16 @@ namespace OMNIX.Core.Ui
                 _journalPanel.Children.Add(more);
             }
             _journalPanel.Visibility = Visibility.Visible;
+            if (focusedRow >= 0 && rebuiltAccepts.Count > 0)
+            {
+                int rowIndex = Math.Min(focusedRow,
+                    rebuiltAccepts.Count - 1);
+                Button target = focusedReject
+                    ? rebuiltRejects[rowIndex]
+                    : rebuiltAccepts[rowIndex];
+                if (target.IsEnabled) target.Focus();
+                else rebuiltStates[rowIndex].Focus();
+            }
         }
 
         private Button MakeJournalButton(string text,
@@ -747,6 +845,15 @@ namespace OMNIX.Core.Ui
                 if (!IsLoaded) return;
                 if (!IsVisible) { _markdownDirty = true; return; }
                 ApplyResolvedThemeResources();
+                // Rebuilding the document destroys a live text
+                // selection (busy Ctrl+C then stops instead of
+                // copying): defer until the selection clears.
+                if (_body != null &&
+                    !_body.Selection.IsEmpty)
+                {
+                    _markdownDirty = true;
+                    return;
+                }
                 AppendMarkdown(_rawText);
             });
         }
@@ -761,14 +868,40 @@ namespace OMNIX.Core.Ui
             }
             try
             {
+                // Display cap is MaxHeight=160 in a narrow pane:
+                // bound the decode on BOTH axes instead of
+                // retaining a tall bitmap (800x20000 decoded
+                // whole, ~64 MB, behind the width-only bound).
+                int pixelWidth = 0, pixelHeight = 0;
+                using (var probe = new System.IO.MemoryStream(png))
+                {
+                    var decoder = System.Windows.Media.Imaging
+                        .BitmapDecoder.Create(probe,
+                            System.Windows.Media.Imaging
+                                .BitmapCreateOptions.None,
+                            System.Windows.Media.Imaging
+                                .BitmapCacheOption.None);
+                    if (decoder.Frames.Count > 0)
+                    {
+                        pixelWidth = decoder.Frames[0].PixelWidth;
+                        pixelHeight = decoder.Frames[0].PixelHeight;
+                    }
+                }
                 var image = new System.Windows.Media.Imaging.BitmapImage();
                 using (var ms = new System.IO.MemoryStream(png))
                 {
                     image.BeginInit();
                     image.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
-                    // Display cap is MaxHeight=160 in a narrow pane:
-                    // bound the decode instead of retaining 24 MP.
-                    image.DecodePixelWidth = 800;
+                    if (pixelWidth > 800 || pixelHeight > 320)
+                    {
+                        double scale = Math.Min(
+                            800.0 / Math.Max(1, pixelWidth),
+                            320.0 / Math.Max(1, pixelHeight));
+                        image.DecodePixelWidth = Math.Max(1,
+                            (int)Math.Round(pixelWidth * scale));
+                        image.DecodePixelHeight = Math.Max(1,
+                            (int)Math.Round(pixelHeight * scale));
+                    }
                     image.StreamSource = ms;
                     image.EndInit();
                 }
@@ -874,11 +1007,13 @@ namespace OMNIX.Core.Ui
             }
             // Bounded: re-isolating the WHOLE answer with regex on
             // every flush is O(n^2) over a long stream. Past 32k
-            // chars the plain text (WPF bidi still applies, doc
-            // direction already detected) is shown; the final
-            // markdown render re-isolates per paragraph.
+            // chars isolation is skipped (WPF bidi still applies,
+            // doc direction already detected; the final markdown
+            // render re-isolates per paragraph) — but the LINEAR
+            // spoofing strip always runs: raw text let a model-
+            // supplied U+202E visually reverse a long answer.
             _streamingRun.Text = _rawText.Length > 32768
-                ? _rawText
+                ? Localization.BidiText.StripSpoofingControls(_rawText)
                 : Localization.BidiText.ForUi(_rawText,
                     _doc.FlowDirection == FlowDirection.RightToLeft);
             _streamingPaintedLength = _rawText.Length;
@@ -942,7 +1077,12 @@ namespace OMNIX.Core.Ui
                 try
                 {
                     _doc.Blocks.Clear();
-                    _doc.Blocks.Add(new Paragraph(new Run(text ?? ""))
+                    // Fallback is one-shot, so full ForUi: raw text
+                    // here reintroduced bidi spoofing (U+202E) on
+                    // exactly the answers the renderer choked on.
+                    _doc.Blocks.Add(new Paragraph(new Run(Localization.BidiText.ForUi(
+                        text ?? "",
+                        _doc.FlowDirection == FlowDirection.RightToLeft)))
                     {
                         Margin = new Thickness(0),
                         LineHeight = BodyLineHeight
@@ -985,20 +1125,39 @@ namespace OMNIX.Core.Ui
 
         private void TintInlines(InlineCollection inlines)
         {
+            TintInlines(inlines, false);
+        }
+
+        private void TintInlines(InlineCollection inlines,
+            bool preserveForeground)
+        {
             foreach (Inline inline in inlines)
             {
                 var span = inline as Span;
-                if (span != null) { TintInlines(span.Inlines); continue; }
+                if (span != null)
+                {
+                    // A Hyperlink carries B.Link on itself; its
+                    // inner runs have no local foreground, so
+                    // tinting them set the body colour as a local
+                    // value and beat the inherited link colour —
+                    // links rendered underlined but body-coloured
+                    // (High Contrast HotTrack dead). Background
+                    // tint still applies inside links.
+                    TintInlines(span.Inlines, preserveForeground ||
+                        inline is Hyperlink);
+                    continue;
+                }
                 var run = inline as Run;
                 if (run != null && run.Background == null)
                 {
                     run.SetResourceReference(
                         TextElement.BackgroundProperty,
                         IsUser ? "B.BubbleUser" : "B.BubbleAi");
-                    // Runs with their own foreground (markdown
-                    // links, list markers) keep it: tinting every
-                    // run flattened links/markers to plain text.
-                    if (run.ReadLocalValue(
+                    // Runs with their own foreground (list
+                    // markers, code) keep it: tinting every run
+                    // flattened them to plain text.
+                    if (!preserveForeground &&
+                        run.ReadLocalValue(
                             TextElement.ForegroundProperty) ==
                         DependencyProperty.UnsetValue)
                         run.SetResourceReference(
@@ -1043,6 +1202,12 @@ namespace OMNIX.Core.Ui
                     _doc.Resources["B.Link"] = userFg;
                     _doc.Resources["B.Accent"] = userFg;
                     _doc.Resources["B.ForegroundDim"] = userFg;
+                    // Table cell borders / horizontal rule use
+                    // B.Border on the blue user tint: 1.56:1
+                    // (Light) and 1.22:1 (Dark), effectively
+                    // invisible. The user foreground is the
+                    // only colour guaranteed on that tint.
+                    _doc.Resources["B.Border"] = userFg;
                 }
                 Brush userBg = null;
                 try { userBg = TryFindResource("B.BubbleUser") as Brush; } catch { }

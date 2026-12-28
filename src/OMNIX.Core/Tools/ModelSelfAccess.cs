@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Newtonsoft.Json.Linq;
+using OMNIX.Core.Logging;
 using OMNIX.Core.Settings;
 
 namespace OMNIX.Core.Tools
@@ -69,13 +70,11 @@ namespace OMNIX.Core.Tools
             settings = settings ?? OmnixSettings.CreateDefaults();
             var root = new JObject
             {
-                ["providerId"] = settings.SelectedProviderId ?? "",
-                ["model"] = CurrentModel(settings),
-                ["pendingProviderId"] = settings.PendingProviderId ?? "",
-                ["pendingModel"] = settings.PendingModel ?? "",
-                ["pendingAgentMode"] = settings.PendingAgentMode ?? "",
-                ["pendingPrivacy"] = settings.PendingPrivacy ?? "",
-                ["language"] = settings.UiLanguage ?? "en",
+                ["providerId"] = SafeValue(settings.SelectedProviderId),
+                ["model"] = SafeValue(CurrentModel(settings)),
+                ["pendingProviderId"] = SafeValue(settings.PendingProviderId),
+                ["pendingModel"] = SafeValue(settings.PendingModel),
+                ["language"] = SafeValue(settings.UiLanguage ?? "en"),
                 ["agentMode"] = AgentModePolicy.DisplayName(settings.AgentMode, false),
                 ["speed"] = SpeedName(settings.ExecutionStepDelayMs),
                 ["executionStepDelayMs"] = settings.ExecutionStepDelayMs,
@@ -83,8 +82,10 @@ namespace OMNIX.Core.Tools
                 ["privacy"] = settings.Privacy.ToString(),
                 ["teachingMode"] = settings.ExecutionTeachingMode,
                 ["visionOverride"] = settings.VisionOverride.ToString(),
-                ["businessLocale"] = settings.BusinessLocale ?? "",
-                ["pinnedSkillId"] = pinnedSkillId ?? "auto",
+                ["businessLocale"] = SafeValue(settings.BusinessLocale),
+                ["pinnedSkillId"] = string.IsNullOrEmpty(
+                    SafeValue(pinnedSkillId))
+                    ? "auto" : SafeValue(pinnedSkillId),
                 ["apiKeys"] = "never exposed; only configured=true/false below"
             };
             var providers = new JArray();
@@ -97,7 +98,7 @@ namespace OMNIX.Core.Tools
                     ["id"] = id,
                     ["selected"] = string.Equals(id, settings.SelectedProviderId,
                         StringComparison.OrdinalIgnoreCase),
-                    ["model"] = model ?? "",
+                    ["model"] = SafeValue(model),
                     ["apiKeyConfigured"] = hasApiKey != null && SafeHasKey(hasApiKey, id)
                 });
             }
@@ -121,6 +122,18 @@ namespace OMNIX.Core.Tools
             root["skills"] = skills;
             root["tools"] = new JArray(ToolNames.AllWhitelisted.ToArray());
             return root.ToString(Newtonsoft.Json.Formatting.None);
+        }
+
+        /// A key pasted into the model/locale field must not leak to
+        /// the provider through read_omnix_settings: values the log
+        /// redactor would mask are reported as redacted, never raw.
+        public static string SafeValue(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return "";
+            string redacted = LogRedactor.Redact(value);
+            return string.Equals(redacted, value, StringComparison.Ordinal)
+                ? value
+                : "<redacted: value looks like an API key>";
         }
 
         private static bool SafeHasKey(Func<string, bool> hasApiKey, string id)
@@ -165,7 +178,13 @@ namespace OMNIX.Core.Tools
             JObject root;
             try { root = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(argumentsJson ?? "{}"); }
             catch { error = "update_omnix_settings arguments must be one JSON object."; return null; }
-            var changes = root["changes"] as JObject ?? root;
+            // Structural shapes are the same change:
+            // {"changes":{"value":{...}}} and field
+            // values as {value:x}/[x]/{name:x} were
+            // rejected, so a model tightening to Ask
+            // silently did nothing.
+            var changes = UnwrapObject(root["changes"]) ??
+                UnwrapObject(root) ?? root;
             var change = new Change();
             foreach (var property in changes.Properties())
             {
@@ -186,9 +205,10 @@ namespace OMNIX.Core.Tools
                     return null;
                 }
                 change.Fields.Add(field);
-                string value = property.Value != null &&
-                    property.Value.Type == JTokenType.String
-                    ? ((string)property.Value).Trim() : null;
+                JToken unwrapped = UnwrapToken(property.Value);
+                string value = unwrapped != null &&
+                    unwrapped.Type == JTokenType.String
+                    ? ((string)unwrapped).Trim() : null;
                 switch (field)
                 {
                     case "providerId":
@@ -197,22 +217,22 @@ namespace OMNIX.Core.Tools
                         if (change.ProviderId == null)
                         { error = "Unknown providerId. Call read_omnix_settings for exact ids."; return null; }
                         AddLine(change, "Provider (next request): " +
-                            settings.SelectedProviderId + " → " + change.ProviderId,
-                            "ارائه‌دهنده (درخواست بعدی): " + settings.SelectedProviderId +
+                            SafeValue(settings.SelectedProviderId) + " → " + change.ProviderId,
+                            "ارائه‌دهنده (درخواست بعدی): " + SafeValue(settings.SelectedProviderId) +
                             " ← " + change.ProviderId);
                         break;
                     case "model":
                         if (!ValidModel(value))
-                        { error = "model must be 1-200 visible characters."; return null; }
+                        { error = "model must be 1-512 visible characters."; return null; }
                         change.Model = value;
-                        AddLine(change, "Model (next request): " + CurrentModel(settings) +
+                        AddLine(change, "Model (next request): " + SafeValue(CurrentModel(settings)) +
                             " → " + value, "مدل (درخواست بعدی): " + value);
                         break;
                     case "language":
-                        if (value != "fa" && value != "en")
+                        change.Language = CanonicalLanguage(value);
+                        if (change.Language == null)
                         { error = "language must be fa or en."; return null; }
-                        change.Language = value;
-                        AddLine(change, "Language: " + settings.UiLanguage + " → " + value,
+                        AddLine(change, "Language: " + SafeValue(settings.UiLanguage) + " → " + value,
                             "زبان: " + value);
                         break;
                     case "agentMode":
@@ -267,9 +287,10 @@ namespace OMNIX.Core.Tools
                             ": " + change.Privacy);
                         break;
                     case "teachingMode":
-                        if (property.Value.Type != JTokenType.Boolean)
+                        if (unwrapped == null ||
+                            unwrapped.Type != JTokenType.Boolean)
                         { error = "teachingMode must be true or false."; return null; }
-                        change.TeachingMode = (bool)property.Value;
+                        change.TeachingMode = (bool)unwrapped;
                         AddLine(change, "Teaching mode: " + change.TeachingMode,
                             "حالت آموزشی: " + change.TeachingMode);
                         break;
@@ -282,7 +303,9 @@ namespace OMNIX.Core.Tools
                         break;
                     case "businessLocale":
                         if (string.IsNullOrWhiteSpace(value) || value.Length > 200 ||
-                            value.Any(char.IsControl))
+                            value.Any(char.IsControl) ||
+                            HasBidiControl(value) ||
+                            SafeValue(value) != value)
                         { error = "businessLocale must be 1-200 visible characters."; return null; }
                         change.BusinessLocale = value;
                         AddLine(change, "Business locale: " + value,
@@ -312,6 +335,30 @@ namespace OMNIX.Core.Tools
             return change;
         }
 
+        private static JToken UnwrapToken(JToken token)
+        {
+            for (int depth = 0; depth < 4; depth++)
+            {
+                var array = token as JArray;
+                if (array != null && array.Count == 1)
+                { token = array[0]; continue; }
+                var obj = token as JObject;
+                if (obj == null) break;
+                if (obj["value"] != null)
+                { token = obj["value"]; continue; }
+                if (obj.Count == 1 &&
+                    (obj["name"] != null || obj["mode"] != null))
+                { token = obj["name"] ?? obj["mode"]; continue; }
+                break;
+            }
+            return token;
+        }
+
+        private static JObject UnwrapObject(JToken token)
+        {
+            return UnwrapToken(token) as JObject;
+        }
+
         private static void AddLine(Change change, string en, string fa)
         {
             change.LinesEn.Add(en);
@@ -324,13 +371,36 @@ namespace OMNIX.Core.Tools
                 string.Equals(x, value, StringComparison.OrdinalIgnoreCase));
         }
 
+        private static string CanonicalLanguage(string value)
+        {
+            string v = (value ?? "").Trim().ToLowerInvariant();
+            if (v == "fa" || v.StartsWith("fa-") ||
+                v.StartsWith("fa_")) return "fa";
+            if (v == "en" || v.StartsWith("en-") ||
+                v.StartsWith("en_")) return "en";
+            return null;
+        }
+
+        // Bidi/format controls spoof prompt/UI text (locale and model
+        // ride the prompt); ZWNJ/ZWJ stay (real Persian orthography).
+        private static bool HasBidiControl(string value)
+        {
+            if (value == null) return false;
+            foreach (char c in value)
+                if ((c >= '\u202A' && c <= '\u202E') ||
+                    (c >= '\u2066' && c <= '\u2069') ||
+                    c == '\u2060' || c == '\uFEFF' ||
+                    c == '\u061C' || c == '\u200E' || c == '\u200F')
+                    return true;
+            return false;
+        }
+
         private static bool ValidModel(string value)
         {
-            // 512 = ProviderProtocol.MaxModelIdChars / settings cap:
-            // a 201-512 char catalog id was accepted into pending
-            // state, then silently dropped at apply time.
             return !string.IsNullOrWhiteSpace(value) && value.Length <= 512 &&
-                   !value.Any(char.IsControl);
+                   !value.Any(char.IsControl) &&
+                   !HasBidiControl(value) &&
+                   SafeValue(value) == value;
         }
 
         public static void Apply(Change change, OmnixSettings settings,
@@ -494,13 +564,24 @@ namespace OMNIX.Core.Tools
             }
             string provider = ProviderIds.FirstOrDefault(id => string.Equals(
                 id, settings.PendingProviderId, StringComparison.OrdinalIgnoreCase));
-            if (!string.IsNullOrWhiteSpace(settings.PendingProviderId) &&
-                provider == null)
+            if (provider == null &&
+                !string.IsNullOrWhiteSpace(settings.PendingProviderId))
             {
-                // Stale/unknown pending provider (removed, renamed or
-                // hand-edited): drop the whole pending switch. Applying
-                // only its model landed that model on the CURRENT
-                // provider — a cross-assignment the user never chose.
+                // Pending provider no longer exists (removed/renamed/
+                // hand-edited): drop the whole switch. Applying its
+                // model to the currently selected provider silently
+                // replaced that provider's chosen model.
+                settings.PendingProviderId = null;
+                settings.PendingModel = null;
+                return true;
+            }
+            if (!string.IsNullOrWhiteSpace(settings.PendingModel) &&
+                !ValidModel(settings.PendingModel))
+            {
+                // Corrupt/key-like pending model: drop the whole
+                // switch. Switching provider alone would silently
+                // replace the selected model with that provider's
+                // saved one, which nobody confirmed.
                 settings.PendingProviderId = null;
                 settings.PendingModel = null;
                 return true;

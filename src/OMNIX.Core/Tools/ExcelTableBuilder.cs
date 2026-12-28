@@ -59,7 +59,15 @@ namespace OMNIX.Core.Tools
             {
                 string suffix = " (" + n + ")";
                 int baseLength = Math.Max(1, 31 - suffix.Length);
-                string candidate = (preferred.Length > baseLength ? preferred.Substring(0, baseLength) : preferred) + suffix;
+                string baseName = preferred.Length > baseLength
+                    ? preferred.Substring(0, baseLength) : preferred;
+                // Never split a surrogate pair at the cut: a lone
+                // high surrogate is not a name Excel can store.
+                if (baseName.Length > 0 &&
+                    char.IsHighSurrogate(baseName[baseName.Length - 1]))
+                    baseName = baseName.Substring(
+                        0, baseName.Length - 1);
+                string candidate = baseName + suffix;
                 if (!SheetExists(wb, candidate)) return candidate;
             }
             throw new InvalidOperationException("Could not resolve a unique worksheet name.");
@@ -88,8 +96,8 @@ namespace OMNIX.Core.Tools
 
             var headers = (JArray)plan["headers"];
             var rows = (JArray)plan["rows"];
-            int formulas = rows.SelectMany(r => (JArray)r).Count(v => v is JObject && ((JObject)v)["formula"] != null);
-            int dates = rows.SelectMany(r => (JArray)r).Count(v => v is JObject && ((JObject)v)["date"] != null);
+            int formulas = rows.SelectMany(r => (JArray)r).Count(v => v is JObject && ((JObject)v)["formula"] != null && ((JObject)v)["formula"].Type != JTokenType.Null);
+            int dates = rows.SelectMany(r => (JArray)r).Count(v => v is JObject && ((JObject)v)["date"] != null && ((JObject)v)["date"].Type != JTokenType.Null);
 
             return new WritePreview
             {
@@ -550,15 +558,15 @@ namespace OMNIX.Core.Tools
             string repeatRows = (string)print["repeatRows"];
             if (repeatRows != null &&
                 System.Text.RegularExpressions.Regex.IsMatch(repeatRows,
-                    @"^\$[1-9][0-9]{0,3}:\$[1-9][0-9]{0,3}$"))
+                    @"^\$[1-9][0-9]{0,6}:\$[1-9][0-9]{0,6}$"))
                 CosmeticPageSetup(sheet, area, new Logging.PageSetupSpec(
                     "PrintTitleRows", Logging.PageSetupValue.Range,
                     repeatRows,
                     () => setup.PrintTitleRows,
                     v => setup.PrintTitleRows = Convert.ToString(v)));
             string footer = (string)print["footer"];
-            if (!string.IsNullOrEmpty(footer) && footer.Length <= 100 &&
-                !footer.Any(char.IsControl) && IsSafeFooter(footer))
+            if (!string.IsNullOrEmpty(footer) && footer.Length <= 255 &&
+                IsSafeFooter(footer))
                 CosmeticPageSetup(sheet, area, new Logging.PageSetupSpec(
                     "CenterFooter", Logging.PageSetupValue.Text, footer,
                     () => setup.CenterFooter,
@@ -576,10 +584,13 @@ namespace OMNIX.Core.Tools
         {
             // Design is untrusted model input: & codes (&[Path], &F,
             // &[Picture]) must not be planted via create_data_table.
+            // The design validator allows exactly the compiler's
+            // &A/&P/&N page codes (and && literal, so "&&P" stays
+            // text); everything else still validates.
             try
             {
                 OMNIX.Core.Security.OfficeWriteSafety
-                    .ValidateExcelHeaderFooterText(footer);
+                    .ValidateExcelDesignFooterText(footer);
                 return true;
             }
             catch { return false; }

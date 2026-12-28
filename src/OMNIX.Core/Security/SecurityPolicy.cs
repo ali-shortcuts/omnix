@@ -90,7 +90,12 @@ namespace OMNIX.Core.Security
                 return false;
             }
             endpointClass = Classify(uri.Host);
-            if (endpointClass == EndpointClass.Public &&
+            // Transition forms (NAT64/6to4/Teredo/ISATAP/compatible)
+            // classify PrivateLan for privacy, but traffic leaves via
+            // a translator/relay: cleartext HTTP would expose the key
+            // and document off-LAN, so HTTPS is required like Public.
+            if ((endpointClass == EndpointClass.Public ||
+                 IsTransitionForm(uri.Host)) &&
                 !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
             {
                 error = EndpointError.HttpsRequired;
@@ -102,7 +107,12 @@ namespace OMNIX.Core.Security
         public static EndpointClass Classify(string host)
         {
             string h = NormalizeHost(host);
-            if (h == "localhost" || h.EndsWith(".localhost", StringComparison.Ordinal))
+            // localhost and *.localhost are loopback (RFC 6761:
+            // resolvers must treat the whole .localhost TLD as
+            // loopback); PrivacyGate shares this classification
+            // so LocalOnly and endpoint validation agree.
+            if (h == "localhost" ||
+                h.EndsWith(".localhost", StringComparison.Ordinal))
                 return EndpointClass.Loopback;
             IPAddress ip;
             if (TryParseIpLiteral(h, out ip))
@@ -147,13 +157,55 @@ namespace OMNIX.Core.Security
             // an embedded metadata/link-local quad is blocked exactly like
             // the literal. Embedded private/loopback quads stay Public
             // (HTTPS + cloud privacy, fail-safe) — never upgraded to Local.
-            byte[] embeddedQuad;
-            if (TryEmbeddedHostnameQuad(h, out embeddedQuad) &&
-                IsBlockedIPv4(embeddedQuad)) return true;
+            foreach (byte[] embeddedQuad in EmbeddedHostnameQuads(h))
+                if (IsBlockedIPv4(embeddedQuad)) return true;
+            // Dashed-IPv6 wildcard-DNS labels (fd00-ec2--254.sslip.io
+            // -> fd00:ec2::254, fe80--1.nip.io -> fe80::1): decode
+            // and apply the same IPv6 verdict as the literal.
+            foreach (string label in h.Split('.'))
+            {
+                IPAddress dashedIp;
+                if (TryParseDashedIPv6Label(label, out dashedIp) &&
+                    (IsBlockedIPv6(dashedIp) ||
+                     dashedIp.Equals(IPAddress.IPv6Loopback)))
+                    return true;
+            }
             IPAddress ip;
             if (!TryParseIpLiteral(h, out ip)) return false;
             byte[] b = IPv4Bytes(ip);
             if (b != null) return IsBlockedIPv4(b);
+            return IsBlockedIPv6(ip);
+        }
+
+        private static bool TryParseDashedIPv6Label(string label,
+            out IPAddress ip)
+        {
+            ip = null;
+            if (string.IsNullOrEmpty(label) ||
+                label.IndexOf('-') < 0) return false;
+            string[] parts = label.Split('-');
+            // Only the wildcard-DNS shape: hex groups (empty = the
+            // "::" compression); "--" forms need two separators
+            // (fe80--1), plain dashed forms three, so ordinary
+            // dashed names never decode to a blocked address.
+            if (parts.Length < (label.Contains("--") ? 3 : 4))
+                return false;
+            foreach (string part in parts)
+            {
+                if (part.Length == 0) continue;
+                if (part.Length > 4) return false;
+                foreach (char c in part)
+                    if (!Uri.IsHexDigit(c)) return false;
+            }
+            string candidate = label.Replace("--", "::")
+                .Replace("-", ":");
+            return IPAddress.TryParse(candidate, out ip) &&
+                   ip.AddressFamily ==
+                       System.Net.Sockets.AddressFamily.InterNetworkV6;
+        }
+
+        private static bool IsBlockedIPv6(IPAddress ip)
+        {
             if (ip.Equals(IPAddress.IPv6Any)) return true;
             byte[] b6 = ip.GetAddressBytes();
             if (b6[0] == 0xff) return true; // ff00::/8 multicast: never an AI endpoint
@@ -175,35 +227,47 @@ namespace OMNIX.Core.Security
             return false;
         }
 
-        /// <summary>Leading dotted quad (169.254.169.254.example) or dashed
-        /// quad label (169-254-169-254.example) of a hostname, if any.
-        /// Only plain decimal octets: wildcard-DNS services use exactly
-        /// that shape, and looser parsing would false-block real names.</summary>
-        private static bool TryEmbeddedHostnameQuad(string host, out byte[] quad)
+        /// <summary>Every dotted quad (169.254.169.254.example) or dashed
+        /// quad label (169-254-169-254.example) embedded in a hostname.
+        /// Wildcard-DNS services resolve arbitrary prefix labels too
+        /// (app.169.254.169.254.nip.io reaches the same address), so the
+        /// quad is not only checked at the front. Only plain decimal
+        /// octets: wildcard-DNS services use exactly that shape, and
+        /// looser parsing would false-block real names.</summary>
+        private static List<byte[]> EmbeddedHostnameQuads(string host)
         {
-            quad = null;
+            var result = new List<byte[]>();
             string[] labels = host.Split('.');
-            if (labels.Length >= 5)
+            for (int start = 0; start + 4 <= labels.Length; start++)
             {
                 var dotted = new byte[4];
                 bool ok = true;
                 for (int i = 0; i < 4; i++)
-                    if (!TryDecimalOctet(labels[i], out dotted[i])) { ok = false; break; }
-                if (ok) { quad = dotted; return true; }
+                    if (!TryDecimalOctet(labels[start + i], out dotted[i]))
+                    { ok = false; break; }
+                if (ok) result.Add(dotted);
             }
             if (labels.Length >= 2)
             {
-                string[] parts = labels[0].Split('-');
-                if (parts.Length == 4)
+                foreach (string label in labels)
                 {
-                    var dashed = new byte[4];
-                    bool ok = true;
-                    for (int i = 0; i < 4; i++)
-                        if (!TryDecimalOctet(parts[i], out dashed[i])) { ok = false; break; }
-                    if (ok) { quad = dashed; return true; }
+                    // Any consecutive 4-octet window in the dashed
+                    // label: sslip.io/nip.io also resolve prefixed
+                    // forms (www-169-254-169-254.sslip.io), not only
+                    // the exact dashed quad.
+                    string[] parts = label.Split('-');
+                    for (int start = 0; start + 4 <= parts.Length; start++)
+                    {
+                        var dashed = new byte[4];
+                        bool ok = true;
+                        for (int i = 0; i < 4; i++)
+                            if (!TryDecimalOctet(parts[start + i], out dashed[i]))
+                            { ok = false; break; }
+                        if (ok) result.Add(dashed);
+                    }
                 }
             }
-            return false;
+            return result;
         }
 
         private static bool TryDecimalOctet(string label, out byte value)
@@ -321,10 +385,23 @@ namespace OMNIX.Core.Security
         /// checked under both its /48 layout and the trailing-32 layout so
         /// a metadata target cannot hide in either reading.
         /// </summary>
+        private static bool IsTransitionForm(string host)
+        {
+            IPAddress ip;
+            if (!TryParseIpLiteral(NormalizeHost(host), out ip)) return false;
+            if (ip.AddressFamily != AddressFamily.InterNetworkV6 ||
+                ip.IsIPv4MappedToIPv6) return false;
+            return EmbeddedIPv4Candidates(ip.GetAddressBytes()).Count > 0;
+        }
+
         private static List<byte[]> EmbeddedIPv4Candidates(byte[] b6)
         {
             var result = new List<byte[]>();
             if (b6 == null || b6.Length != 16) return result;
+            // ISATAP interface identifier 0000:5efe:a.b.c.d under any
+            // prefix embeds the IPv4 target in the last 32 bits.
+            if (b6[8] == 0 && b6[9] == 0 && b6[10] == 0x5e && b6[11] == 0xfe)
+                result.Add(new[] { b6[12], b6[13], b6[14], b6[15] });
             bool headZero = true;
             for (int i = 0; i < 10; i++) if (b6[i] != 0) { headZero = false; break; }
             if (headZero && b6[10] == 0 && b6[11] == 0)
@@ -604,6 +681,25 @@ namespace OMNIX.Core.Security
         /// (Google AIza+35, AWS AKIA/ASIA+16) — a DPAPI blob is far
         /// longer than those exact lengths, so no real ciphertext
         /// matches. Length/charset bounded like a stored key.</summary>
+        // Characters a sendable API key can contain. A stored value
+        // outside this set (e.g. "!!!not-base64!!!") is not plausible
+        // plaintext: it is preserved verbatim, never migrated as a
+        // usable key and never silently deleted (net1937).
+        public static bool HasOnlyKeyCharset(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return false;
+            foreach (char c in value.Trim())
+            {
+                bool ok = (c >= 'A' && c <= 'Z') ||
+                    (c >= 'a' && c <= 'z') ||
+                    (c >= '0' && c <= '9') ||
+                    c == '-' || c == '_' || c == '.' || c == '~' ||
+                    c == '+' || c == '/' || c == '=' || c == ':';
+                if (!ok) return false;
+            }
+            return true;
+        }
+
         public static bool LooksLikeRawApiKey(string value)
         {
             if (string.IsNullOrEmpty(value)) return false;
@@ -814,23 +910,25 @@ namespace OMNIX.Core.Security
             "authToken", "auth_token", "bearerToken", "refreshToken",
             "refresh_token", "x-api-key", "x_api_key", "x-goog-api-key", "authorization",
             "clientSecret", "client_secret", "secretKey", "secret_key",
-            "sessionToken", "session_token", "password"
+            "sessionToken", "session_token", "password", "token",
+            "privateKey", "private_key"
         };
 
         private static void ScanRecursive(JToken token, string parentName, int depth,
             Dictionary<string, string> result, ref bool found, ref int budget)
         {
-            if (token == null) return;
-            if (depth > 8 || budget-- <= 0)
-            {
-                // Incomplete scan must fail CLOSED: an unscanned tail
-                // may hold a plaintext key, so flag for the purge
-                // re-save (which drops unknown fields) instead of
-                // silently leaving the file as-is. A large kept-model
-                // list alone could exhaust the old budget.
-                found = true;
+            if (token == null || depth > 64) return;
+            // Known non-secret bulk collections (thousands of saved-model
+            // strings) must not exhaust the sweep budget before a nested
+            // secret field is reached, or plaintext keys linger unpurged.
+            if (parentName != null &&
+                (string.Equals(parentName, "SavedModels", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(parentName, "Models", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(parentName, "StandingInstructions", StringComparison.OrdinalIgnoreCase)))
                 return;
-            }
+            // Only containers consume budget; scalar leaves are checked
+            // by name in the parent loop and cannot hide subtrees.
+            if ((token is JObject || token is JArray) && budget-- <= 0) return;
             var obj = token as JObject;
             if (obj != null)
             {
@@ -1260,6 +1358,26 @@ namespace OMNIX.Core.Security
         private static string ValidateSvg(byte[] head)
         {
             string text = System.Text.Encoding.UTF8.GetString(head);
+            // The XML parser decodes numeric character references before
+            // resolving hrefs: href="&#104;ttps://evil" is an external
+            // reference the literal regexes below cannot see. Decode
+            // numeric/hex references (the only entities XML defines
+            // beyond the five named ones) before checking.
+            text = System.Text.RegularExpressions.Regex.Replace(text,
+                @"&#(x[0-9a-fA-F]+|[0-9]+);",
+                delegate(System.Text.RegularExpressions.Match m)
+                {
+                    string body = m.Groups[1].Value;
+                    int code;
+                    bool ok = body[0] == 'x' || body[0] == 'X'
+                        ? int.TryParse(body.Substring(1),
+                              System.Globalization.NumberStyles.HexNumber,
+                              System.Globalization.CultureInfo.InvariantCulture,
+                              out code)
+                        : int.TryParse(body, out code);
+                    return ok && code > 0 && code < 128
+                        ? ((char)code).ToString() : m.Value;
+                });
             string lower = text.ToLowerInvariant();
             if (!lower.Contains("<svg"))
                 return Mismatch(".svg");

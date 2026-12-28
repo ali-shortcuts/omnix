@@ -145,7 +145,21 @@ namespace OMNIX.Core.Settings
         }
         public CustomProviderConfig CustomProvider { get; set; }
         public CustomProviderConfig AgentRouter { get; set; }
+        private static CustomProviderConfig CloneConfig(CustomProviderConfig config)
+        {
+            return new CustomProviderConfig
+            {
+                ApiType = config.ApiType,
+                Name = config.Name,
+                BaseUrl = config.BaseUrl,
+                Model = config.Model,
+                SupportsVision = config.SupportsVision
+            };
+        }
 
+        /// <summary>Explicit write-back for an edited endpoint config
+        /// (EndpointConfig returns a clone). Stored as a clone too, so
+        /// later mutation of the caller's copy cannot leak in.</summary>
         /// <summary>The endpoint config OWNED by this provider id, or
         /// null for preset providers. EndpointConfig falls back to
         /// the Custom config for any id (display convenience), so
@@ -154,23 +168,55 @@ namespace OMNIX.Core.Settings
         /// Custom endpoint's evidence. Mutations must use this.</summary>
         public CustomProviderConfig TryEndpointConfig(string id)
         {
-            if (string.Equals(id, "custom", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(id, "agentrouter", StringComparison.OrdinalIgnoreCase))
-                return EndpointConfig(id);
-            return null;
-        }
-        public CustomProviderConfig EndpointConfig(string id)
-        {
+            // Live owned config (mutation path, e.g. clearing
+            // vision evidence on key rotation then SaveExplicit):
+            // EndpointConfig's clone would silently drop it.
             if (string.Equals(id, "agentrouter", StringComparison.OrdinalIgnoreCase))
             {
-                if (AgentRouter == null) AgentRouter = new CustomProviderConfig { Name = "Agent Router", BaseUrl = "https://agentrouter.org/v1", ApiType = "Anthropic", Model = "" };
+                if (AgentRouter == null)
+                    AgentRouter = new CustomProviderConfig { Name = "Agent Router", BaseUrl = "https://agentrouter.org/v1", ApiType = "Anthropic", Model = "" };
                 return AgentRouter;
             }
-            // A settings file with "CustomProvider": null must not turn
-            // every endpoint lookup into a NullReferenceException.
-            if (CustomProvider == null)
-                CustomProvider = new CustomProviderConfig { Name = "My Endpoint", BaseUrl = "http://localhost:8080/v1", Model = "" };
-            return CustomProvider;
+            if (string.Equals(id, "custom", StringComparison.OrdinalIgnoreCase))
+            {
+                if (CustomProvider == null)
+                    CustomProvider = new CustomProviderConfig { Name = "My Endpoint", BaseUrl = "http://localhost:8080/v1", Model = "" };
+                return CustomProvider;
+            }
+            return null;
+        }
+
+        public void SetEndpointConfig(string id, CustomProviderConfig config)
+        {
+            if (config == null) return;
+            if (string.Equals(id, "agentrouter", StringComparison.OrdinalIgnoreCase))
+                AgentRouter = CloneConfig(config);
+            else if (string.Equals(id, "custom", StringComparison.OrdinalIgnoreCase))
+                CustomProvider = CloneConfig(config);
+        }
+
+        public CustomProviderConfig EndpointConfig(string id)
+        {
+            // Return a clone: callers (gateway credential pinning, UI
+            // editors) must not mutate live settings through the
+            // returned reference, bypassing save/merge/rollback and
+            // changing the destination of a later send unrecorded.
+            // A read must never mutate settings: materializing the
+            // default here meant any lookup (merge diff, privacy
+            // identity, UI display) silently created an endpoint a
+            // later save persisted although nobody entered it.
+            // Defaults are returned as clones only; SetEndpointConfig
+            // is the sole write path.
+            if (string.Equals(id, "agentrouter", StringComparison.OrdinalIgnoreCase))
+                return CloneConfig(AgentRouter ??
+                    new CustomProviderConfig { Name = "Agent Router", BaseUrl = "https://agentrouter.org/v1", ApiType = "Anthropic", Model = "" });
+            if (string.Equals(id, "custom", StringComparison.OrdinalIgnoreCase))
+                return CloneConfig(CustomProvider ??
+                    new CustomProviderConfig { Name = "My Endpoint", BaseUrl = "http://localhost:8080/v1", Model = "" });
+            // Unknown/non-endpoint id: no endpoint. Returning the
+            // Custom config here paired other providers' keys/UI
+            // with the custom destination.
+            return null;
         }
         private int _historyMaxMessages;
         private int _historyMaxAgeDays;
@@ -249,20 +295,39 @@ namespace OMNIX.Core.Settings
             changed |= Clamp(ref _contextMaxCells, 2000, 10, 50000);
             changed |= Clamp(ref _contextMaxChars, 6000, 500, 128 * 1024);
             changed |= Clamp(ref _contextMaxTokens, 3000, 100, 128 * 1024);
-            // No legacy speed-preset remap here: ClampLimits runs on
-            // every load/save, and the current slider legitimately
-            // offers 300/800/1500 while teaching mode's 800ms floor
-            // must survive a save. The one-time remap lives in
-            // MigrateLegacySpeedPreset (pre-schema-6 files only).
+            // Legacy speed presets migrate to the faster clear presets:
+            // Slow 1500→700, Normal 800→250, Fast 300→100, Instant 1→0.
+            // Legacy preset remap only for pre-schema-6 files: at the
+            // current schema 300/800/1500 are legitimate slider choices
+            // and must persist, not be rewritten on every clamp.
+            int legacySpeed = SchemaVersion >= 6 ? _executionStepDelayMs
+                : _executionStepDelayMs == 1500 ? 700
+                : _executionStepDelayMs == 800 ? 250
+                : _executionStepDelayMs == 300 ? 100
+                : _executionStepDelayMs == 1 ? 0
+                : _executionStepDelayMs;
+            if (legacySpeed != _executionStepDelayMs)
+            { _executionStepDelayMs = legacySpeed; changed = true; }
             changed |= Clamp(ref _executionStepDelayMs, 250, 0, 5000);
             // Pane width: 0 (never resized) is a real value and must
             // survive; only out-of-range hand-edited values are clamped.
             int paneWidthDip = Ui.TaskPaneWidth.SanitizeSavedDip(TaskPaneWidthDip);
             if (paneWidthDip != TaskPaneWidthDip)
             { TaskPaneWidthDip = paneWidthDip; changed = true; }
-            if (TaskPaneDock != "Right" && TaskPaneDock != "Left" &&
-                TaskPaneDock != "Floating")
-            { TaskPaneDock = "Right"; changed = true; }
+            // Case/whitespace variants ("left", " FLOATING ")
+            // from a hand-edited or synced file are the same
+            // user choice; resetting them to Right silently
+            // undid the arrangement on every load. Only a
+            // genuinely unknown dock falls back to Right.
+            string dock = (TaskPaneDock ?? "").Trim();
+            string normalizedDock =
+                string.Equals(dock, "Left",
+                    StringComparison.OrdinalIgnoreCase) ? "Left"
+                : string.Equals(dock, "Floating",
+                    StringComparison.OrdinalIgnoreCase) ? "Floating"
+                : "Right";
+            if (TaskPaneDock != normalizedDock)
+            { TaskPaneDock = normalizedDock; changed = true; }
             // Out-of-range enum values from a hand-edited/corrupt file
             // fail SAFE, never open: an unknown AgentMode was neither
             // Ask (blocked) nor Plan (confirm), so writes auto-applied
@@ -280,10 +345,8 @@ namespace OMNIX.Core.Settings
             // must not smuggle an unbounded prompt block or a fourth app.
             if (StandingInstructions != null)
                 changed |= Agent.StandingInstructions.Sanitize(StandingInstructions);
-            // No pre-trim here: capping before NormalizeModels
-            // deduped dropped valid entries past the cap while
-            // duplicates/blanks inside it were removed afterwards.
-            // NormalizeModels/NormalizeSavedModels cap AFTER dedupe.
+            // Models cap applies in NormalizeModels AFTER
+            // case-variant dedupe, not before.
             // Endpoint URLs are stored plaintext (only keys are DPAPI):
             // an embedded secret (https://user:pass@host/v1?key=...) must
             // never persist. Strip userinfo/query/fragment on every
@@ -304,32 +367,19 @@ namespace OMNIX.Core.Settings
             // {"Gemini":..,"gemini":..} survived as two entries and the
             // winner depended on serialization order.
             changed |= CapAssign(UiLanguage, 32, delegate(string v) { UiLanguage = v; });
-            // Provider ids are exact-match keys (registry, API-key
-            // store, pending apply): a padded " groq " from a
-            // hand/foreign-written file resolved to nothing and
-            // every send failed "not registered". Trim like the
-            // endpoint/model fields already do.
-            changed |= CapTrimAssign(SelectedProviderId, 128, delegate(string v) { SelectedProviderId = v; });
-            changed |= CapTrimAssign(PendingProviderId, 128, delegate(string v) { PendingProviderId = v; });
-            // CapAssign only assigns when the length cap bites, so a
-            // short secret-shaped pending model would survive a
-            // DropSecretModel inside its delegate: drop explicitly.
-            if (!string.IsNullOrEmpty(PendingModel) &&
-                DropSecretModel(PendingModel) == "")
+            changed |= TrimCapAssign(SelectedProviderId, 128, delegate(string v) { SelectedProviderId = v; });
+            changed |= TrimCapAssign(PendingProviderId, 128, delegate(string v) { PendingProviderId = v; });
+            changed |= TrimCapAssign(PendingModel, 512, delegate(string v) { PendingModel = v; });
+            changed |= TrimCapAssign(PendingModelFrom, 512, delegate(string v) { PendingModelFrom = v; });
+            // Secret-shaped pending model/from is a wrong-field
+            // key paste: never persist it in clear.
+            if (PendingModel != null && DropSecretModel(PendingModel).Length == 0 && PendingModel.Length > 0)
             { PendingModel = ""; changed = true; }
-            if (!string.IsNullOrEmpty(PendingModelFrom) &&
-                DropSecretModel(PendingModelFrom) == "")
+            if (PendingModelFrom != null && DropSecretModel(PendingModelFrom).Length == 0 && PendingModelFrom.Length > 0)
             { PendingModelFrom = ""; changed = true; }
-            changed |= CapAssign(PendingModel, 512, delegate(string v) { PendingModel = v; });
-            changed |= CapTrimAssign(PendingProviderFrom, 128, delegate(string v) { PendingProviderFrom = v; });
-            changed |= CapAssign(PendingModelFrom, 512, delegate(string v) { PendingModelFrom = v; });
-            changed |= CapAssign(PendingAgentMode, 32, delegate(string v) { PendingAgentMode = v; });
-            changed |= CapAssign(PendingAgentModeFrom, 32, delegate(string v) { PendingAgentModeFrom = v; });
-            changed |= CapAssign(PendingPrivacy, 32, delegate(string v) { PendingPrivacy = v; });
-            changed |= CapAssign(PendingPrivacyFrom, 32, delegate(string v) { PendingPrivacyFrom = v; });
-            changed |= CapTrimAssign(PreferredLocalProviderId, 128, delegate(string v) { PreferredLocalProviderId = v; });
+            changed |= TrimCapAssign(PreferredLocalProviderId, 128, delegate(string v) { PreferredLocalProviderId = v; });
             changed |= CapAssign(BusinessLocale, 512, delegate(string v) { BusinessLocale = v; });
-            changed |= CapAssign(CloudflareAccountId, 256, delegate(string v) { CloudflareAccountId = v; });
+            changed |= TrimCapAssign(CloudflareAccountId, 256, delegate(string v) { CloudflareAccountId = v; });
             changed |= CapEndpoint(CustomProvider);
             changed |= CapEndpoint(AgentRouter);
             changed |= NormalizeModels();
@@ -370,6 +420,28 @@ namespace OMNIX.Core.Settings
             return changed;
         }
 
+        // Bidi-override/isolate and control characters in
+        // prompt-riding or displayed settings (business locale,
+        // endpoint name/model, provider ids) spoof text and ride
+        // the prompt; only the model self-access path rejected
+        // them. ZWNJ/ZWJ are real Persian orthography and stay.
+        private static string StripBidiControls(string value)
+        {
+            if (value == null) return null;
+            var sb = new System.Text.StringBuilder(value.Length);
+            foreach (char c in value)
+            {
+                if (c < ' ' || c == '\u007F' ||
+                    (c >= '\u202A' && c <= '\u202E') ||
+                    (c >= '\u2066' && c <= '\u2069') ||
+                    c == '\u2060' || c == '\uFEFF' ||
+                    c == '\u061C' || c == '\u200E' || c == '\u200F')
+                    continue;
+                sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
         private static string CapString(string value, int max)
         {
             if (value == null || value.Length <= max) return value;
@@ -378,10 +450,24 @@ namespace OMNIX.Core.Settings
             return value.Substring(0, cut);
         }
 
+        // Provider/account/model ids are looked up verbatim (registry,
+        // Models map, privacy identity): surrounding whitespace from a
+        // hand-edited or synced file must not orphan the selection.
+        private static bool TrimCapAssign(string value, int max,
+            Action<string> assign)
+        {
+            string trimmed = value == null ? null
+                : StripBidiControls(value).Trim();
+            string capped = CapString(trimmed, max);
+            if (capped == value) return false;
+            assign(capped);
+            return true;
+        }
+
         private static bool CapAssign(string value, int max,
             Action<string> assign)
         {
-            string capped = CapString(value, max);
+            string capped = CapString(StripBidiControls(value), max);
             if (capped == value) return false;
             assign(capped);
             return true;
@@ -412,18 +498,26 @@ namespace OMNIX.Core.Settings
         {
             if (config == null) return false;
             bool changed = false;
-            // Trim paste padding like SavedModels entries: a padded
-            // model id (" model-a ") was sent verbatim and 404'd,
-            // while the catalog form of the same model worked.
-            string name = CapString((config.Name ?? "").Trim(), 128);
+            string name = CapString(config.Name == null ? null : StripBidiControls(config.Name).Trim(), 128);
             if (name != config.Name) { config.Name = name; changed = true; }
-            string url = CapString((config.BaseUrl ?? "").Trim(), 2048);
+            string url = CapString(config.BaseUrl == null ? null : config.BaseUrl.Trim(), 2048);
             if (url != config.BaseUrl) { config.BaseUrl = url; changed = true; }
-            string model = DropSecretModel(CapString((config.Model ?? "").Trim(), 512));
+            string model = CapString(config.Model == null ? null : StripBidiControls(config.Model).Trim(), 512);
             if (model != config.Model) { config.Model = model; changed = true; }
-            string apiType = CapString((config.ApiType ?? "").Trim(), 32);
+            string apiType = CapString(config.ApiType == null ? null : config.ApiType.Trim(), 32);
             if (apiType != config.ApiType) { config.ApiType = apiType; changed = true; }
             return changed;
+        }
+
+        // The 100-provider caps must never evict the selected (or
+        // pending-switch) provider's model entry: dropping the
+        // first keys lost the live selection to junk entries.
+        private bool IsPreservedProviderKey(string key)
+        {
+            return string.Equals(key, SelectedProviderId,
+                       StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(key, PendingProviderId,
+                       StringComparison.OrdinalIgnoreCase);
         }
 
         private bool NormalizeModels()
@@ -438,10 +532,10 @@ namespace OMNIX.Core.Settings
                 { changed = true; continue; }
                 string key = kv.Key.Trim();
                 if (key != kv.Key) changed = true;
-                // Trim the model id too: " model-a " stored verbatim
-                // never matched catalog/probe ids and read as a
-                // different (broken) selection.
-                string value = DropSecretModel(CapString((kv.Value ?? "").Trim(), 512));
+                // Trim like SavedModels: " model-a " is the same model
+                // everywhere, not a distinct broken selection.
+                string value = DropSecretModel(
+                    CapString((kv.Value ?? "").Trim(), 512));
                 if (value != (kv.Value ?? "")) changed = true;
                 string existing;
                 if (normalized.TryGetValue(key, out existing))
@@ -459,7 +553,8 @@ namespace OMNIX.Core.Settings
             {
                 var excess = new List<string>();
                 foreach (var key in normalized.Keys)
-                    if (excess.Count < normalized.Count - 100) excess.Add(key);
+                    if (excess.Count < normalized.Count - 100 &&
+                        !IsPreservedProviderKey(key)) excess.Add(key);
                 foreach (var key in excess) normalized.Remove(key);
                 changed = true;
             }
@@ -482,9 +577,9 @@ namespace OMNIX.Core.Settings
                 string key = kv.Key.Trim();
                 if (key != kv.Key) changed = true;
                 var entries = new List<string>();
-                // Model ids are case-sensitive on several providers:
-                // "Model-A" and "model-a" are distinct kept models,
-                // matching the ordinal catalog/pipeline dedup.
+                // Model ids are case-sensitive ("Model-A" and
+                // "model-a" can be distinct catalog entries); only the
+                // provider-id keys above compare case-insensitively.
                 var seen = new HashSet<string>(StringComparer.Ordinal);
                 if (kv.Value != null)
                     foreach (string entry in kv.Value)
@@ -521,7 +616,8 @@ namespace OMNIX.Core.Settings
             {
                 var excess = new List<string>();
                 foreach (var key in normalized.Keys)
-                    if (excess.Count < normalized.Count - 100) excess.Add(key);
+                    if (excess.Count < normalized.Count - 100 &&
+                        !IsPreservedProviderKey(key)) excess.Add(key);
                 foreach (var key in excess) normalized.Remove(key);
                 changed = true;
             }
@@ -531,29 +627,138 @@ namespace OMNIX.Core.Settings
             return changed;
         }
 
+        // Truncate a URL path before the first secret-bearing
+        // segment: key=value, credential-name:value, a value
+        // segment after a credential name (/token/<value>), or
+        // a key-like segment (sk-...). Ordinary tenant/version
+        // segments (/TenantA/v1) are untouched.
+        private static string CutCredentialPathSegments(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return path;
+            string[] segments = path.Split('/');
+            for (int i = 0; i < segments.Length; i++)
+            {
+                string seg = segments[i];
+                for (int pass = 0; pass < 3; pass++)
+                {
+                    string decoded;
+                    try { decoded = Uri.UnescapeDataString(seg); }
+                    catch { break; }
+                    if (decoded == seg) break;
+                    seg = decoded;
+                }
+                bool cut = seg.IndexOf('=') > 0 ||
+                    AiGateway.Http.ProviderProtocol
+                        .IsKeyLikeSegment(seg);
+                int colon = seg.IndexOf(':');
+                if (!cut && colon > 0)
+                    cut = AiGateway.Http.ProviderProtocol
+                        .IsCredentialSegmentName(
+                            seg.Substring(0, colon));
+                if (!cut && i + 1 < segments.Length &&
+                    segments[i + 1].Length > 0)
+                    cut = AiGateway.Http.ProviderProtocol
+                        .IsCredentialSegmentName(seg);
+                if (cut)
+                    return i == 0 ? "" :
+                        string.Join("/", segments, 0, i);
+            }
+            return path;
+        }
+
         private static bool SanitizeEndpointUrl(CustomProviderConfig config)
         {
             if (config == null || string.IsNullOrWhiteSpace(config.BaseUrl))
                 return false;
             string raw = config.BaseUrl.Trim();
+            string original = raw;
+            // Percent-encoded query/fragment delimiters (%3fkey=...,
+            // %23token=...) hide in the path: Uri.Query stays empty,
+            // so the secret persisted verbatim in plaintext settings.
+            // Cut at the encoded delimiter like a literal one.
+            int encodedCut = -1;
+            for (int i = 0; i + 2 < raw.Length; i++)
+            {
+                if (raw[i] != '%') continue;
+                // Skip %-encoding layers (%253f is a double-encoded
+                // '?', %252523 a triple-encoded '#'): one decode
+                // anywhere revives the delimiter and the secret
+                // after it persisted verbatim. A literal %25 not
+                // followed by an encoded delimiter stays.
+                // Pattern: '%' + ("25" per extra encoding layer)
+                // + delimiter hex (%3f, %253f, %252523).
+                int j = i + 1;
+                while (j + 1 < raw.Length &&
+                       string.Equals(raw.Substring(j, 2), "25",
+                           StringComparison.Ordinal))
+                    j += 2;
+                if (j + 1 >= raw.Length) continue;
+                string hex = raw.Substring(j, 2);
+                if (string.Equals(hex, "3f", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(hex, "23", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(hex, "3b", StringComparison.OrdinalIgnoreCase))
+                { encodedCut = i; break; }
+            }
+            // Cut, then KEEP sanitizing: returning here left
+            // user:pass@ in plaintext settings whenever an encoded
+            // delimiter was also present.
+            if (encodedCut >= 0)
+                raw = raw.Substring(0, encodedCut);
             Uri uri;
             if (!Uri.TryCreate(raw, UriKind.Absolute, out uri) ||
                 (uri.Scheme != Uri.UriSchemeHttp &&
                  uri.Scheme != Uri.UriSchemeHttps))
             {
-                // Unparseable/non-http endpoint kept for adapter
-                // validation — but an embedded credential in it
-                // (scheme://user:pass@host?api_key=...) must still
-                // never persist plaintext.
-                string stripped = StripEmbeddedUrlSecret(raw);
-                if (stripped == raw) return false;
+                // Adapter validation reports the bad URL, but a pasted
+                // secret must never persist just because the URL is
+                // malformed/non-http (ftp://user:pass@host?key=...,
+                // //user:pass@host, host/v1?api_key=...): strip
+                // query/fragment/userinfo textually, keep the rest as
+                // typed for the validation message.
+                string stripped = raw;
+                int cut = stripped.IndexOfAny(new[] { '?', '#', ';' });
+                if (cut >= 0) stripped = stripped.Substring(0, cut);
+                int authority = stripped.IndexOf("://",
+                    StringComparison.Ordinal);
+                int authStart = authority >= 0 ? authority + 3
+                    : stripped.StartsWith("//", StringComparison.Ordinal)
+                        ? 2 : 0;
+                int slash = stripped.IndexOf('/', authStart);
+                int authEnd = slash >= 0 ? slash : stripped.Length;
+                int at = -1;
+                for (int i = authStart; i < authEnd; i++)
+                    if (stripped[i] == '@') at = i;
+                if (at >= authStart)
+                    stripped = stripped.Substring(0, authStart) +
+                               stripped.Substring(at + 1);
+                int pathSlash = stripped.IndexOf('/', authStart);
+                if (pathSlash >= 0)
+                    stripped = stripped.Substring(0, pathSlash) +
+                        CutCredentialPathSegments(
+                            stripped.Substring(pathSlash));
+                if (stripped == original) return false;
                 config.BaseUrl = stripped;
                 return true;
             }
+            // A ;matrix-param (jsessionid=...) is a credential
+            // carrier like the query: cut it from the path too.
+            // So is a secret path segment (/v1/key=..., a value
+            // after /token/, an sk-... segment): it persisted
+            // verbatim in plaintext settings.
+            int semi = uri.AbsolutePath.IndexOf(';');
+            string path = semi >= 0
+                ? uri.AbsolutePath.Substring(0, semi)
+                : uri.AbsolutePath;
+            string cleanPath = CutCredentialPathSegments(path);
             if (string.IsNullOrEmpty(uri.UserInfo) &&
                 string.IsNullOrEmpty(uri.Query) &&
-                string.IsNullOrEmpty(uri.Fragment))
-                return false;
+                string.IsNullOrEmpty(uri.Fragment) && semi < 0 &&
+                cleanPath == uri.AbsolutePath)
+            {
+                if (raw == original) return false;
+                config.BaseUrl = raw;
+                return true;
+            }
             var clean = new UriBuilder(uri)
             {
                 UserName = "",
@@ -561,6 +766,7 @@ namespace OMNIX.Core.Settings
                 Query = "",
                 Fragment = ""
             };
+            clean.Path = cleanPath;
             config.BaseUrl = clean.Uri.ToString().TrimEnd('/');
             return true;
         }

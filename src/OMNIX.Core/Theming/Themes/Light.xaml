@@ -4,8 +4,8 @@
     <Color x:Key="C.Background">#FFFFFF</Color>
     <Color x:Key="C.Surface">#F2F2F7</Color>
     <Color x:Key="C.Foreground">#1B1D23</Color>
-    <!-- #626778: 4.99:1 on BubbleAi, 5.21:1 on Surface (was #6B7080 at 4.38:1 on BubbleAi) -->
-    <Color x:Key="C.ForegroundDim">#626778</Color>
+    <!-- #4E5464: 7.56:1 on white Background, 6.78:1 on Surface (was #626778 at 5.63:1, too faint at 11-12px) -->
+    <Color x:Key="C.ForegroundDim">#4E5464</Color>
     <Color x:Key="C.Accent">#0066CC</Color>
     <Color x:Key="C.AccentForeground">#FFFFFF</Color>
     <Color x:Key="C.Selection">#005FCC</Color>

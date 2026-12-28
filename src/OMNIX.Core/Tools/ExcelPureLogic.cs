@@ -107,11 +107,11 @@ namespace OMNIX.Core.Tools
                     throw new ArgumentException("design.columns must be an array.");
                 var printObj = designObj["print"] as JObject;
                 if (printObj != null)
-                    foreach (string key in new[] { "orientation", "repeatRows", "footer" })
-                        if (printObj[key] != null &&
-                            printObj[key].Type != JTokenType.String &&
-                            printObj[key].Type != JTokenType.Null)
-                            throw new ArgumentException("design.print." + key + " must be text.");
+                    // Canonicalise once (orientation case, repeatRows
+                    // shape, footer safety, fit bounds) so preview
+                    // and apply see the same print design.
+                    designObj["print"] = OMNIX.Core.Agent.Database
+                        .DesignSystem.ValidatePrintDesign(printObj);
             }
             if (plan["title"] != null && plan["title"].Type != JTokenType.Null && (plan["title"].Type != JTokenType.String || ((string)plan["title"]).Length > 200))
                 throw new ArgumentException("title must be text of at most 200 characters.");
@@ -211,8 +211,9 @@ namespace OMNIX.Core.Tools
             if (value.Type == JTokenType.Float)
             {
                 double number = Convert.ToDouble(value, CultureInfo.InvariantCulture);
-                if (double.IsNaN(number) || double.IsInfinity(number))
-                    throw new ArgumentException("Numbers must be finite.");
+                if (double.IsNaN(number) || double.IsInfinity(number) ||
+                    Math.Abs(number) > 9.99999999999999e307)
+                    throw new ArgumentException("Numbers must be finite and within Excel's range.");
                 return;
             }
 
@@ -369,6 +370,21 @@ namespace OMNIX.Core.Tools
             catch (ArgumentException) { return true; }
         }
 
+        private static bool HasLoneSurrogate(string text)
+        {
+            for (int i = 0; i < (text ?? "").Length; i++)
+            {
+                if (char.IsHighSurrogate(text[i]))
+                {
+                    if (i + 1 >= text.Length ||
+                        !char.IsLowSurrogate(text[i + 1])) return true;
+                    i++;
+                }
+                else if (char.IsLowSurrogate(text[i])) return true;
+            }
+            return false;
+        }
+
         private static void ValidateSheetName(string name)
         {
             if (string.IsNullOrWhiteSpace(name) || name.Length > 31 ||
@@ -379,7 +395,8 @@ namespace OMNIX.Core.Tools
                 name.Any(c => (c >= '\u202A' && c <= '\u202E') ||
                               (c >= '\u2066' && c <= '\u2069') ||
                               c == '\u200E' || c == '\u200F' ||
-                              c == '\u061C' || c == '\uFEFF') ||
+                              c == '\u061C' || c == '\uFEFF' || c == '\u00AD') ||
+                HasLoneSurrogate(name) ||
                 string.Equals(name.Trim(), "History", StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("Use a valid new worksheet name (1–31 characters).");
         }

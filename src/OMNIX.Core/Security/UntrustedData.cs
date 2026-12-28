@@ -30,14 +30,24 @@ namespace OMNIX.Core.Security
             // they carry no document meaning, so they never reach a prompt.
             // ZWNJ/ZWJ stay: Persian orthography needs them.
             var sb = new System.Text.StringBuilder(content.Length);
-            foreach (char c in content)
+            // Index loop with the (string,index) category overload:
+            // per-char category reports Surrogate for both halves of an
+            // astral format char (tag chars U+E0000-E007F), so invisible
+            // tag-encoded instruction text survived neutralization.
+            for (int i = 0; i < content.Length; i++)
             {
+                char c = content[i];
                 if (c == '\u200C' || c == '\u200D') { sb.Append(c); continue; }
                 // All other format characters (bidi controls, zero-width
                 // space/joiner tricks, soft hyphen, BOM, tag chars) can
                 // visually spoof the fence or hide text from review.
-                if (CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.Format)
+                if (CharUnicodeInfo.GetUnicodeCategory(content, i) ==
+                        UnicodeCategory.Format)
+                {
+                    if (char.IsHighSurrogate(c) && i + 1 < content.Length &&
+                        char.IsLowSurrogate(content[i + 1])) i++;
                     continue;
+                }
                 sb.Append(c);
             }
             string neutralized = RuleRegex.Replace(
@@ -66,8 +76,20 @@ namespace OMNIX.Core.Security
             if (string.IsNullOrEmpty(text)) return "?";
             if (maxChars < 1) maxChars = 1;
             var sb = new System.Text.StringBuilder();
-            foreach (char c in Neutralize(text))
-                sb.Append(char.IsControl(c) || c == '\r' || c == '\n' ? ' ' : c);
+            string neutral = Neutralize(text);
+            for (int i = 0; i < neutral.Length; i++)
+            {
+                char c = neutral[i];
+                // U+2028/U+2029/U+0085 are line breaks to prompt parsers
+                // but neither IsControl nor \r/\n: a crafted cell value
+                // broke onto a new system-prompt line posing as SYSTEM.
+                var category = CharUnicodeInfo.GetUnicodeCategory(neutral, i);
+                bool blank = char.IsControl(c) || c == '\r' || c == '\n' ||
+                    c == '\u0085' ||
+                    category == UnicodeCategory.LineSeparator ||
+                    category == UnicodeCategory.ParagraphSeparator;
+                sb.Append(blank ? ' ' : c);
+            }
             string name = sb.ToString().Trim();
             if (name.Length == 0) return "?";
             if (name.Length <= maxChars) return name;
@@ -75,6 +97,9 @@ namespace OMNIX.Core.Security
                 return TruncationMarker.Substring(0, maxChars);
             string kept = name.Substring(
                 0, maxChars - TruncationMarker.Length).TrimEnd();
+            // Never split a surrogate pair at the cap.
+            if (kept.Length > 0 && char.IsHighSurrogate(kept[kept.Length - 1]))
+                kept = kept.Substring(0, kept.Length - 1).TrimEnd();
             return kept + TruncationMarker;
         }
 
@@ -150,8 +175,27 @@ namespace OMNIX.Core.Security
             // sprinkled inside "ig<ZWSP>nore previous instructions" must not
             // evade detection. ZWNJ is kept (Persian word structure).
             var sb = new System.Text.StringBuilder(content.Length);
-            foreach (char c in content)
+            for (int i = 0; i < content.Length; i++)
             {
+                char c = content[i];
+                // Tag-encoded ASCII (U+E0020-E007E) decodes back to the
+                // plain phrase for detection; other astral format chars
+                // are dropped like their BMP counterparts.
+                if (char.IsHighSurrogate(c) && i + 1 < content.Length &&
+                    char.IsLowSurrogate(content[i + 1]))
+                {
+                    int codePoint = char.ConvertToUtf32(c, content[i + 1]);
+                    if (codePoint >= 0xE0020 && codePoint <= 0xE007E)
+                        sb.Append((char)(codePoint - 0xE0000));
+                    else if (CharUnicodeInfo.GetUnicodeCategory(content, i) !=
+                                 UnicodeCategory.Format)
+                    {
+                        sb.Append(c);
+                        sb.Append(content[i + 1]);
+                    }
+                    i++;
+                    continue;
+                }
                 if (c == '\u200B' || c == '\u200E' || c == '\u200F' || c == '\u061C' ||
                     c == '\uFEFF' || c == '\u00AD' || c == '\u0640') continue;
                 if (c >= '\u202A' && c <= '\u202E') continue;

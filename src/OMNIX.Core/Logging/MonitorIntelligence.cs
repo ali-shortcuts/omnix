@@ -127,6 +127,37 @@ namespace OMNIX.Core.Logging
                     @"\b(verified|outcome)\s*:\s*(false|ambiguous)\b") ||
                 System.Text.RegularExpressions.Regex.IsMatch(text,
                     @"\b(exceptioncount|exceptions|failedwrites|errorcount|error_count|failurecount|failure_count|failures|failed|errors|errorrate|error_rate|failurerate|failure_rate)\s*[:=]\s*\+?(?:0*[1-9]|0+\.0*[1-9])");
+            // verified=false / failedWrites>0 is ambiguous even
+            // with a success status (dual monitor must agree with
+            // OutcomeOf; Diagnose said verified_success).
+            // mon2207d26/mon0907d27: worst duplicate wins, shared
+            // write-evidence rule (signed/fractional forms).
+            bool unverifiedWrites =
+                RuntimeDiagnosticJournal
+                    .HasUnverifiedWriteEvidence(detail);
+            if (unverifiedWrites) ambiguousMarker = true;
+            // mon0937: an explicit recorded rootCause was hidden
+            // behind verified_success whenever the status read
+            // success. A real explicit cause outranks the success
+            // label; placeholders/secrets/page_setup_cosmetic do
+            // not. Ambiguity still wins over the explicit cause.
+            string explicitCause = RuntimeDiagnosticJournal
+                .ExtractDetailToken(detail, "rootCause");
+            if (!ambiguousMarker &&
+                !string.IsNullOrEmpty(explicitCause) &&
+                explicitCause.Length <= 100 &&
+                !IsPlaceholderCause(explicitCause) &&
+                !IsSecretShapedCause(explicitCause) &&
+                !string.Equals(explicitCause,
+                    "page_setup_cosmetic",
+                    StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(explicitCause,
+                    "verified_success",
+                    StringComparison.OrdinalIgnoreCase))
+                return D(explicitCause.ToLowerInvariant(),
+                    "explicit root cause recorded by the emitting particle; fix that stage and verify by read-back",
+                    RuntimeDiagnosticJournal.IsFailureStatus(status)
+                        ? "error" : "warning");
             if (RuntimeDiagnosticJournal.IsSuccessStatus(status) &&
                 !ambiguousMarker &&
                 !Contains(text, "outcome=failure",
@@ -143,7 +174,8 @@ namespace OMNIX.Core.Logging
                 return D("composition_spec", "fix exactly named primitive/field, recompile, record operation+entities+stages", "warning");
             // Ambiguous first: "unverified"/"incomplete" contain
             // "verified"/"complete" and must never diagnose as success.
-            if (RuntimeDiagnosticJournal.IsAmbiguousStatus(status) ||
+            if (unverifiedWrites ||
+                RuntimeDiagnosticJournal.IsAmbiguousStatus(status) ||
                 Contains(text, "outcome=ambiguous", "ambiguous",
                     "unverified", "verified=false", "uncertain",
                     "no_verified_progress", "final_before_readback",
@@ -201,7 +233,8 @@ namespace OMNIX.Core.Logging
                 return D("model_text_no_write", "text-protocol repair once, then deterministic composition; record exact model text in preview monitor", "warning");
             if (Contains(text, "badindex", "disp_e", "sheet missing", "sheet not found"))
                 return D("office_target_missing", "safe-find sheet/range, auto-suffix collision, reveal only after create", "error");
-            if (Contains(text, "tool_call", "valid tool", "runtime_failure"))
+            if (Contains(text, "tool_call", "tool_call_missing",
+                    "invalid_tool_call", "runtime_failure"))
                 return D("model_no_native_tools", "use text tool protocol / deterministic path; every connected model must work", "error");
             if (Contains(text, "badindex", "disp_e", "sheet_missing", "sheet_not_found", "reveal_failed"))
                 return D("office_target_missing", "safe-find sheet/range, auto-suffix collision, reveal only after create", "error");
@@ -235,10 +268,105 @@ namespace OMNIX.Core.Logging
             return D("unknown", "record exact error text, provider/model, phase, duration and last activity; compare monitor vs actual and add missing particle", "warning");
         }
 
+        private static bool IsPlaceholderCause(string cause)
+        {
+            string c = (cause ?? "").Trim().ToLowerInvariant();
+            return c == "unknown" || c == "none" || c == "other" ||
+                c == "n/a" || c == "na" || c == "null" ||
+                c == "recorded" || c == "general";
+        }
+
+        private static bool IsSecretShapedCause(string cause)
+        {
+            string c = (cause ?? "").ToLowerInvariant();
+            if (c.IndexOf("api_key", StringComparison.Ordinal) >= 0 ||
+                c.IndexOf("apikey", StringComparison.Ordinal) >= 0)
+                return true;
+            // mon1137: fc-<hex32> and BSA<31> are shape-gated
+            // (a plain fc-/bsa- token is a stage name, not a
+            // secret); the rest are distinctive prefixes.
+            if (c.StartsWith("fc-", StringComparison.Ordinal) &&
+                c.Length >= 35)
+            {
+                bool hex = true;
+                for (int i = 3; i < 35 && i < c.Length; i++)
+                    if (!Uri.IsHexDigit(c[i])) hex = false;
+                if (hex) return true;
+            }
+            if (c.StartsWith("bsa", StringComparison.Ordinal) &&
+                c.Length >= 27)
+                return true;
+            foreach (string prefix in new[]
+                     { "sk-", "sk_", "hf_", "hf-", "aiza", "xai-",
+                       "xai_", "gsk_", "ghp_", "github_pat_",
+                       "glpat-", "dop_v1_", "npm_", "akia", "xox",
+                       "nvapi-", "csk-", "pplx-", "r8_", "fw_",
+                       "aq.", "tvly-", "dapi", "bearer",
+                       "dp.pt.", "dp.st.", "dp.ct.", "pk-lf-",
+                       "pat-na1-", "pat-eu1-", "lin_api_", "ntn_",
+                       "pcsk_", "jina_", "apify_api_",
+                       "lsv2_pt_", "lsv2_sk_" })
+                if (c.StartsWith(prefix,
+                        StringComparison.Ordinal) &&
+                    c.Length >= prefix.Length + 10)
+                    return true;
+            return false;
+        }
+
+        // mon0837: substring matching diagnosed by name
+        // fragments: "unambiguous" as ambiguous,
+        // "bidirectional" as bidi, "timeout_ms=30000" config
+        // as a timeout, "no_timeout" as silence. A needle
+        // must sit on token boundaries (underscore counts),
+        // not carry a config-unit suffix, and not be negated.
         private static bool Contains(string text, params string[] needles)
         {
-            return needles.Any(n => text.IndexOf(n, StringComparison.Ordinal) >= 0);
+            foreach (string needle in needles)
+            {
+                int at = 0;
+                while (at <= text.Length - needle.Length)
+                {
+                    int found = text.IndexOf(needle, at,
+                        StringComparison.Ordinal);
+                    if (found < 0) break;
+                    int end = found + needle.Length;
+                    bool beforeOk = found == 0 ||
+                        !char.IsLetterOrDigit(text[found - 1]);
+                    bool afterOk = end >= text.Length ||
+                        !char.IsLetterOrDigit(text[end]);
+                    string tail = end < text.Length
+                        ? text.Substring(end,
+                            Math.Min(9, text.Length - end))
+                        : "";
+                    bool configSuffix =
+                        tail.StartsWith("_ms", StringComparison.Ordinal) ||
+                        tail.StartsWith("_seconds", StringComparison.Ordinal) ||
+                        tail.StartsWith("_secs", StringComparison.Ordinal) ||
+                        tail.StartsWith("_minutes", StringComparison.Ordinal) ||
+                        // mon0907: timeout_free / error_less
+                        // are reassurance, not the failure.
+                        tail.StartsWith("_free", StringComparison.Ordinal) ||
+                        tail.StartsWith("_less", StringComparison.Ordinal);
+                    string head = text.Substring(0, found);
+                    bool negated =
+                        head.EndsWith("no_", StringComparison.Ordinal) ||
+                        head.EndsWith("not_", StringComparison.Ordinal) ||
+                        head.EndsWith("without_", StringComparison.Ordinal) ||
+                        head.EndsWith("never_", StringComparison.Ordinal) ||
+                        head.EndsWith("non_", StringComparison.Ordinal) ||
+                        head.EndsWith("no-", StringComparison.Ordinal) ||
+                        head.EndsWith("not-", StringComparison.Ordinal) ||
+                        head.EndsWith("no ", StringComparison.Ordinal) ||
+                        head.EndsWith("not ", StringComparison.Ordinal);
+                    if (beforeOk && afterOk && !configSuffix &&
+                        !negated)
+                        return true;
+                    at = found + 1;
+                }
+            }
+            return false;
         }
+
 
         private static Diagnosis D(string cause, string next, string severity)
         {
@@ -253,7 +381,14 @@ namespace OMNIX.Core.Logging
             var counts = new Dictionary<string, int>();
             foreach (var e in events ?? Enumerable.Empty<string[]>())
             {
-                if (e == null || e.Length < 4) continue;
+                // Malformed rows are counted, not dropped: learned
+                // totals must reconcile with the input count.
+                if (e == null || e.Length < 4)
+                {
+                    int m; counts.TryGetValue("malformed_event", out m);
+                    counts["malformed_event"] = m + 1;
+                    continue;
+                }
                 string cause = Diagnose(e[0], e[1], e[2], e[3]).RootCause;
                 int n; counts.TryGetValue(cause, out n); counts[cause] = n + 1;
             }
@@ -267,7 +402,7 @@ namespace OMNIX.Core.Logging
             // Trace-carrying, token-safe detail (next-action free
             // text with ';'/'=' injected detail tokens), outcome
             // other so diagnosis never double-counts as a failure.
-            BugMonitor.RecordStructured(d.Severity, "monitor_intelligence",
+            BugMonitor.RecordStructured("info", "monitor_intelligence",
                 "diagnosis", d.RootCause,
                 "monitor diagnosis " + d.RootCause,
                 "diagnosisOf=" + (category ?? "unknown") +

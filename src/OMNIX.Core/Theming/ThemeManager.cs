@@ -76,8 +76,25 @@ namespace OMNIX.Core.Theming
                 {
                     if (key != null)
                     {
-                        object v = key.GetValue("AppsUseLightTheme");
-                        if (v is int) return ((int)v) == 0;
+                        // AppsUseLightTheme is primary; some
+                        // Windows builds / policies carry only
+                        // SystemUsesLightTheme, and the value is
+                        // not always a DWORD (REG_QWORD / string
+                        // from policy tooling). Reading only an
+                        // int Apps value kept System mode light
+                        // on a dark Windows. An unparsable primary
+                        // value (garbage string from policy
+                        // tooling) must fall through to the
+                        // secondary too, not just a missing one.
+                        bool dark;
+                        if (ThemeRegistryValue.TryReadLightTheme(
+                                key.GetValue("AppsUseLightTheme"),
+                                out dark))
+                            return dark;
+                        if (ThemeRegistryValue.TryReadLightTheme(
+                                key.GetValue("SystemUsesLightTheme"),
+                                out dark))
+                            return dark;
                     }
                 }
             }

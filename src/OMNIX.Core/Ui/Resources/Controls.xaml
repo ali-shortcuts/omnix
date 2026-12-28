@@ -81,6 +81,24 @@
             </Setter.Value>
         </Setter>
     </Style>
+    <!-- Read-only text surfaces (chat history, execution history,
+         reference text) are tab stops with no focus cue: the
+         read-only caret is hidden and BorderThickness is 0. -->
+    <Style TargetType="ScrollViewer">
+        <Setter Property="FocusVisualStyle">
+            <Setter.Value>
+                <Style>
+                    <Setter Property="Control.Template">
+                        <Setter.Value>
+                            <ControlTemplate>
+                                <Border BorderBrush="{DynamicResource B.Accent}" BorderThickness="2" Margin="-2" CornerRadius="3" />
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Style>
+            </Setter.Value>
+        </Setter>
+    </Style>
     <Style x:Key="OmnixComboItem" TargetType="ComboBoxItem">
         <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
         <Setter Property="Background" Value="{DynamicResource B.Surface}" />
@@ -200,6 +218,17 @@
         <Setter Property="Padding" Value="8,5" />
         <Setter Property="FontSize" Value="12.5" />
         <Setter Property="MaxWidth" Value="320" />
+        <!-- String content in a default TextBlock does not
+             wrap: MaxWidth clipped long exact-detail tooltips
+             (journal Before/After, template prompt) with no
+             ellipsis. Wrap inside the cap instead. -->
+        <Setter Property="ContentTemplate">
+            <Setter.Value>
+                <DataTemplate>
+                    <TextBlock Text="{Binding}" TextWrapping="Wrap" />
+                </DataTemplate>
+            </Setter.Value>
+        </Setter>
     </Style>
     <!-- Themed scrollbar: default WPF scrollbars are light system chrome
          in every theme, a bright stripe down the dark pane. System
@@ -275,6 +304,19 @@
          styles still win where a view names one. -->
     <Style TargetType="ComboBox" BasedOn="{StaticResource OmnixCombo}" />
     <Style TargetType="TextBox">
+        <Setter Property="FocusVisualStyle">
+            <Setter.Value>
+                <Style>
+                    <Setter Property="Control.Template">
+                        <Setter.Value>
+                            <ControlTemplate>
+                                <Border BorderBrush="{DynamicResource B.Accent}" BorderThickness="2" Margin="-2" CornerRadius="3" />
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Style>
+            </Setter.Value>
+        </Setter>
         <Setter Property="Background" Value="{DynamicResource B.Surface}" />
         <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
         <Setter Property="BorderBrush" Value="{DynamicResource B.Border}" />

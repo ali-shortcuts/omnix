@@ -147,6 +147,7 @@ namespace OMNIX.Core.Logging
         internal const int MaxLogLineChars = 20000;
         private static string _baseDir;
         private static bool _baseDirOverridden;
+        private static string _defaultBaseDir;
 
         // Sink-failure accounting (monitor backlog): a dropped log
         // line used to vanish with no visible trace -- TryAppend
@@ -223,6 +224,15 @@ namespace OMNIX.Core.Logging
         // BugMonitor.OverrideLogsDir. Production never sets this.
         internal static string OverrideBaseDir
         {
+            // Getter returns only an actual override (null
+            // when canonical), so save/restore in tests
+            // cannot pin the cached default as an override
+            // and split Logger from BugMonitor.LogsDir.
+            get
+            {
+                lock (Gate)
+                    return _baseDirOverridden ? _baseDir : null;
+            }
             set { lock (Gate) { _baseDir = value; _baseDirOverridden = value != null; } }
         }
 
@@ -249,8 +259,30 @@ namespace OMNIX.Core.Logging
             get
             {
                 lock (Gate)
-                    if (_baseDirOverridden && _baseDir != null)
+                {
+                    if (_baseDir != null && _baseDirOverridden)
                         return Path.Combine(_baseDir, "logs");
+                    // mon1337 crash: lanes that set the raw
+                    // _baseDir field by reflection bypassed
+                    // the override flag, so the journal went
+                    // to BugMonitor.LogsDir while the reader
+                    // looked under the pointed folder and
+                    // the whole suite died FileNotFound.
+                    // A non-default _baseDir is an override
+                    // however it was set; the cached default
+                    // (BaseDir getter) stays canonical.
+                    if (_baseDir != null)
+                    {
+                        if (_defaultBaseDir == null)
+                            _defaultBaseDir =
+                                OmnixDataPaths.LocalOmnixDir;
+                        if (!string.Equals(_baseDir,
+                                _defaultBaseDir,
+                                StringComparison.Ordinal))
+                            return Path.Combine(_baseDir,
+                                "logs");
+                    }
+                }
                 return BugMonitor.LogsDir;
             }
         }

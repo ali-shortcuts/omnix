@@ -40,7 +40,7 @@ namespace OMNIX.Core.Tools
             catch { /* unreadable settings: safe Plan default */ }
             return RequestMode.HasValue
                 ? AgentModePolicy.MoreRestrictive(RequestMode.Value, live)
-                : live;
+                : AgentModePolicy.NormalizeMode(live);
         }
 
         public Func<string, string> ConversationSearch { get; set; }
@@ -296,6 +296,12 @@ namespace OMNIX.Core.Tools
         // Action indicator: name the concrete target (sheet/range/slide) in the
         // local status line while the real Office selection follows it. Local
         // pane only; this label is never sent to a provider.
+        private static int PrivacyRank(Settings.PrivacyMode mode)
+        {
+            return mode == Settings.PrivacyMode.LocalOnly ? 2
+                : mode == Settings.PrivacyMode.AskBeforeSending ? 1 : 0;
+        }
+
         private static string TargetDetail(ToolCall call)
         {
             if (call == null) return "";
@@ -1569,36 +1575,42 @@ namespace OMNIX.Core.Tools
             }
             if (AgentModePolicy.IsToolBlocked(EffectiveMode(), call.Name))
                 return NotStarted(AgentModePolicy.BlockedText(call.Name));
-            // TOCTOU: the change was parsed/previewed against the
-            // settings at confirmation-open. If the user (or another
-            // host) changed provider/mode/privacy meanwhile, applying
-            // now would override that newer choice with a stale
-            // From snapshot. Abort and let the model re-propose.
-            string settingsNow = ModelSelfAccess.ReadSettings(settings,
+            // Settings may have tightened (another host/pane) while
+            // the confirmation dialog was open: confirming a stale
+            // preview must not undo that tightening. Re-read the
+            // Before snapshot and refuse if it moved.
+            string beforeNow = ModelSelfAccess.ReadSettings(settings,
                 id => Settings.SettingsManager.Instance.HasApiKey(id),
                 adapter != null ? adapter.Host.ToString() : "",
                 SkillSelectionGetter != null ? SkillSelectionGetter() : null);
-            if (!string.Equals(settingsNow, preview.Before,
-                    StringComparison.Ordinal))
+            bool staleSettingsConfirmation =
+                !string.Equals(beforeNow, preview.Before,
+                    StringComparison.Ordinal);
+            if (staleSettingsConfirmation)
             {
                 RuntimeDiagnosticJournal.Event("settings_change", call.Name,
                     "changed_during_confirmation", null, null,
                     "fields=" + string.Join(",", change.Fields.ToArray()));
-                return CancelledByUser(
-                    "OMNIX settings changed while the confirmation was open; the proposed change was NOT applied. Re-read the current settings and ask again if still needed.");
+                return NotStarted(
+                    "Settings changed while confirmation was open, so " +
+                    "this change was not applied. Review the current " +
+                    "settings and try again.");
             }
-            // Snapshot everything Apply can touch: a failed Save must
-            // roll back and report failure, never "applied+verified".
-            string beforePendingProvider = settings.PendingProviderId;
-            string beforePendingModel = settings.PendingModel;
-            string beforeLanguage = settings.UiLanguage;
+            // Snapshot everything Apply can touch: if persistence is
+            // refused (corrupt/future-schema file, lock timeout) the
+            // confirmed change must not stay live in this host while
+            // disk/other hosts keep the old (possibly tightened)
+            // values, and must not be reported as saved.
+            var beforePendingProvider = settings.PendingProviderId;
+            var beforePendingModel = settings.PendingModel;
+            var beforeLanguage = settings.UiLanguage;
             var beforeMode = settings.AgentMode;
-            int beforeDelay = settings.ExecutionStepDelayMs;
+            var beforeDelay = settings.ExecutionStepDelayMs;
             var beforeTheme = settings.Theme;
             var beforePrivacy = settings.Privacy;
-            bool beforeTeaching = settings.ExecutionTeachingMode;
+            var beforeTeaching = settings.ExecutionTeachingMode;
             var beforeVision = settings.VisionOverride;
-            string beforeLocale = settings.BusinessLocale;
+            var beforeLocale = settings.BusinessLocale;
             string beforeSkill = SkillSelectionGetter != null
                 ? SkillSelectionGetter() : null;
             ModelSelfAccess.Apply(change, settings, SkillSelectionSetter);
@@ -1608,22 +1620,34 @@ namespace OMNIX.Core.Tools
                 settings.PendingProviderId = beforePendingProvider;
                 settings.PendingModel = beforePendingModel;
                 settings.UiLanguage = beforeLanguage;
-                settings.AgentMode = beforeMode;
+                settings.AgentMode =
+                    AgentModePolicy.MoreRestrictive(beforeMode,
+                        Settings.SettingsManager.Instance.BaseAgentMode);
                 settings.ExecutionStepDelayMs = beforeDelay;
                 settings.Theme = beforeTheme;
-                settings.Privacy = beforePrivacy;
+                // Most restrictive of snapshot and disk base: a remote
+                // tightening merged during the failed save survives.
+                settings.Privacy = PrivacyRank(beforePrivacy) >=
+                        PrivacyRank(Settings.SettingsManager.Instance.BasePrivacy)
+                    ? beforePrivacy
+                    : Settings.SettingsManager.Instance.BasePrivacy;
                 settings.ExecutionTeachingMode = beforeTeaching;
-                settings.VisionOverride = beforeVision;
+                settings.VisionOverride =
+                    beforeVision == VisionOverride.No ||
+                    Settings.SettingsManager.Instance.BaseVisionOverride !=
+                        VisionOverride.No
+                        ? beforeVision
+                        : VisionOverride.No;
                 settings.BusinessLocale = beforeLocale;
                 if (change.HasSkill && SkillSelectionSetter != null)
                     SkillSelectionSetter(beforeSkill);
                 RuntimeDiagnosticJournal.Event("settings_change", call.Name,
-                    "save_failed", null, null,
+                    "save_failed_rolled_back", null, null,
                     "fields=" + string.Join(",", change.Fields.ToArray()));
                 return NotStarted(
-                    "SETTINGS ERROR: the change could not be saved, so " +
-                    "nothing was applied or verified. The previous " +
-                    "settings remain in effect.");
+                    "Settings could not be saved (the settings file " +
+                    "is locked or unreadable), so this change was " +
+                    "not applied; nothing was applied or verified.");
             }
             RuntimeDiagnosticJournal.Event("settings_change", call.Name,
                 "applied", null, null,
@@ -1832,8 +1856,12 @@ namespace OMNIX.Core.Tools
                 }
                 if (preview != null)
                 {
-                    preview.Safety = AgentModePolicy.IsHighRisk(call.Name, call.ArgumentsJson)
-                        ? WriteSafety.DestructiveExisting : WriteSafety.Routine;
+                    // Never downgrade an adapter-classified destructive
+                    // preview, and evidence-only (irreversible) writes
+                    // are destructive by definition.
+                    if (AgentModePolicy.IsHighRisk(call.Name, call.ArgumentsJson) ||
+                        ConfirmationPresentation.IsEvidenceOnly(preview))
+                        preview.Safety = WriteSafety.DestructiveExisting;
                     // Fill each language independently: an adapter that
                     // supplied only the Persian text must not have it
                     // overwritten by the English fallback (and vice
@@ -1853,6 +1881,9 @@ namespace OMNIX.Core.Tools
                     if (string.IsNullOrEmpty(preview.DetailsFa))
                         preview.DetailsFa = "قبل: " + (preview.Before ?? "") +
                             "\nبعد — تغییرات دقیق:\n" + (preview.After ?? "");
+                    // Evidence-only: visible irreversible warning in
+                    // the summary before any confirmation is shown.
+                    ConfirmationPresentation.ApplyIrreversibleWarning(preview);
                 }
                 RuntimeDiagnosticJournal.Event("write_preview_end", call.Name, "success",
                     RuntimeDiagnosticJournal.ElapsedMs(previewTimer), null, null);
@@ -1917,6 +1948,7 @@ namespace OMNIX.Core.Tools
 
             AgentMode modeBeforeConfirmation = EffectiveMode();
             bool confirmed;
+            AgentMode confirmationMode = EffectiveMode();
             long confirmationTimer = RuntimeDiagnosticJournal.StartTimer();
             RuntimeDiagnosticJournal.Event("write_confirmation", call.Name, "shown", null, null, null);
             // Activity must say confirmation_wait while the user
@@ -2010,15 +2042,18 @@ namespace OMNIX.Core.Tools
             // Yield to Office/WPF so the real selection/reveal can paint and Stop can run.
             await PaceAsync(adapter, ct).ConfigureAwait(true);
             EnsureRequestScope(ct);
-            // The pace/reveal window (250ms-5s) is after the
-            // confirmation tightening check: switching to Ask (or
-            // Full->Plan) during it must still stop the write.
-            if (ModeTightenedAfterConfirmation(modeBeforeConfirmation))
+            // Tightening Edit->Plan during confirmation/pace voids an
+            // auto-apply approval: Plan requires a preview the user
+            // never saw for this write.
+            if (AgentModePolicy.IsToolBlocked(EffectiveMode(), call.Name))
+                return NotStarted(AgentModePolicy.BlockedText(call.Name));
+            if (!AgentModePolicy.ConfirmationStillValid(confirmationMode,
+                    EffectiveMode(), call.Name, applyArguments))
             {
                 RuntimeDiagnosticJournal.Event("agent_mode", call.Name,
                     "mode_tightened_during_pace", null, null,
-                    "from=" + modeBeforeConfirmation);
-                return CancelledByUser("The agent mode was tightened before the change was applied; the change was NOT applied. Ask the user to confirm again under the current mode.");
+                    "from=" + confirmationMode);
+                return NotStarted("MODE TIGHTENED: the mode switched to Plan before this write applied, so it needs a preview confirmation first. Nothing was applied; ask the user to retry so the preview can be shown.");
             }
             long applyTimer = RuntimeDiagnosticJournal.StartTimer();
             RuntimeDiagnosticJournal.Event("write_apply_start", call.Name, "start", null, null, null);
@@ -2065,11 +2100,16 @@ namespace OMNIX.Core.Tools
                         RuntimeDiagnosticJournal.ElapsedMs(applyTimer), ex);
                 string partialNote = "PARTIAL APPLY: " + call.Name +
                     " failed during apply (" + ex.Message + "). Some or all of the change " +
-                    "may already be in the document and was recorded in the undo journal. " +
+                    "may already be in the document. " +
                     "Inspect the exact target before retrying; do not replay an additive " +
                     "write (slide/paragraph/table creation) or it will duplicate content.";
                 var partialEntry = JournalApplied(adapter, call.Name, applyArguments,
                     preview, null, null, partialNote);
+                // Never claim journalled when the append failed.
+                partialNote += partialEntry != null && partialEntry.Persisted
+                    ? " It was recorded in the undo journal."
+                    : " WARNING: it was NOT journalled (journal save " +
+                      "failed); Reject is unavailable after restart.";
                 // Return counted applied-failure, never rethrow:
                 // the dispatch catch converted the throw to a
                 // zero-count Fail, so the gateway classified it
@@ -2123,11 +2163,17 @@ namespace OMNIX.Core.Tools
             // stopped at 2 instead of the bounded 4).
             bool postconditionsPassed = verification != null &&
                 verification.IndexOf("POSTCONDITIONS PASSED", StringComparison.Ordinal) >= 0;
+            string journalWarning = entry != null && entry.Persisted
+                ? ""
+                : "\nWARNING: this change was NOT journalled (journal " +
+                  "save failed); Accept/Reject review is unavailable " +
+                  "after restart. Tell the user.";
             var applied = postconditionsFailed
-                ? ToolResult.Fail("CHANGE APPLIED, POSTCONDITIONS FAILED. " + hint + citationLine + "\n" + verification)
+                ? ToolResult.Fail("CHANGE APPLIED, POSTCONDITIONS FAILED. " + hint + citationLine + "\n" + verification + journalWarning)
                 : ToolResult.Ok("CHANGE APPLIED. " + hint + citationLine + "\n" + verification +
                     (postconditionsPassed ? "" :
-                        "\nNot yet verified: read back the affected Office state before claiming completion."), hint);
+                        "\nNot yet verified: read back the affected Office state before claiming completion.") +
+                    journalWarning, hint);
             applied.AppliedWrites = 1;
             applied.VerifiedWrites = postconditionsPassed ? 1 : 0;
             applied.FailedWrites = postconditionsFailed ? 1 : 0;
@@ -2165,7 +2211,19 @@ namespace OMNIX.Core.Tools
 
             List<string> errors;
             DatabaseSpec spec;
-            string template = (string)args["template"];
+            // {"template":{"name":"school"}} / {"template":123}
+            // threw InvalidCastException from the (string) cast
+            // instead of a repair hint the model can act on.
+            var templateToken = args["template"];
+            if (templateToken != null &&
+                templateToken.Type != JTokenType.Null &&
+                templateToken.Type != JTokenType.String)
+                return SpecFailure("SPEC ERRORS:\n- template must be a " +
+                    "JSON string such as \"fuel_station\", or omit it " +
+                    "and send {\"spec\":{...}}.");
+            string template = templateToken == null ||
+                templateToken.Type == JTokenType.Null
+                ? null : (string)templateToken;
             if (!string.IsNullOrWhiteSpace(template))
             {
                 // Intent cross-check: a weak model can pick a valid but
@@ -2270,13 +2328,37 @@ namespace OMNIX.Core.Tools
                 }
             }
 
-            string suffix = (string)args["sheetSuffix"];
+            var suffixToken = args["sheetSuffix"];
+            if (suffixToken != null &&
+                suffixToken.Type != JTokenType.Null &&
+                suffixToken.Type != JTokenType.String)
+                return SpecFailure("sheetSuffix must be a JSON string.");
+            string suffix = suffixToken == null ||
+                suffixToken.Type == JTokenType.Null
+                ? null : ((string)suffixToken).TrimEnd();
             if (!string.IsNullOrWhiteSpace(suffix))
             {
                 if (suffix.Length > 8 || suffix.Any(char.IsControl))
                     return SpecFailureCharged(call, "sheetSuffix must be at most 8 characters.");
                 foreach (var entity in spec.Entities) entity.Sheet = TruncateSheet(entity.Sheet, suffix);
                 if (spec.Summary != null) spec.Summary.Sheet = TruncateSheet(spec.Summary.Sheet, suffix);
+                // Length/control was the only gate: " [x]", "/2026",
+                // " '" or a bidi override built invalid sheet names
+                // discovered mid-build, and a suffix could rename a
+                // sheet to Excel's reserved "History". Validate the
+                // resulting names exactly as spec sheets are
+                // validated, before any preview or write.
+                var suffixed = spec.Entities.Select(e => e.Sheet).ToList();
+                if (spec.Summary != null) suffixed.Add(spec.Summary.Sheet);
+                foreach (string sheet in suffixed)
+                    if (!DatabaseSpecParser.IsValidSheetName(sheet) ||
+                        string.Equals(sheet, "History",
+                            StringComparison.OrdinalIgnoreCase))
+                        return SpecFailure("sheetSuffix \"" + suffix +
+                            "\" makes the sheet name \"" + sheet +
+                            "\" invalid (1-31 chars, none of : \\ / ? * [ ] |, " +
+                            "no trailing apostrophe, not \"History\"). " +
+                            "Use a plain suffix such as \" 2026\".");
             }
 
             var inspector = adapter as Agent.IPlanTargetInspectionHost;
@@ -2351,10 +2433,6 @@ namespace OMNIX.Core.Tools
             if (WriteConfirmation == null)
                 return NotStarted("Write confirmation dialog is unavailable; database was NOT built.");
             bool confirmed;
-            // Capture BEFORE confirmation (ordinary writes/settings
-            // already do): reading it after let a Full->Plan
-            // tightening during the auto-approve/confirmation window
-            // read as "confirmed under Plan" and skip Plan preview.
             AgentMode modeBeforeDbConfirmation = EffectiveMode();
             RuntimeDiagnosticJournal.Event("write_confirmation", ToolNames.BuildDatabase,
                 "shown", null, null, "stages=" + plan.Stages.Count +
@@ -2468,7 +2546,18 @@ namespace OMNIX.Core.Tools
                         ok ? "plan_tightened_remaining_approved"
                            : "plan_tightened_remaining_cancelled",
                         null, null, "stage=" + stage.Id);
-                    if (ok) remainingStagesConfirmed = true;
+                    if (ok)
+                    {
+                        remainingStagesConfirmed = true;
+                        // The remaining stages were just confirmed
+                        // under the tightened mode: Apply's
+                        // ConfirmationStillValid check must judge
+                        // against this confirmation, not the
+                        // original Edit one it replaced, or it
+                        // would stop the build the user just
+                        // re-approved.
+                        confirmedMode = EffectiveMode();
+                    }
                     return ok;
                 },
                 EnsureScope = () => EnsureRequestScope(ct),
@@ -2545,6 +2634,13 @@ namespace OMNIX.Core.Tools
                             ToolNames.BuildDatabase))
                         throw new OperationCanceledException(
                             "Agent mode switched to Ask during the database build; remaining stages were not applied.");
+                    // Edit->Plan tightening mid-build voids the
+                    // auto-apply approval for remaining stages.
+                    if (!AgentModePolicy.ConfirmationStillValid(
+                            confirmedMode, EffectiveMode(),
+                            ToolNames.BuildDatabase, call.ArgumentsJson))
+                        throw new OperationCanceledException(
+                            "Agent mode switched to Plan during the database build; remaining stages need a preview confirmation and were not applied.");
                     adapter.ApplyWrite(stage.Tool, currentStageCall.ArgumentsJson);
                 },
                 OnStageEnd = (stage, elapsedMs, outcome) =>
@@ -2687,15 +2783,21 @@ namespace OMNIX.Core.Tools
                 result.ContentForModel += "\nCosmetic/verification warnings (database functional and verified): " +
                     string.Join("; ", run.Warnings.ToArray());
             result.Citations = citations;
+            var builtSnapshot = new JournalSnapshot
+            {
+                Kind = JournalRevertKind.ExcelNewSheets,
+                Sheets = plan.Sheets.ToList(),
+                SheetMarkers = JournalSnapshot.SheetMarkersFor(
+                    plan.Sheets.ToList())
+            };
+            // Content hashes: Reject must not delete user rows
+            // entered on the built sheets after this build.
+            var excelAdapter = adapter as ExcelHostAdapter;
+            if (excelAdapter != null)
+                excelAdapter.StampSheetContentHashes(builtSnapshot);
+            else builtSnapshot.Truncated = true;
             result.JournalEntry = JournalApplied(adapter, ToolNames.BuildDatabase,
-                call.ArgumentsJson, preview, citations,
-                new JournalSnapshot
-                {
-                    Kind = JournalRevertKind.ExcelNewSheets,
-                    Sheets = plan.Sheets.ToList(),
-                    SheetMarkers = JournalSnapshot.SheetMarkersFor(
-                        plan.Sheets.ToList())
-                });
+                call.ArgumentsJson, preview, citations, builtSnapshot);
             return result;
         }
 
@@ -2725,7 +2827,16 @@ namespace OMNIX.Core.Tools
             int room = Math.Max(1, 31 - suffix.Length);
             string baseName = (name ?? "").TrimEnd();
             if (baseName.Length > room)
-                baseName = baseName.Substring(0, room).TrimEnd();
+            {
+                baseName = baseName.Substring(0, room);
+                // Never split an astral character: a dangling high
+                // surrogate made the suffixed name invalid text
+                // Excel/COM cannot store.
+                if (baseName.Length > 0 &&
+                    char.IsHighSurrogate(baseName[baseName.Length - 1]))
+                    baseName = baseName.Substring(0, baseName.Length - 1);
+                baseName = baseName.TrimEnd();
+            }
             return baseName + suffix;
         }
 
@@ -2849,6 +2960,12 @@ namespace OMNIX.Core.Tools
             if (!string.IsNullOrEmpty(spec.Title))
                 monitorFailure = monitorFailure.Replace(spec.Title, "[title]");
             monitorFailure = monitorFailure.Replace(";", ",");
+            // Cap without splitting an astral pair into a lone
+            // surrogate in the monitor detail.
+            if (monitorFailure.Length > 300)
+                monitorFailure = monitorFailure.Substring(0,
+                    char.IsHighSurrogate(monitorFailure[299])
+                        ? 299 : 300);
             RuntimeDiagnosticJournal.Event("database_apply", ToolNames.BuildDatabase,
                 "incomplete_visible", null, null,
                 "stages=" + completed + "/" + plan.Stages.Count +
@@ -2859,8 +2976,7 @@ namespace OMNIX.Core.Tools
                     ";failedStageId=" + (run.FailedStageId ??
                         (run.WarningStageIds.Count > 0
                             ? run.WarningStageIds[0] : "unknown"))) +
-                ";failure=" + monitorFailure
-                    .Substring(0, Math.Min(300, monitorFailure.Length)));
+                ";failure=" + monitorFailure);
             int verifiedStages = run != null ? run.Verified : completed;
             var result = ToolResult.Fail("DATABASE BUILD INCOMPLETE: " + verifiedStages + "/" + plan.Stages.Count +
                 " stages verified (" + applied + " applied) before stopping. " + failure +
@@ -2883,11 +2999,11 @@ namespace OMNIX.Core.Tools
             result.UserTextEn = createdAny
                 ? "The database build stopped partway: " + applied + " of " +
                   plan.Stages.Count + " steps done. The sheets already created are still in the file — check them or use Reject to remove them, then try again."
-                : "The database build didn't finish and nothing was created. Try again with clearer instructions.";
+                : "The database build didn't finish and nothing was created. Try again.";
             result.UserTextFa = createdAny
                 ? "ساخت دیتابیس نیمه‌کاره ماند: " + applied + " از " +
                   plan.Stages.Count + " مرحله انجام شد. شیت‌های ساخته‌شده در فایل باقی مانده‌اند؛ آن‌ها را بررسی کنید یا با «رد کردن» برگردانید، بعد دوباره تلاش کنید."
-                : "ساخت دیتابیس کامل نشد و چیزی ساخته نشد. با توضیح روشن‌تر دوباره تلاش کنید.";
+                : "ساخت دیتابیس کامل نشد و چیزی ساخته نشد. دوباره تلاش کنید.";
             result.ResultSummaryEn = result.UserTextEn;
             result.ResultSummaryFa = result.UserTextFa;
             // Partial builds are journalled too: Reject deletes exactly the
@@ -2911,6 +3027,19 @@ namespace OMNIX.Core.Tools
                     createdSheets.Add(failed.RevealSheet);
             }
             if (createdSheets.Count > 0)
+            {
+                var partialSnapshot = new JournalSnapshot
+                {
+                    Kind = JournalRevertKind.ExcelNewSheets,
+                    Sheets = createdSheets,
+                    SheetMarkers = JournalSnapshot.SheetMarkersFor(
+                        createdSheets)
+                };
+                var partialExcel = adapter as ExcelHostAdapter;
+                if (partialExcel != null)
+                    partialExcel.StampSheetContentHashes(
+                        partialSnapshot);
+                else partialSnapshot.Truncated = true;
                 result.JournalEntry = JournalApplied(adapter, ToolNames.BuildDatabase,
                     "{}", new WritePreview
                     {
@@ -2919,14 +3048,8 @@ namespace OMNIX.Core.Tools
                         Before = "Existing worksheets remain unchanged.",
                         After = "Partial build: sheets created: " + string.Join(", ", createdSheets),
                         TargetLabel = string.Join(", ", createdSheets)
-                    }, citations,
-                    new JournalSnapshot
-                    {
-                        Kind = JournalRevertKind.ExcelNewSheets,
-                        Sheets = createdSheets,
-                        SheetMarkers = JournalSnapshot.SheetMarkersFor(
-                            createdSheets)
-                    });
+                    }, citations, partialSnapshot);
+            }
             return result;
         }
 
@@ -2977,6 +3100,7 @@ namespace OMNIX.Core.Tools
                     entry.TargetLabel = entry.Citations[0].Format(false);
                 ChangeJournalStore.Prepare(entry);
                 bool persisted = ChangeJournalStore.Default.Append(entry);
+                entry.Persisted = persisted;
                 RuntimeDiagnosticJournal.Event("change_journal", toolName,
                     persisted ? "journalled" : "journal_failed", null, null,
                     "host=" + entry.Host + ";reversible=" + entry.Reversible);

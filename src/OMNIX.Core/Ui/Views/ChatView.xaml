@@ -611,7 +611,7 @@
                        AutomationProperties.Name="{DynamicResource S.Chat.AttachedImage}"
                        AutomationProperties.AutomationId="OMNIX.PendingImage" />
                 <TextBlock x:Name="PendingImageLabel" Text="{DynamicResource S.Chat.AttachedImage}"
-                           FontSize="11" VerticalAlignment="Center" Margin="6,0,6,0"
+                           FontSize="12" VerticalAlignment="Center" Margin="6,0,6,0"
                            Foreground="{DynamicResource B.ForegroundDim}" />
                 <Button x:Name="RemovePendingImage" Style="{StaticResource MiniButton}"
                         AutomationProperties.AutomationId="OMNIX.RemovePendingImageButton"
@@ -699,7 +699,7 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="ExecutionElapsed" Grid.Column="0" FontSize="11"
+                        <TextBlock x:Name="ExecutionElapsed" Grid.Column="0" FontSize="12"
                                    Foreground="{DynamicResource B.ForegroundDim}"
                                    VerticalAlignment="Center" Margin="2,0,2,0"
                                    AutomationProperties.AutomationId="OMNIX.ExecutionElapsed"
@@ -745,12 +745,12 @@
                             <TextBlock x:Name="InlineConfirmSummary" FontSize="11.5" TextWrapping="Wrap" MaxHeight="72" TextTrimming="CharacterEllipsis"
                                        Foreground="{DynamicResource B.Foreground}" Margin="0,3,0,0"
                                        AutomationProperties.AutomationId="OMNIX.InlineConfirmSummary" />
-                            <TextBlock x:Name="InlineConfirmUndo" FontSize="11" TextWrapping="Wrap" MaxHeight="34" TextTrimming="CharacterEllipsis"
+                            <TextBlock x:Name="InlineConfirmUndo" FontSize="12" TextWrapping="Wrap" MaxHeight="34" TextTrimming="CharacterEllipsis"
                                        Foreground="{DynamicResource B.ForegroundDim}" Margin="0,3,0,0" />
                             <Expander x:Name="InlineConfirmDetailsExpander" Header="{DynamicResource S.Dialog.Details}"
-                                      FontSize="11" Foreground="{DynamicResource B.ForegroundDim}" Margin="0,4,0,0">
+                                      FontSize="12" Foreground="{DynamicResource B.ForegroundDim}" Margin="0,4,0,0">
                                 <TextBox x:Name="InlineConfirmDetails" IsReadOnly="True" TextWrapping="Wrap"
-                                         MaxHeight="72" VerticalScrollBarVisibility="Auto" FontSize="11"
+                                         MaxHeight="72" VerticalScrollBarVisibility="Auto" FontSize="12"
                                          SelectionBrush="{DynamicResource B.Accent}" SelectionTextBrush="{DynamicResource B.AccentForeground}" SelectionOpacity="1"
                                          Background="Transparent" Foreground="{DynamicResource B.Foreground}"
                                          BorderThickness="0"
@@ -834,9 +834,9 @@
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <TextBlock Grid.Column="0" Text="{DynamicResource S.Chat.ContextSee}"
-                           FontSize="11" Foreground="{DynamicResource B.ForegroundDim}"
-                           VerticalAlignment="Center" Margin="3,0,3,0" />
-                <TextBlock x:Name="ContextText" Grid.Column="1" Text="—" FontSize="11"
+                           FontSize="12" Foreground="{DynamicResource B.ForegroundDim}"
+                           VerticalAlignment="Center" Margin="0,0,5,0" />
+                <TextBlock x:Name="ContextText" Grid.Column="1" Text="—" FontSize="12"
                            AutomationProperties.AutomationId="OMNIX.ContextText"
                            Foreground="{DynamicResource B.ForegroundDim}" TextTrimming="CharacterEllipsis"
                            VerticalAlignment="Center" />

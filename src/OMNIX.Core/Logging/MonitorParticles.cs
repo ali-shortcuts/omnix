@@ -152,8 +152,11 @@ namespace OMNIX.Core.Logging
                         : name;
                 case Double:
                     double d;
+                    // Exact typed value: "0.###" recorded a
+                    // 54.1234 margin as 54.123, so the monitor
+                    // disagreed with what was really applied.
                     return TryDouble(value, out d)
-                        ? d.ToString("0.###", CultureInfo.InvariantCulture)
+                        ? d.ToString("R", CultureInfo.InvariantCulture)
                         : "unknown";
                 case Range:
                     string r = NormalizeRange(value);
@@ -179,16 +182,59 @@ namespace OMNIX.Core.Logging
         {
             string s = value == null ? "" : value.ToString().Trim();
             if (s.Length == 0) return "";
-            var parts = s.Split(',');
-            for (int i = 0; i < parts.Length; i++)
+            // Multi-area print areas read back per area with a
+            // sheet prefix each ("'S'!$A$1:$B$2,'S'!$D$1:$E$2").
+            // Taking the text after the LAST '!' kept only the
+            // final area: an extra area verified as absent and a
+            // correct multi-area read-back mismatched. Normalise
+            // every area; commas inside a quoted sheet name are
+            // not area separators.
+            var areas = new List<string>();
+            int start = 0;
+            bool inQuotes = false;
+            for (int i = 0; i <= s.Length; i++)
             {
-                string part = parts[i].Trim();
-                int bang = part.LastIndexOf('!');
-                if (bang >= 0) part = part.Substring(bang + 1);
-                parts[i] = LogRedactor.RemoveChars(part, '$', ' ', '\'')
-                    .ToUpperInvariant();
+                if (i < s.Length && s[i] == '\'')
+                {
+                    if (inQuotes && i + 1 < s.Length &&
+                        s[i + 1] == '\'') { i++; continue; }
+                    inQuotes = !inQuotes;
+                    continue;
+                }
+                if (i == s.Length || (s[i] == ',' && !inQuotes))
+                {
+                    areas.Add(NormalizeArea(
+                        s.Substring(start, i - start)));
+                    start = i + 1;
+                }
             }
-            return string.Join(",", parts);
+            return string.Join(",", areas.ToArray());
+        }
+
+        private static string NormalizeArea(string area)
+        {
+            string s = area.Trim();
+            if (s.StartsWith("'", StringComparison.Ordinal))
+            {
+                // Quoted sheet name may itself contain ! or , :
+                // strip through its closing quote + '!'.
+                for (int i = 1; i < s.Length; i++)
+                {
+                    if (s[i] != '\'') continue;
+                    if (i + 1 < s.Length && s[i + 1] == '\'')
+                    { i++; continue; }
+                    if (i + 1 < s.Length && s[i + 1] == '!')
+                        s = s.Substring(i + 2);
+                    break;
+                }
+            }
+            else
+            {
+                int bang = s.IndexOf('!');
+                if (bang >= 0) s = s.Substring(bang + 1);
+            }
+            return s.Replace("$", "").Replace(" ", "")
+                .ToUpperInvariant();
         }
 
         private static bool TryBool(object value, out bool result)
@@ -196,7 +242,11 @@ namespace OMNIX.Core.Logging
             result = false;
             if (value is bool) { result = (bool)value; return true; }
             long n;
-            if (TryInt(value, out n)) { result = n != 0; return true; }
+            // Only the real tri-state spellings: Word -1/0,
+            // Excel 1/0. Any other number (2, 0.5) is not a bool
+            // read-back and must not verify as true.
+            if (TryInt(value, out n) && (n == -1 || n == 0 || n == 1))
+            { result = n != 0; return true; }
             bool parsed;
             if (value != null &&
                 bool.TryParse(value.ToString(), out parsed))
@@ -213,19 +263,30 @@ namespace OMNIX.Core.Logging
         private static bool TryInt(object value, out long result)
         {
             result = 0;
-            if (value == null) return false;
-            // Convert.ToInt64 ROUNDS: fractional COM read-backs
-            // (1.6 for expected 2, 0.6 for true, 85.6 zoom) were
-            // certified readback_verified. Exact typed comparison
-            // requires an integral value.
-            if (value is double || value is float ||
-                value is decimal)
+            if (value == null || value is bool) return false;
+            // Convert.ToInt64 rounds: a 1.5/1.9 read-back matched
+            // an expected 2. Only integral values are int/enum
+            // read-backs. mon1407: decimal through double lost
+            // identity past 2^53; compare/cast natively.
+            if (value is decimal)
             {
-                double d = Convert.ToDouble(value,
-                    CultureInfo.InvariantCulture);
-                if (double.IsNaN(d) || double.IsInfinity(d) ||
+                decimal m = (decimal)value;
+                if (m != decimal.Truncate(m) ||
+                    m < long.MinValue || m > long.MaxValue)
+                    return false;
+                result = (long)m;
+                return true;
+            }
+            if (value is double || value is float)
+            {
+                double d;
+                // mon1407: (double)long.MaxValue is exactly 2^63,
+                // so d > long.MaxValue passed for 2^63 and the
+                // cast wrapped to long.MinValue.
+                if (!TryDouble(value, out d) ||
                     d != Math.Truncate(d) ||
-                    d < long.MinValue || d > long.MaxValue)
+                    d < -9223372036854775808.0 ||
+                    d >= 9223372036854775808.0)
                     return false;
                 result = (long)d;
                 return true;
@@ -315,7 +376,13 @@ namespace OMNIX.Core.Logging
                     return valueType == "integer" ||
                         (valueType == "string" && stringLength <= 60);
                 case PageSetupValue.Range:
+                    // Multi-area print areas run past 200 chars.
+                    return valueType == "string" &&
+                           stringLength <= 1000;
                 case PageSetupValue.Text:
+                    // Excel's own header/footer section cap.
+                    return valueType == "string" &&
+                           stringLength <= 255;
                 case PageSetupValue.Str:
                     return valueType == "string" &&
                            stringLength <= 200;
@@ -371,15 +438,39 @@ namespace OMNIX.Core.Logging
             string sheet, string range, string capability,
             bool explicitRequest, IList<PageSetupSpec> specs)
         {
-            if (specs == null || specs.Count == 0) return true;
+            if (specs == null || specs.Count == 0)
+            {
+                // An explicit request that resolved to zero
+                // properties (e.g. every argument JSON null) used
+                // to report success while changing nothing.
+                // Cosmetic groups still warning-continue.
+                if (explicitRequest)
+                    throw new InvalidOperationException(
+                        "PageSetup request named no property to set; " +
+                        "nothing was changed.");
+                return true;
+            }
             var snapshot = new object[specs.Count];
             var snapshotted = new bool[specs.Count];
             var applied = new bool[specs.Count];
             long groupStart = RuntimeDiagnosticJournal.StartTimer();
+            var attempted = new bool[specs.Count];
 
             for (int i = 0; i < specs.Count; i++)
             {
                 PageSetupSpec spec = specs[i];
+                if (spec == null || spec.Read == null ||
+                    spec.Write == null)
+                {
+                    // A null entry died inside Particle on
+                    // spec.Property, escaping as a raw NRE instead
+                    // of the guard's fail-closed result.
+                    if (explicitRequest)
+                        throw new InvalidOperationException(
+                            "PageSetup spec is missing its read/write " +
+                            "delegates; nothing was changed.");
+                    return false;
+                }
                 try
                 {
                     snapshot[i] = spec.Read();
@@ -413,6 +504,7 @@ namespace OMNIX.Core.Logging
                     ";before=" + PageSetupValue.Format(
                         snapshot[i], spec.Kind), null);
                 long writeStart = RuntimeDiagnosticJournal.StartTimer();
+                attempted[i] = true;
                 try
                 {
                     spec.Write(spec.Expected);
@@ -433,7 +525,7 @@ namespace OMNIX.Core.Logging
                         ";rootCause=page_setup_apply_failed", ex);
                     bool rolled = Rollback(tool, stage, sheet, range,
                         capability, explicitRequest, specs, snapshot,
-                        snapshotted, applied);
+                        snapshotted, attempted);
                     if (explicitRequest)
                     {
                         if (!rolled)
@@ -497,7 +589,7 @@ namespace OMNIX.Core.Logging
             }
             bool rolledBack = Rollback(tool, stage, sheet, range,
                 capability, explicitRequest, specs, snapshot,
-                snapshotted, applied);
+                snapshotted, attempted);
             if (explicitRequest)
                 throw new InvalidOperationException(
                     "PageSetup read-back verification failed: " +
@@ -511,15 +603,16 @@ namespace OMNIX.Core.Logging
         private static bool Rollback(string tool, string stage,
             string sheet, string range, string capability,
             bool explicitRequest, IList<PageSetupSpec> specs,
-            object[] snapshot, bool[] snapshotted, bool[] applied)
+            object[] snapshot, bool[] snapshotted, bool[] attempted)
         {
             bool ok = true;
             for (int i = specs.Count - 1; i >= 0; i--)
             {
-                // Only applied specs roll back: rewriting untouched
-                // properties could itself fail/change state and
-                // falsely report rollback evidence for them.
-                if (!snapshotted[i] || !applied[i]) continue;
+                // Only what was attempted can need restoring:
+                // rewriting an unattempted property (e.g. a
+                // FitToPagesTall Excel rejects) turned a clean
+                // partial failure into a rollback failure.
+                if (!snapshotted[i] || !attempted[i]) continue;
                 PageSetupSpec spec = specs[i];
                 Particle(tool, stage, sheet, range, capability,
                     explicitRequest, spec, "rollback_attempted",

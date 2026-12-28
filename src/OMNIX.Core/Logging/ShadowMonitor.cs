@@ -106,7 +106,26 @@ namespace OMNIX.Core.Logging
                     foreach (JObject ev in batch)
                     {
                         if (ev == null) continue;
-                        var copy = (JObject)RedactToken(ev.DeepClone(), 0);
+                        // The breadcrumb trail is primary-monitor
+                        // lead-up evidence, already persisted there;
+                        // re-cloning and re-redacting its ~20 entries
+                        // string by string made every warning cost
+                        // ~10x an info event in the shadow lane
+                        // (CI round 18). Keep the count so the shadow
+                        // record still proves a trail existed.
+                        // RedactToken builds a fresh tree, so no
+                        // DeepClone of the source is needed either.
+                        var source = ev;
+                        var trail = ev["breadcrumbs"] as JArray;
+                        if (trail != null)
+                        {
+                            source = new JObject();
+                            foreach (JProperty prop in ev.Properties())
+                                if (prop.Name != "breadcrumbs")
+                                    source[prop.Name] = prop.Value;
+                            source["breadcrumbCount"] = trail.Count;
+                        }
+                        var copy = (JObject)RedactToken(source, 0);
                         copy["shadowSeq"] = ++_shadowSequence;
                         copy["primarySeq"] = ev["seq"] == null
                             ? null : ev["seq"].DeepClone();

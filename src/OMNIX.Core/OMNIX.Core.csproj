@@ -239,6 +239,7 @@
     <Compile Include="Storage\ChatStorage.cs" />
     <Compile Include="Storage\DocKeySanitizer.cs" />
     <Compile Include="Theming\ThemeManager.cs" />
+    <Compile Include="Theming\ThemeRegistryValue.cs" />
     <Compile Include="Tools\ToolExecutor.cs" />
     <Compile Include="Tools\ExcelPureLogic.cs" />
     <Compile Include="Tools\ExcelTableBuilder.cs" />
@@ -263,6 +264,7 @@
     <Compile Include="Ui\ExecutionSpeed.cs" />
     <Compile Include="Ui\FlatButton.cs" />
     <Compile Include="Ui\SettingsInput.cs" />
+    <Compile Include="Ui\UpdateCheck.cs" />
     <Compile Include="Ui\Dialogs\OmnixDialogs.cs" />
     <Compile Include="Ui\Markdown\MarkdownRenderer.cs" />
     <Compile Include="Ui\TaskPaneHostControl.cs" />
@@ -290,6 +292,7 @@
     <Compile Include="Ui\WorkspaceController.cs" />
     <Compile Include="Ui\OfficeUi.cs" />
     <Compile Include="AiGateway\Adapters\CompatiblePresetAdapter.cs" />
+    <Compile Include="Util\AppDataPaths.cs" />
     <Compile Include="Util\Utils.cs" />
     <Compile Include="Util\TextImport.cs" />
     <Compile Include="Reference\OfficeReference.cs" />

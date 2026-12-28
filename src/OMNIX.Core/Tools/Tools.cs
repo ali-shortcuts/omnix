@@ -89,13 +89,14 @@ namespace OMNIX.Core.Tools
             string canonical = Canonical(value);
             if (canonical != null) return canonical;
 
-            foreach (char separator in new[] { '.', '/', ':' })
+            foreach (char separator in new[] { '.', '/', ':', '\\' })
             {
                 int ix = value.LastIndexOf(separator);
                 if (ix >= 0 && ix + 1 < value.Length)
                 {
                     string tail = value.Substring(ix + 1).Trim();
-                    canonical = Canonical(tail) ?? Canonical(tail.Replace('-', '_'));
+                    canonical = Canonical(tail) ?? Canonical(tail.Replace('-', '_')) ??
+                        Canonical(SnakeCase(tail));
                     if (canonical != null) return canonical;
                 }
             }
@@ -129,7 +130,8 @@ namespace OMNIX.Core.Tools
         {
             string key = SnakeCase(value.Trim());
             int cut = Math.Max(key.LastIndexOf('.'),
-                Math.Max(key.LastIndexOf('/'), key.LastIndexOf(':')));
+                Math.Max(key.LastIndexOf('/'),
+                    Math.Max(key.LastIndexOf(':'), key.LastIndexOf('\\'))));
             if (cut >= 0 && cut + 1 < key.Length)
                 key = key.Substring(cut + 1);
             switch (key)
@@ -202,19 +204,332 @@ namespace OMNIX.Core.Tools
     /// the prompt.</summary>
     public static class AgentModePolicy
     {
+        /// <summary>True for history turns the tool loop injected
+        /// (tool results, runtime repair directives). Ask is Q&amp;A
+        /// only: those turns carry document/tool content and must
+        /// never be re-sent as Ask history.</summary>
+        public static bool IsToolLoopHistoryText(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            // Invisible format chars (BOM/ZWSP/bidi marks) before
+            // the marker hid tool-loop content from the Ask filter.
+            string t = text.TrimStart(' ', '\t', '\r', '\n',
+                '\uFEFF', '\u200B', '\u200E', '\u200F', '\u2060',
+                '\u00AD', '\u061C');
+            return t.StartsWith("OMNIX TOOL RESULT:",
+                       StringComparison.Ordinal) ||
+                   t.StartsWith("OMNIX RUNTIME",
+                       StringComparison.Ordinal);
+        }
+
         public static AgentMode Parse(string value)
         {
             // Exact names only: Enum.TryParse also accepts "2", which would
             // silently turn a corrupt/legacy numeric tag into Edit
             // (writes without confirmation).
-            string name = (value ?? "").Trim();
-            if (string.Equals(name, "Ask", StringComparison.OrdinalIgnoreCase))
+            // Normalize joiners/space variants and Arabic y/k, then
+            // collapse whitespace: "پرسش‌" (trailing ZWNJ) or
+            // "Full  access" must not loosen/fall through to Plan.
+            // Invisible format chars must never loosen Ask to Plan
+            // ("Ask\u200B", BOM-Ask) or split Full access apart.
+            // Structural wrapper strings are the same mode
+            // name: '{"value":"Ask"}' / '["Ask"]' /
+            // '{"mode":"..."}' fell through to Plan and
+            // loosened Ask. Only a whole-string wrapper
+            // unwraps; prose mentioning a mode does not.
+            string structural = (value ?? "").Trim();
+            if (structural.StartsWith("{", StringComparison.Ordinal) ||
+                structural.StartsWith("[", StringComparison.Ordinal))
+            {
+                string cleaned = structural
+                    .Replace('{', ' ').Replace('}', ' ')
+                    .Replace('[', ' ').Replace(']', ' ')
+                    .Replace('"', ' ').Replace(':', ' ')
+                    .Replace('=', ' ').Replace(',', ' ');
+                string[] tokens = cleaned.Split(
+                    new[] { ' ', '\t', '\r', '\n' },
+                    StringSplitOptions.RemoveEmptyEntries);
+                int skip = 0;
+                while (skip < tokens.Length &&
+                       (string.Equals(tokens[skip], "value",
+                            StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(tokens[skip], "mode",
+                            StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(tokens[skip], "name",
+                            StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(tokens[skip], "agentmode",
+                            StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(tokens[skip], "agent",
+                            StringComparison.OrdinalIgnoreCase)))
+                    skip++;
+                value = string.Join(" ", tokens, skip,
+                    tokens.Length - skip);
+            }
+            string raw = (value ?? "")
+                .Replace('\u200C', ' ').Replace('\u200D', ' ')
+                .Replace('\u00A0', ' ').Replace('\u2009', ' ')
+                .Replace('\u202F', ' ').Replace('\u2007', ' ')
+                .Replace("\uFEFF", "").Replace("\u200B", "")
+                .Replace("\u200E", "").Replace("\u200F", "")
+                .Replace("\u2060", "").Replace("\u00AD", "")
+                .Replace("\u061C", "")
+                .Replace('ي', 'ی').Replace('ك', 'ک')
+                // Hyphen/underscore spellings are the same mode
+                // name: "ask-mode"/"ask_mode" loosened Ask to
+                // Plan when they fell through unmatched.
+                .Replace('-', ' ').Replace('_', ' ');
+            string name = string.Join(" ", raw.Split(
+                new[] { ' ', '\t', '\r', '\n', '\v', '\f' },
+                StringSplitOptions.RemoveEmptyEntries));
+            // Punctuation-wrapped exact name ("(Ask)", "Ask.",
+            // "Full access.") is the same name: falling through
+            // loosened Ask to Plan / lost Full access.
+            name = name.Trim(' ', '(', ')', '[', ']', '{', '}',
+                '<', '>', '"', '\'', '.', '!', '?', ':', ';',
+                '\u00AB', '\u00BB', '\u201C', '\u201D',
+                '\u2018', '\u2019');
+            // Persian display names round-trip too: Parse(DisplayName)
+            // must never loosen Ask ("پرسش") to Plan.
+            if (string.Equals(name, "Ask", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "Ask mode", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "Q&A", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "Q & A", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "question and answer", StringComparison.OrdinalIgnoreCase) ||
+                // Read-only/chat-only spellings are Ask: falling
+                // through to Plan loosened them to writes with
+                // confirmation.
+                string.Equals(name, "read only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "readonly", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "chat only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "question", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "questions", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "ask only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "answer only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "no edits", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "no write", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "view only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "look only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "no changes", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "no change", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "do not edit", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "don't edit", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "qa", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "chat", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "chat mode", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "no editing", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "explain only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "discuss only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "never edit", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "no writing", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "do not change", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "don't change", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "do not write", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "don't write", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "never write", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "no modifications", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "read only mode", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "chat only mode", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "don't modify", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "do not modify", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "never modify", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "do not execute", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "don't execute", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "never execute", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "no execution", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "do not touch", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "don't touch", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "فقط بخوان", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط مشاهده", StringComparison.Ordinal) ||
+                string.Equals(name, "بدون اجرا", StringComparison.Ordinal) ||
+                string.Equals(name, "تغییر نده", StringComparison.Ordinal) ||
+                string.Equals(name, "ننویس", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط خواندن", StringComparison.Ordinal) ||
+                string.Equals(name, "never alter", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "do not alter", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "no alteration", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "never run", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "do not run", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "observe only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "inspect only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "دست نزن", StringComparison.Ordinal) ||
+                string.Equals(name, "اجرا نکن", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط جواب", StringComparison.Ordinal) ||
+                string.Equals(name, "بدون دستکاری", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط نگاه کن", StringComparison.Ordinal) ||
+                string.Equals(name, "hands off", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "no action", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "take no action", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "do not apply", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "never apply", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "no touching", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "هیچ کاری نکن", StringComparison.Ordinal) ||
+                string.Equals(name, "کاری انجام نده", StringComparison.Ordinal) ||
+                string.Equals(name, "دست نزنید", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط ببین", StringComparison.Ordinal) ||
+                string.Equals(name, "بدون انجام کار", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط توضیح", StringComparison.Ordinal) ||
+                string.Equals(name, "بدون نوشتن", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط پاسخ", StringComparison.Ordinal) ||
+                string.Equals(name, "بدون تغییر", StringComparison.Ordinal) ||
+                string.Equals(name, "just look", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "just answer", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "just explain", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "no tools", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "no tool use", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "look but do not touch", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "فقط جواب بده", StringComparison.Ordinal) ||
+                string.Equals(name, "هیچ تغییری نده", StringComparison.Ordinal) ||
+                string.Equals(name, "بدون دست زدن", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط نگاه", StringComparison.Ordinal) ||
+                string.Equals(name, "questions only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "answer questions only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "no actions", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "do nothing", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "only chat", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "just chat", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "فقط چت", StringComparison.Ordinal) ||
+                string.Equals(name, "هیچ کاری انجام نده", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط توضیح بده", StringComparison.Ordinal) ||
+                string.Equals(name, "دستکاری نکن", StringComparison.Ordinal) ||
+                string.Equals(name, "talk only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "converse only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "no operations", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "leave it alone", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "answer me only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "فقط حرف بزن", StringComparison.Ordinal) ||
+                string.Equals(name, "هیچ عملی انجام نده", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط پاسخگو باش", StringComparison.Ordinal) ||
+                string.Equals(name, "only answer", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "just respond", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "respond only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "no interference", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "دخالت نکن", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط راهنمایی", StringComparison.Ordinal) ||
+                string.Equals(name, "هیچ تغییری ایجاد نکن", StringComparison.Ordinal) ||
+                string.Equals(name, "just talk", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "advise only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "guidance only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "no meddling", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "reply only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "فقط مشاوره", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط نظر بده", StringComparison.Ordinal) ||
+                string.Equals(name, "دخالت نکنید", StringComparison.Ordinal) ||
+                string.Equals(name, "only talk", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "no intervention", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "answer without changes", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "فقط صحبت کن", StringComparison.Ordinal) ||
+                string.Equals(name, "بدون دخالت", StringComparison.Ordinal) ||
+                string.Equals(name, "هیچ دخالتی نکن", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط پرسش", StringComparison.Ordinal) ||
+                string.Equals(name, "بدون ویرایش", StringComparison.Ordinal) ||
+                string.Equals(name, "پرسش", StringComparison.Ordinal) ||
+                string.Equals(name, "حالت پرسش", StringComparison.Ordinal) ||
+                string.Equals(name, "پرسش و پاسخ", StringComparison.Ordinal) ||
+                string.Equals(name, "consult only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "suggest only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "recommend only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "analyze only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "review only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "فقط پیشنهاد", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط راهنمایی کن", StringComparison.Ordinal) ||
+                string.Equals(name, "describe only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "summarize only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "translate only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "answer questions", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "فقط شرح بده", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط ترجمه کن", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط خلاصه کن", StringComparison.Ordinal) ||
+                string.Equals(name, "clarify only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "define only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "teach only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "tutor only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "فقط روشن کن", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط تعریف کن", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط آموزش بده", StringComparison.Ordinal) ||
+                string.Equals(name, "interpret only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "paraphrase only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "illustrate only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "mentor only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "فقط تفسیر کن", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط مثال بزن", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط بازنویسی کن", StringComparison.Ordinal) ||
+                string.Equals(name, "demonstrate only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "exemplify only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "coach only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "guide only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "فقط نمونه بده", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط مربی باش", StringComparison.Ordinal) ||
+                string.Equals(name, "counsel only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "instruct only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "lecture only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "narrate only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "فقط نصیحت کن", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط سخنرانی کن", StringComparison.Ordinal) ||
+                string.Equals(name, "brief only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "recap only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "outline only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "present only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "فقط ارائه بده", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط جمع بندی کن", StringComparison.Ordinal) ||
+                string.Equals(name, "pitch only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "report only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "announce only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "broadcast only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "فقط گزارش بده", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط اعلام کن", StringComparison.Ordinal) ||
+                string.Equals(name, "forecast only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "predict only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "critique only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "assess only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "فقط پیش بینی کن", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط نقد کن", StringComparison.Ordinal) ||
+                string.Equals(name, "evaluate only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "appraise only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "audit only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "فقط ارزیابی کن", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط ممیزی کن", StringComparison.Ordinal) ||
+                string.Equals(name, "verify only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "inspect only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "check only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "فقط بررسی کن", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط وارسی کن", StringComparison.Ordinal) ||
+                string.Equals(name, "validate only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "confirm only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "attest only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "certify only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "فقط اعتبارسنجی کن", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط تأیید کن", StringComparison.Ordinal) ||
+                string.Equals(name, "examine only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "scrutinize only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "peruse only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "فقط موشکافی کن", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط مطالعه کن", StringComparison.Ordinal) ||
+                string.Equals(name, "probe only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "survey only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "scan only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "فقط پویش کن", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط کاوش کن", StringComparison.Ordinal) ||
+                string.Equals(name, "explore only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "research only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "browse only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "فقط جستجو کن", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط مرور کن", StringComparison.Ordinal) ||
+                string.Equals(name, "search only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "inquire only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "query only", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "فقط تحقیق کن", StringComparison.Ordinal) ||
+                string.Equals(name, "فقط پرس وجو کن", StringComparison.Ordinal) ||
+                string.Equals(name, "حالت پرسش و پاسخ", StringComparison.Ordinal))
                 return AgentMode.Ask;
             if (string.Equals(name, "Edit", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "Edit mode", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(name, "Full access", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "Full access mode", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(name, "FullAccess", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(name, "full-access", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(name, "دسترسی کامل", StringComparison.Ordinal))
+                string.Equals(name, "full_access", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "دسترسی کامل", StringComparison.Ordinal) ||
+                string.Equals(name, "حالت دسترسی کامل", StringComparison.Ordinal))
                 return AgentMode.Edit;
             return AgentMode.Plan;
         }
@@ -239,8 +554,20 @@ namespace OMNIX.Core.Tools
         /// settings sync, model settings change) must not unlock tools
         /// or drop confirmations the starting mode required, and
         /// switching to Ask mid-request must stop writes at once.</summary>
+        /// <summary>Unknown enum values (hand-edited/corrupt settings
+        /// that bypassed ClampLimits, cast values) fail safe to Plan:
+        /// never Ask (would silently break a working pane) and never
+        /// Full access (writes without confirmation).</summary>
+        public static AgentMode NormalizeMode(AgentMode mode)
+        {
+            return mode == AgentMode.Ask || mode == AgentMode.Edit
+                ? mode : AgentMode.Plan;
+        }
+
         public static AgentMode MoreRestrictive(AgentMode a, AgentMode b)
         {
+            a = NormalizeMode(a);
+            b = NormalizeMode(b);
             if (a == AgentMode.Ask || b == AgentMode.Ask)
                 return AgentMode.Ask;
             if (a == AgentMode.Plan || b == AgentMode.Plan)
@@ -271,15 +598,47 @@ namespace OMNIX.Core.Tools
 
         public static bool IsToolBlocked(AgentMode mode, string toolName)
         {
-            return mode == AgentMode.Ask &&
-                   ToolNames.IsWhitelisted(ToolNames.Normalize(toolName));
+            // EVERY tool name in Ask, whitelisted or not: a future tool
+            // reaching the executor before its whitelist entry lands
+            // must still be blocked, never fall through as allowed.
+            return mode == AgentMode.Ask;
         }
 
         /// <summary>Write subset of IsToolBlocked (kept for write-specific
         /// callers/tests).</summary>
         public static bool IsWriteBlocked(AgentMode mode, string toolName)
         {
-            return mode == AgentMode.Ask && ToolNames.IsWriteTool(toolName);
+            return mode == AgentMode.Ask &&
+                   ToolNames.IsWriteTool(ToolNames.Normalize(toolName));
+        }
+
+        // First build-marker occurrence that is really an
+        // imperative. A Persian marker is a substring of its
+        // first-person form (مرتب کن inside مرتب کنم, بساز inside
+        // بسازم): "چطور مرتب کنم؟ یک دیتابیس بساز" matched the
+        // question's own verb first, so the question guard
+        // suppressed the real imperative in the next sentence
+        // (net0937). Skip marker+م (first person singular) and
+        // keep searching; بسازیم/کنیم (let's) stays a request.
+        private static int FindBuildMarker(string t, string marker,
+            int start)
+        {
+            bool persian = marker.Length > 0 && marker[0] > '\u007F';
+            int at = t.IndexOf(marker, start, StringComparison.Ordinal);
+            while (at >= 0 && persian)
+            {
+                int after = at + marker.Length;
+                bool firstPerson = after < t.Length &&
+                    t[after] == 'م' &&
+                    (after + 1 >= t.Length ||
+                     !char.IsLetter(t[after + 1]));
+                if (!firstPerson) break;
+                at = after + 1 <= t.Length - marker.Length
+                    ? t.IndexOf(marker, after + 1,
+                        StringComparison.Ordinal)
+                    : -1;
+            }
+            return at;
         }
 
         /// <summary>Explicit build/change request typed in Ask mode:
@@ -290,16 +649,31 @@ namespace OMNIX.Core.Tools
         public static string AskBuildRedirect(string text)
         {
             if (string.IsNullOrWhiteSpace(text)) return null;
+            // ZWNJ/ZWJ/NBSP joiners are spaces for marker
+            // matching: ایجاد\u200cکن / اضافه\u200cکن matched no
+            // build marker and bypassed the Ask redirect,
+            // exactly as Parse already normalizes mode names.
             string t = " " + text.Replace('ي', 'ی').Replace('ك', 'ک')
+                .Replace('’', '\'').Replace('‘', '\'')
+                .Replace('\u200C', ' ').Replace('\u200D', ' ')
+                .Replace('\u00A0', ' ')
                 .ToLowerInvariant().Trim() + " ";
             string[] questionMarkers =
             {
                 "how do i", "how to", "how can i", "what is", "what does",
-                "explain", "difference between", "چطور", "چگونه", "چیست",
-                "توضیح بده", "توضیح دهید", "آموزش", "فرق بین", "یعنی چه"
+                "should i", "can i", "could i", "is it possible",
+                "explain", "difference between", "why ", "چطور", "چگونه",
+                "چیست", "چرا",
+                "توضیح بده", "توضیح دهید", "آموزش", "فرق بین", "یعنی چه",
+                "آیا"
             };
+            int questionAt = -1;
             foreach (string q in questionMarkers)
-                if (t.IndexOf(q, StringComparison.Ordinal) >= 0) return null;
+            {
+                int at = t.IndexOf(q, StringComparison.Ordinal);
+                if (at >= 0 && (questionAt < 0 || at < questionAt))
+                    questionAt = at;
+            }
             string[] buildMarkers =
             {
                 // Dari imperatives (Ali's phrasing: «دیتابیس بساز»).
@@ -309,15 +683,343 @@ namespace OMNIX.Core.Tools
                 "build a ", "build me", "build the ", "build it",
                 "create a ", "create me", "create the ", "make me a",
                 "make a database", "make a table", "generate a ",
+                // Bare imperatives without an article ("Build
+                // database for sales") are the same request.
+                "build database", "build table",
+                "create database", "create table",
+                "make database", "make table",
+                "generate database", "generate table",
                 "add a column", "add a sheet", "add a table",
+                // Bare verb+object without article ("add column",
+                // "delete rows", "remove sheet") is the same
+                // imperative; only the article forms redirected.
+                "add column", "add sheet", "add table", "add row",
+                "delete rows", "delete row", "delete column",
+                "delete sheet", "insert row", "insert column",
+                "remove sheet", "remove row", "remove column",
+                "clear range", "clear cells", "rename sheet",
                 "insert a ", "delete the ", "delete this", "edit the ",
-                "edit this", "update the ", "format the ", "format this"
+                "edit this", "update the ", "format the ", "format this",
+                // Design/setup/prepare/write-formula are the
+                // same build request in other verbs; Persian
+                // clitic forms (درستش کن) carry the object
+                // pronoun inside the imperative.
+                "design a ", "design the ", "set up a ",
+                "set up the ", "prepare a report",
+                "prepare the report", "write a formula",
+                "write the formula",
+                "درستش کن", "حذفش کن", "اضافه اش کن",
+                "پرش کن", "ویرایشش کن", "تغییرش بده",
+                // Sort/filter/merge/copy imperatives and fa
+                // مرتب/فیلتر/ادغام/کپی/پاک کن are the same
+                // edit request; only build verbs redirected.
+                "sort the table", "sort rows", "sort the rows",
+                "filter rows", "filter the table",
+                "filter the rows", "merge cells", "merge the cells",
+                "copy this sheet", "copy the sheet",
+                "copy this table", "copy the table",
+                "مرتب کن", "فیلتر کن", "ادغام کن", "کپی کن",
+                "پاک کن",
+                // Print/export/chart/save/hide/freeze are the
+                // same edit request in other verbs; fa
+                // چاپ/خروجی/ذخیره/رسم/منتقل/پنهان likewise.
+                "print this", "print the ", "export the ",
+                "export this", "make a chart", "draw a chart",
+                "chart this", "save this workbook",
+                "save the workbook", "hide rows",
+                "hide the rows", "freeze panes",
+                // Hide columns/this and fa clitic
+                // پنهانش کن are the same edit request;
+                // only hide rows / پنهان کن redirected.
+                "hide columns", "hide the columns",
+                "hide this", "hide the ",
+                "چاپ کن", "خروجی بگیر", "ذخیره کن", "رسم کن",
+                "منتقل کن", "پنهان کن", "پنهانش کن",
+                // Move/group/pivot are the same edit request
+                // in other verbs; fa جابه‌جا/گروه‌بندی/
+                // دسته‌بندی likewise (ZWNJ normalized to
+                // space above, so the spaced forms match).
+                "move this", "move the ", "move rows",
+                "move column", "group the ", "group rows",
+                "group this", "pivot this", "pivot the ",
+                "make a pivot", "create a pivot",
+                "جابه جا کن", "گروه بندی کن", "دسته بندی کن",
+                // Rename/protect/unprotect/unhide are the
+                // same edit request; only "rename sheet"
+                // redirected. fa تغییر نام/محافظت/قفل/
+                // آشکار/نمایان likewise.
+                "rename this", "rename the ",
+                "protect this", "protect the ",
+                "unprotect this", "unprotect the ",
+                "unhide the ", "unhide rows", "unhide columns",
+                "تغییر نام بده", "محافظت کن", "قفل کن",
+                "آشکار کن", "نمایان کن",
+                // Lock/unlock are the same edit request;
+                // fa clitic قفلش کن likewise. fa unlock
+                // (قفل ... باز کن, object between) is the
+                // composite check below, not a marker.
+                "lock this", "lock the ", "lock cells",
+                "lock rows", "lock columns",
+                "unlock this", "unlock the ",
+                "unlock cells", "unlock rows",
+                "unlock columns",
+                "قفلش کن",
+                // Unfreeze is the same edit request (only
+                // "freeze panes" redirected, and unfreeze
+                // panes matched it only by substring);
+                // freeze rows/columns likewise. fa ثابت کن
+                // (freeze) / آزاد کن (unfreeze/release) with
+                // clitic forms; bare ثابت (دارایی ثابت,
+                // fixed asset) has no کن and stays Q&A.
+                "unfreeze panes", "unfreeze the ",
+                "unfreeze rows", "unfreeze columns",
+                "unfreeze this", "freeze rows",
+                "freeze columns", "freeze the ",
+                "freeze this",
+                "ثابت کن", "ثابتش کن",
+                "آزاد کن", "آزادش کن",
+                // Unhide-this / show-hidden and fa clitic
+                // آشکارش/نمایانش کن are the same edit
+                // request; only unhide the/rows/columns
+                // and آشکار/نمایان کن redirected.
+                "unhide this", "show hidden",
+                "show the hidden",
+                "آشکارش کن", "نمایانش کن",
+                // Outline/collapse/expand rows|columns|this
+                // and fa clitic مرتبش/فیلترش/پاکش کن are
+                // the same edit request; only sort/filter
+                // and مرتب/فیلتر/پاک کن base forms
+                // redirected. How-to guards still win.
+                "outline rows", "outline columns",
+                "outline the ", "outline this",
+                "collapse rows", "collapse columns",
+                "collapse the ", "collapse this",
+                "expand rows", "expand columns",
+                "expand the ", "expand this",
+                "مرتبش کن", "فیلترش کن", "پاکش کن",
+                // Subtotal imperatives and fa clitic
+                // ادغامش/کپیش/چاپش کن are the same edit
+                // request; only ادغام/کپی/چاپ کن base
+                // forms redirected. How-to guards
+                // still win.
+                "add subtotal", "subtotal the ",
+                "subtotal rows", "subtotal this",
+                "ادغامش کن", "کپیش کن", "چاپش کن"
             };
-            bool build = false;
+            int buildAt = -1;
             foreach (string m in buildMarkers)
-                if (t.IndexOf(m, StringComparison.Ordinal) >= 0)
-                { build = true; break; }
-            if (!build) return null;
+            {
+                int at = FindBuildMarker(t, m, 0);
+                if (at >= 0 && (buildAt < 0 || at < buildAt)) buildAt = at;
+            }
+            // fa unlock puts the object between قفل and
+            // باز کن (قفل این شیت را باز کن / قفلش را باز
+            // کن), so no fixed marker matches; قفل beside
+            // باز کن in one request is the unlock
+            // imperative. The question guard below still
+            // suppresses چطور قفل ... باز کنم (question
+            // marker first), and a bare باز کن (open it)
+            // without قفل stays unredirected.
+            {
+                int lockAt = t.IndexOf("قفل",
+                    StringComparison.Ordinal);
+                if (lockAt >= 0 &&
+                    t.IndexOf("باز کن",
+                        StringComparison.Ordinal) >= 0 &&
+                    (buildAt < 0 || lockAt < buildAt))
+                    buildAt = lockAt;
+            }
+            // Adjective imperative ("Build sales database",
+            // "Create monthly sales table"): verb + 1-3 modifier
+            // words + buildable noun matched no marker.
+            if (buildAt < 0)
+            {
+                string[] verbs = { "build", "create", "make",
+                    "generate", "design", "prepare" };
+                string[] nouns = { "database", "table", "sheet",
+                    "workbook", "spreadsheet", "dashboard",
+                    "report" };
+                string[] words = t.Split(
+                    new[] { ' ', '\t', '\r', '\n', ',', '.', '?',
+                        '!', ';', ':', '(', ')' },
+                    StringSplitOptions.RemoveEmptyEntries);
+                int offset = 0;
+                for (int w = 0; w < words.Length && buildAt < 0; w++)
+                {
+                    int at = t.IndexOf(words[w], offset,
+                        StringComparison.Ordinal);
+                    if (at >= 0) offset = at + words[w].Length;
+                    if (Array.IndexOf(verbs, words[w]) < 0)
+                        continue;
+                    for (int k = w + 2;
+                         k < words.Length && k <= w + 4; k++)
+                        if (Array.IndexOf(nouns, words[k]) >= 0)
+                        { buildAt = at; break; }
+                }
+            }
+            if (buildAt < 0) return null;
+            // Ability question to the assistant ("آیا می‌توانی
+            // ... بسازی؟") is a build request, not Q&A; the
+            // آیا marker suppressed it. First-person می‌توانم
+            // stays a genuine question.
+            if (questionAt >= 0 &&
+                (t.IndexOf("می توانی", StringComparison.Ordinal) >= 0 ||
+                 t.IndexOf("می توانید", StringComparison.Ordinal) >= 0) &&
+                t.IndexOf("چطور", StringComparison.Ordinal) < 0 &&
+                t.IndexOf("چگونه", StringComparison.Ordinal) < 0)
+                questionAt = -1;
+            // A negated imperative ("do not build a database;
+            // explain sorting", fa نساز/نمی‌خواهم بسازی) is an
+            // instruction Ask must answer, not a build request.
+            // Only a negation in the same clause before the first
+            // build marker counts; a later real build sentence
+            // after a sentence boundary still redirects.
+            {
+                int clauseStart = 0;
+                for (int i = buildAt - 1; i >= 0; i--)
+                    if (t[i] == '.' || t[i] == '?' || t[i] == '!' ||
+                        t[i] == '\u061F' || t[i] == '\n' || t[i] == ';' ||
+                        t[i] == '\u061B')
+                    { clauseStart = i + 1; break; }
+                string before = t.Substring(clauseStart,
+                    buildAt - clauseStart);
+                string[] negations =
+                {
+                    "do not ", "don't ", "dont ", "never ", "not to ",
+                    "no need to ", "نساز", "نمی خواهم", "نمی‌خواهم",
+                    "لازم نیست", "نیازی نیست"
+                };
+                bool negatedBuild = false;
+                foreach (string n in negations)
+                {
+                    int at = before.IndexOf(n,
+                        StringComparison.Ordinal);
+                    if (at < 0) continue;
+                    // English negation scopes only its own verb:
+                    // "do not explain, build a database" negates
+                    // explain, not the later build. Count it
+                    // only when nothing but filler stands
+                    // between negation and build marker.
+                    // Persian نمی‌خواهم ... بسازی is clause-wide.
+                    bool persianNeg = n[0] > '\u007F';
+                    if (persianNeg) { negatedBuild = true; break; }
+                    string between = before.Substring(at + n.Length)
+                        .Trim(' ', ',', ';');
+                    if (between.Length == 0 ||
+                        between == "please" || between == "ever" ||
+                        between == "just" ||
+                        between == "please ever")
+                    { negatedBuild = true; break; }
+                }
+                if (negatedBuild)
+                {
+                    // Redirect only if another, unnegated build
+                    // imperative follows in its own sentence.
+                    bool laterBuild = false;
+                    foreach (string m in buildMarkers)
+                    {
+                        int at = FindBuildMarker(t, m, buildAt + 1);
+                        if (at < 0) continue;
+                        for (int i = buildAt; i < at; i++)
+                            if (t[i] == '.' || t[i] == '?' ||
+                                t[i] == '!' || t[i] == '\u061F' ||
+                                t[i] == '\n' || t[i] == ';' ||
+                                t[i] == '\u061B')
+                            { laterBuild = true; break; }
+                        // Contrasted imperative in the same clause
+                        // ("do not build X, but build Y instead"):
+                        // the negation scopes to the first build
+                        // only, the second is a real request.
+                        if (!laterBuild)
+                        {
+                            string between = t.Substring(
+                                buildAt, at - buildAt);
+                            if (between.IndexOf(" but ",
+                                    StringComparison.Ordinal) >= 0 ||
+                                between.IndexOf("اما",
+                                    StringComparison.Ordinal) >= 0 ||
+                                between.IndexOf("به جایش",
+                                    StringComparison.Ordinal) >= 0 ||
+                                between.IndexOf("در عوض",
+                                    StringComparison.Ordinal) >= 0)
+                                laterBuild = true;
+                        }
+                        if (laterBuild) break;
+                    }
+                    if (!laterBuild) return null;
+                }
+            }
+            // First-person self-build ("I want to build a
+            // database, how do I start?", fa می‌خواهم بسازم)
+            // is a genuine question: the build marker is the
+            // user's own verb (بسازم contains بساز), and the
+            // question marker follows it, so neither the
+            // question nor negation guard suppressed it.
+            // "I want YOU to build" / بسازی stay requests.
+            {
+                int clauseStart = 0;
+                for (int i = buildAt - 1; i >= 0; i--)
+                    if (t[i] == '.' || t[i] == '?' || t[i] == '!' ||
+                        t[i] == '\u061F' || t[i] == '\n' ||
+                        t[i] == ';' || t[i] == '\u061B')
+                    { clauseStart = i + 1; break; }
+                string beforeBuild = t.Substring(clauseStart,
+                    buildAt - clauseStart).TrimEnd();
+                bool selfBuild =
+                    beforeBuild.EndsWith("want to",
+                        StringComparison.Ordinal) ||
+                    beforeBuild.EndsWith("need to",
+                        StringComparison.Ordinal) ||
+                    beforeBuild.EndsWith("going to",
+                        StringComparison.Ordinal) ||
+                    (t.IndexOf("بسازم", StringComparison.Ordinal) ==
+                         buildAt &&
+                     (beforeBuild.IndexOf("می خواهم",
+                          StringComparison.Ordinal) >= 0 ||
+                      t.IndexOf("چطور",
+                          StringComparison.Ordinal) >= 0 ||
+                      t.IndexOf("چگونه",
+                          StringComparison.Ordinal) >= 0));
+                if (selfBuild) return null;
+            }
+            // A question marker suppresses the redirect only for a
+            // genuine question. "Build X and explain it" (build first)
+            // and "explain, then build X" (explicit sequence) are
+            // build requests Ask must redirect, not silently answer.
+            // A sentence boundary between the question and the build
+            // imperative means the build is its own request ("How do
+            // I sort? Build a database"): the question marker only
+            // suppresses its own sentence.
+            bool buildOwnSentence = false;
+            if (questionAt >= 0 && questionAt < buildAt)
+                for (int i = questionAt; i < buildAt; i++)
+                    if (t[i] == '.' || t[i] == '?' || t[i] == '!' ||
+                        t[i] == '\u061F' || t[i] == '\n' || t[i] == ';' ||
+                        t[i] == '\u061B')
+                    { buildOwnSentence = true; break; }
+            // Comma clause starting with the imperative
+            // ("do not explain, build a database") is its own
+            // request; "explain how to build..." has no comma
+            // directly before the build verb.
+            if (!buildOwnSentence && questionAt >= 0 &&
+                questionAt < buildAt && buildAt >= 2 &&
+                t.Substring(0, buildAt).TrimEnd()
+                    .EndsWith(",", StringComparison.Ordinal))
+                buildOwnSentence = true;
+            if (questionAt >= 0 && questionAt < buildAt &&
+                !buildOwnSentence)
+            {
+                string[] sequenceMarkers =
+                {
+                    "then build", "then create", "and then build",
+                    "سپس بساز", "بعد بساز", "سپس ایجاد", "بعد ایجاد"
+                };
+                bool sequenced = false;
+                foreach (string m in sequenceMarkers)
+                    if (t.IndexOf(m, StringComparison.Ordinal) >= 0)
+                    { sequenced = true; break; }
+                if (!sequenced) return null;
+            }
             bool persian = false;
             foreach (char c in text)
                 if (c >= '\u0600' && c <= '\u06FF') { persian = true; break; }
@@ -366,10 +1068,13 @@ namespace OMNIX.Core.Tools
                 "نیازی به تغییر حالت نیست", "لازم نیست حالت را",
                 "نیازی نیست حالت را"
             };
-            bool negated = false;
+            // Strip the negated phrases themselves: a global
+            // disable let "no need to switch providers, but switch
+            // to Plan mode" hide a real switch instruction, while
+            // "no need to switch to Plan" must stay a non-refusal
+            // (stripping leaves no switch marker behind).
             foreach (string m in negatedSwitch)
-                if (t.IndexOf(m, StringComparison.Ordinal) >= 0)
-                { negated = true; break; }
+                t = t.Replace(m, " ");
             string[] switchMarkers =
             {
                 "switch to plan", "switch to full access",
@@ -385,8 +1090,7 @@ namespace OMNIX.Core.Tools
                 "مود را تغییر"
             };
             bool switchInstruction = false;
-            if (!negated)
-                foreach (string m in switchMarkers)
+            foreach (string m in switchMarkers)
                     if (t.IndexOf(m, StringComparison.Ordinal) >= 0)
                     { switchInstruction = true; break; }
             string[] askClaims =
@@ -508,8 +1212,7 @@ namespace OMNIX.Core.Tools
                 "note.visible", "filter.apply",
                 "filter.by_color", "filter.custom", "filter.top_items",
                 "selection.case", "print_area.set",
-                "print_titles.rows", "print_titles.columns",
-                "shape.text"
+                "print_titles.rows", "print_titles.columns", "shape.text"
             };
 
         public static bool IsHighRisk(string toolName, string argumentsJson)
@@ -530,17 +1233,35 @@ namespace OMNIX.Core.Tools
                 if (token != null && token.Type == JTokenType.String)
                     capability = ((string)token).Trim().ToLowerInvariant();
                 // Any non-empty password property at any depth confirms.
+                // Numeric/bool values count too: the capability engine
+                // stringifies them (CapabilityArgs.S), so password:1234
+                // sets a real password.
                 hasPassword = root.Descendants().OfType<JProperty>().Any(p =>
-                    string.Equals(p.Name, "password",
-                        StringComparison.OrdinalIgnoreCase) &&
-                    p.Value != null && p.Value.Type == JTokenType.String &&
-                    ((string)p.Value).Length > 0);
+                    (p.Name.IndexOf("password",
+                        StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     p.Name.IndexOf("passphrase",
+                        StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     string.Equals(p.Name, "pwd",
+                        StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(p.Name, "passwd",
+                        StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(p.Name, "pass_word",
+                        StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(p.Name, "pass_phrase",
+                        StringComparison.OrdinalIgnoreCase)) &&
+                    p.Value != null &&
+                    ((p.Value.Type == JTokenType.String &&
+                      ((string)p.Value).Length > 0) ||
+                     p.Value.Type == JTokenType.Integer ||
+                     p.Value.Type == JTokenType.Float ||
+                     p.Value.Type == JTokenType.Boolean));
             }
             catch
             {
                 // Unparseable arguments cannot be proven routine; Edit
                 // must not auto-apply what it cannot classify.
-                return capabilityTool || ToolNames.IsWriteTool(toolName);
+                return capabilityTool ||
+                       ToolNames.IsWriteTool(ToolNames.Normalize(toolName));
             }
             if (hasPassword) return true;
             // Settings changes always confirm, even in Edit mode.
@@ -558,11 +1279,43 @@ namespace OMNIX.Core.Tools
         public static bool RequiresConfirmation(
             AgentMode mode, string toolName, string argumentsJson)
         {
-            if (!ToolNames.IsWriteTool(toolName)) return false;
+            // Normalize first (namespaced/camelCase provider names):
+            // IsHighRisk already did, but this gate returned false
+            // before reaching it, so Plan confirmation and Full-access
+            // high-risk confirmation were skippable by name shape.
+            if (!ToolNames.IsWriteTool(ToolNames.Normalize(toolName)))
+                return false;
+            mode = NormalizeMode(mode);
             if (mode == AgentMode.Plan) return true;
             if (mode == AgentMode.Edit)
                 return IsHighRisk(toolName, argumentsJson);
             return false;
+        }
+
+        /// <summary>False when the mode tightened after confirmation
+        /// in a way that now requires a confirmation the earlier
+        /// auto-apply never gave (Edit routine write, then user
+        /// switches to Plan during pace/stages): the write must stop
+        /// and be re-previewed, not apply on the stale auto-approval.
+        /// An explicit Plan/high-risk approval stays valid.</summary>
+        public static bool ConfirmationStillValid(AgentMode modeAtConfirmation,
+            AgentMode currentMode, string toolName, string argumentsJson)
+        {
+            // No confirmation can ever have been given in Ask (every
+            // tool is blocked there): an Ask-era "approval" is stale
+            // state and must not validate a later write.
+            if (NormalizeMode(modeAtConfirmation) == AgentMode.Ask &&
+                ToolNames.IsWriteTool(ToolNames.Normalize(toolName)))
+                return false;
+            // Tightening TO Ask voids any earlier approval too:
+            // RequiresConfirmation(Ask) is false (blocked earlier),
+            // which read as "still valid" here.
+            if (NormalizeMode(currentMode) == AgentMode.Ask &&
+                ToolNames.IsWriteTool(ToolNames.Normalize(toolName)))
+                return false;
+            return !(RequiresConfirmation(currentMode, toolName, argumentsJson) &&
+                     !RequiresConfirmation(modeAtConfirmation, toolName,
+                         argumentsJson));
         }
 
         public static string BlockedText(string toolName)
@@ -1665,10 +2418,80 @@ namespace OMNIX.Core.Tools
 
     public static class ConfirmationPresentation
     {
+        /// <summary>True when a before-snapshot was captured but is
+        /// evidence-only (truncated / no revert kind): Reject can
+        /// never undo this write. Previously such a write applied
+        /// with no preview warning at all — and a routine one even
+        /// auto-applied in Full access — while only the journal
+        /// entry afterwards admitted Reject was unavailable.</summary>
+        public static bool IsEvidenceOnly(WritePreview preview)
+        {
+            return preview != null && preview.JournalSnapshot != null &&
+                (preview.JournalSnapshot.Truncated ||
+                 preview.JournalSnapshot.Kind == JournalRevertKind.None);
+        }
+
+        public const string IrreversibleWarningEn =
+            "Warning: this change cannot be undone afterwards " +
+            "(no faithful before-state could be captured, so Reject " +
+            "will be unavailable).";
+        public const string IrreversibleWarningFa =
+            "هشدار: این تغییر بعداً برگردانده نمی‌شود " +
+            "(وضعیت قبلی به‌طور کامل ثبت نشد، پس رد کردن ممکن نیست).";
+
+        /// <summary>Make an evidence-only preview honest BEFORE
+        /// apply: escalate to the explicit modal and put the
+        /// irreversible warning in the visible summary (both
+        /// languages) and details. Idempotent; returns true when
+        /// the preview is evidence-only. Reversible previews are
+        /// left untouched.</summary>
+        public static bool ApplyIrreversibleWarning(WritePreview preview)
+        {
+            if (!IsEvidenceOnly(preview)) return false;
+            preview.Safety = WriteSafety.DestructiveExisting;
+            if ((preview.SummaryEn ?? "").IndexOf(
+                    IrreversibleWarningEn, StringComparison.Ordinal) < 0)
+                preview.SummaryEn = string.IsNullOrEmpty(preview.SummaryEn)
+                    ? IrreversibleWarningEn
+                    : preview.SummaryEn + "\n" + IrreversibleWarningEn;
+            if ((preview.SummaryFa ?? "").IndexOf(
+                    IrreversibleWarningFa, StringComparison.Ordinal) < 0)
+                preview.SummaryFa = string.IsNullOrEmpty(preview.SummaryFa)
+                    ? IrreversibleWarningFa
+                    : preview.SummaryFa + "\n" + IrreversibleWarningFa;
+            if ((preview.DetailsEn ?? "").IndexOf(
+                    IrreversibleWarningEn, StringComparison.Ordinal) < 0)
+                preview.DetailsEn = string.IsNullOrEmpty(preview.DetailsEn)
+                    ? IrreversibleWarningEn
+                    : preview.DetailsEn + "\n" + IrreversibleWarningEn;
+            if ((preview.DetailsFa ?? "").IndexOf(
+                    IrreversibleWarningFa, StringComparison.Ordinal) < 0)
+                preview.DetailsFa = string.IsNullOrEmpty(preview.DetailsFa)
+                    ? IrreversibleWarningFa
+                    : preview.DetailsFa + "\n" + IrreversibleWarningFa;
+            return true;
+        }
+
+        /// <summary>Confirmation decision for a prepared preview:
+        /// the mode policy, plus evidence-only writes confirm in
+        /// every mode that can write (Full access included).</summary>
+        public static bool RequiresConfirmation(
+            AgentMode mode, WritePreview preview)
+        {
+            if (preview == null) return true;
+            if (mode == AgentMode.Edit && IsEvidenceOnly(preview))
+                return true;
+            return AgentModePolicy.RequiresConfirmation(
+                mode, preview.ToolName, preview.ArgumentsJson);
+        }
+
         public static bool UseInlineComposer(WritePreview preview)
         {
             if (preview == null) return false;
             if (preview.Safety == WriteSafety.DestructiveExisting) return false;
+            // Evidence-only (irreversible) writes stay explicit-modal
+            // even if a preview forgot to classify itself.
+            if (IsEvidenceOnly(preview)) return false;
             // High-risk capability writes stay explicit-modal even if a
             // preview forgot to classify itself.
             if (AgentModePolicy.IsHighRisk(preview.ToolName, preview.ArgumentsJson))

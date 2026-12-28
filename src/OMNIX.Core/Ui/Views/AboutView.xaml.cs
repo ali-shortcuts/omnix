@@ -50,6 +50,7 @@ namespace OMNIX.Core.Ui
 
         private void SetAboutButtonsEnabled(bool enabled)
         {
+            CheckForUpdatesButton.IsEnabled = enabled;
             DiagnosticsButton.IsEnabled = enabled;
             // Copy/Open write the same DiagnosticsStatus an export
             // is reporting through; ungated, "Copied" replaced the
@@ -138,6 +139,7 @@ namespace OMNIX.Core.Ui
             // them instead of leaving the previous language behind.
             DiagnosticsStatus.Text = "";
             LinkStatus.Text = "";
+            UpdateStatus.Text = "";
             LoadLearningStatus();
         }
 
@@ -157,7 +159,7 @@ namespace OMNIX.Core.Ui
             bool fa = Localization.Strings.IsPersian(SettingsManager.Instance.Settings.UiLanguage);
             var dialog = new Microsoft.Win32.SaveFileDialog {
                 Filter = Localization.Strings.T("S.BugMonitor.Export", fa ? "fa" : "en") + " (*.json)|*.json", DefaultExt = ".json", AddExtension = true,
-                FileName = "OMNIX-bug-report-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json"
+                FileName = "OMNIX-bug-report-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture) + ".json"
             };
             bool? picked;
             try { picked = dialog.ShowDialog(); }
@@ -213,6 +215,20 @@ namespace OMNIX.Core.Ui
                         // only ["monitor"] left stale pending/
                         // incomplete fields over a stamped doc),
                         // then re-attach the enrichment sections.
+                        // The whole refresh also syncs every session
+                        // counter the monitor lane enumerated
+                        // (droppedEvents, droppedByReason,
+                        // droppedByReasonSession, dedupedEvents,
+                        // pendingPersistBatches,
+                        // pendingAuditSnapshots,
+                        // droppedPendingBatches,
+                        // droppedPendingEvents, droppedDeferredInfo,
+                        // droppedBreadcrumbs, dedupedEventsSession,
+                        // suppressedUiRepeats,
+                        // supersededAuditSnapshots,
+                        // droppedAuditSnapshots,
+                        // dropCounterSidecar) from the same fresh
+                        // snapshot, never a stale first snapshot.
                         var enriched = new System.Collections.Generic
                             .Dictionary<string, Newtonsoft.Json.Linq.JToken>();
                         foreach (string key in new[]
@@ -323,6 +339,10 @@ namespace OMNIX.Core.Ui
         private int _learningStatusGeneration;
         private async Task LoadLearningStatusCore()
         {
+            // A load started DURING an operation (language switch,
+            // leave/return) got a newer generation and overwrote
+            // the operation's status/result with the recipe line.
+            if (_aboutBusy) return;
             // Generation guard: a slow fa load finishing after the
             // en load reverted status/pause label to Persian.
             int generation = ++_learningStatusGeneration;
@@ -356,6 +376,74 @@ namespace OMNIX.Core.Ui
                 if (generation == _learningStatusGeneration)
                     LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.Failed", Lang);
             }
+        }
+
+        // Check for a newer OMNIX release: one fixed GitHub
+        // API URL, no credentials, nothing downloaded or
+        // installed -- an available update only opens the
+        // releases page for the user to decide.
+        private async void CheckForUpdates(object sender, RoutedEventArgs e)
+        {
+            RuntimeDiagnosticJournal.Ui("check_for_updates");
+            try { await OfficeUi.RunAsync(Dispatcher, () => CheckForUpdatesCore(sender, e)); }
+            catch (Exception ex) { Logger.Error("ui", "About CheckForUpdates failed", ex); }
+        }
+
+        private async Task CheckForUpdatesCore(object sender, RoutedEventArgs e)
+        {
+            if (!TryBeginAboutOperation()) return;
+            long timer = RuntimeDiagnosticJournal.StartTimer();
+            string lang = Lang;
+            UpdateStatus.Text = OMNIX.Core.Localization.Strings.T(
+                "S.Update.Checking", lang);
+            try
+            {
+                string current = _versionDisplay.TrimStart('v', 'V');
+                var result = await Task.Run(() =>
+                {
+                    string json = OMNIX.Core.Agent.Database
+                        .LearningService.FetchHttps(
+                            UpdateCheck.LatestReleaseApiUrl);
+                    return UpdateCheck.ParseRelease(json, current);
+                });
+                bool fa = OMNIX.Core.Localization.Strings
+                    .IsPersian(lang);
+                if (result.Status ==
+                    UpdateCheckStatus.UpdateAvailable)
+                {
+                    UpdateStatus.Text = string.Format(
+                        OMNIX.Core.Localization.Strings.T(
+                            "S.Update.Available", lang),
+                        OMNIX.Core.Localization.BidiText.ForUi(
+                            "v" + result.LatestVersion, fa));
+                    Open(result.ReleaseUrl);
+                }
+                else if (result.Status ==
+                    UpdateCheckStatus.UpToDate)
+                    UpdateStatus.Text = string.Format(
+                        OMNIX.Core.Localization.Strings.T(
+                            "S.Update.UpToDate", lang),
+                        OMNIX.Core.Localization.BidiText.ForUi(
+                            _versionDisplay, fa));
+                else
+                    UpdateStatus.Text = OMNIX.Core.Localization
+                        .Strings.T("S.Update.Failed", lang);
+                RuntimeDiagnosticJournal.Event("update_check",
+                    null, result.Status.ToString(),
+                    RuntimeDiagnosticJournal.ElapsedMs(timer),
+                    null, null);
+            }
+            catch (Exception ex)
+            {
+                RuntimeDiagnosticJournal.Event("update_check",
+                    null, "failed",
+                    RuntimeDiagnosticJournal.ElapsedMs(timer),
+                    null, "type=" + ex.GetType().Name);
+                Logger.Error("ui", "Update check failed", ex);
+                UpdateStatus.Text = OMNIX.Core.Localization
+                    .Strings.T("S.Update.Failed", lang);
+            }
+            finally { EndAboutOperation(); }
         }
 
         private async void UpdateKnowledge(object sender, RoutedEventArgs e)
@@ -450,7 +538,7 @@ namespace OMNIX.Core.Ui
             {
                 var dialog = new Microsoft.Win32.SaveFileDialog {
                     Filter = Localization.Strings.T("S.Learning.Recipes") + " (*.json)|*.json", DefaultExt = ".json", AddExtension = true,
-                    FileName = "omnix-recipes-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json"
+                    FileName = "omnix-recipes-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture) + ".json"
                 };
                 if (dialog.ShowDialog() != true)
                 {
@@ -679,6 +767,9 @@ namespace OMNIX.Core.Ui
             LinkStatus.Text = Util.ProcessLauncher.TryOpen(url)
                 ? ""
                 : Localization.Strings.T("S.About.LinkFailed", Lang);
+            // LinkStatus sits below all link cards: a failure
+            // written off-screen looked like nothing happened.
+            if (LinkStatus.Text.Length > 0) LinkStatus.BringIntoView();
         }
 
         // Link cards are real Buttons: Click covers mouse, Space/Enter

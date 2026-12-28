@@ -770,8 +770,11 @@ namespace OMNIX.Core.Storage
                     if (x.CreatedUtc > now) x.CreatedUtc = now;
                     if (x.UpdatedUtc > now) x.UpdatedUtc = now;
                     if (x.CreatedUtc > x.UpdatedUtc) x.CreatedUtc = x.UpdatedUtc;
-                    x.Title = string.IsNullOrWhiteSpace(x.Title)
-                        ? DeriveTitle(x.Turns) : SafeLabel(x.Title, 80);
+                    // An invisible-only stored title is no
+                    // title: derive from the turns instead.
+                    x.Title = SafeLabel(x.Title, 80);
+                    if (x.Title.Length == 0)
+                        x.Title = DeriveTitle(x.Turns);
                     return x;
                 })
                 .OrderByDescending(x => x.UpdatedUtc)
@@ -807,25 +810,98 @@ namespace OMNIX.Core.Storage
         {
             var list = turns ?? new List<ChatTurn>();
             DateTime now = DateTime.UtcNow;
+            DateTime created, updated;
+            SessionTimestampRange(list, now, out created, out updated);
             return new ChatSession
             {
-                Id = string.IsNullOrWhiteSpace(id) ? Guid.NewGuid().ToString("N") : id,
+                // Trim like NormalizeSessions does on load: an
+                // untrimmed id made open/delete miss the same
+                // session after a reload.
+                Id = string.IsNullOrWhiteSpace(id)
+                    ? Guid.NewGuid().ToString("N") : id.Trim(),
                 Title = DeriveTitle(list),
-                CreatedUtc = list.Count > 0 ? list[0].TimestampUtc : now,
-                UpdatedUtc = list.Count > 0 ? list[list.Count - 1].TimestampUtc : now,
+                CreatedUtc = created,
+                UpdatedUtc = updated,
                 Turns = list
             };
         }
 
+        // Session dates from the turns themselves: null
+        // turns, default (unset) timestamps, out-of-order
+        // turns and future clock-skew stamps all used to
+        // throw or pin the chat wrong in All chats. Valid
+        // stamps clamp to now; the range is min..max; no
+        // valid stamp means now.
+        private static void SessionTimestampRange(
+            List<ChatTurn> turns, DateTime now,
+            out DateTime created, out DateTime updated)
+        {
+            created = now;
+            updated = now;
+            bool any = false;
+            foreach (var turn in turns)
+            {
+                if (turn == null ||
+                    turn.TimestampUtc == default(DateTime))
+                    continue;
+                DateTime stamp = turn.TimestampUtc > now
+                    ? now : turn.TimestampUtc;
+                if (!any || stamp < created) created = stamp;
+                if (!any || stamp > updated) updated = stamp;
+                any = true;
+            }
+        }
+
         public static string DeriveTitle(List<ChatTurn> turns)
         {
-            var first = (turns ?? new List<ChatTurn>())
-                .FirstOrDefault(t => t != null && t.Role == ChatRole.User && !string.IsNullOrWhiteSpace(t.Text))
-                ?? (turns ?? new List<ChatTurn>()).FirstOrDefault(t => t != null && !string.IsNullOrWhiteSpace(t.Text));
-            if (first == null) return string.Empty;
-            string oneLine = string.Join(" ", first.Text.Split(
-                new[] { '\r', '\n', '\t' }, StringSplitOptions.RemoveEmptyEntries)).Trim();
-            return SafeLabel(oneLine, 60);
+            var list = turns ?? new List<ChatTurn>();
+            // First turn whose text still says something
+            // after invisible/bidi controls are stripped: an
+            // invisible-only first message used to title the
+            // chat with nothing, and a bidi override in the
+            // title spoofed the All-chats list.
+            foreach (bool userOnly in new[] { true, false })
+            {
+                foreach (var turn in list)
+                {
+                    if (turn == null ||
+                        (userOnly && turn.Role != ChatRole.User) ||
+                        string.IsNullOrWhiteSpace(turn.Text))
+                        continue;
+                    string oneLine = string.Join(" ",
+                        turn.Text.Split(
+                            new[] { '\r', '\n', '\t', '\u000B',
+                                    '\u000C', '\u0085',
+                                    '\u2028', '\u2029' },
+                            StringSplitOptions.RemoveEmptyEntries))
+                        .Trim();
+                    string title = SafeLabel(oneLine, 60);
+                    if (title.Length > 0) return title;
+                }
+            }
+            return string.Empty;
+        }
+
+        // Bidi overrides/isolates and invisible format
+        // marks have no place in a one-line title. ZWNJ/ZWJ
+        // stay: legitimate Persian orthography and emoji.
+        private static string StripTitleInvisibles(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return string.Empty;
+            var sb = new StringBuilder(value.Length);
+            foreach (char c in value)
+            {
+                if ((c >= '\u202A' && c <= '\u202E') ||
+                    (c >= '\u2066' && c <= '\u2069') ||
+                    (c >= '\uFE00' && c <= '\uFE0F') ||
+                    c == '\u200E' || c == '\u200F' ||
+                    c == '\u061C' || c == '\uFEFF' ||
+                    c == '\u200B' || c == '\u2060' ||
+                    c == '\u00AD')
+                    continue;
+                sb.Append(c);
+            }
+            return sb.ToString();
         }
 
         private string DecryptFileToJson(string path)
@@ -1087,7 +1163,7 @@ namespace OMNIX.Core.Storage
 
         private static string SafeLabel(string value, int max)
         {
-            value = value ?? string.Empty;
+            value = StripTitleInvisibles(value);
             // Titles/labels are single-line UI text; control characters
             // (including newlines from a hand-edited file) become spaces.
             char[] chars = value.ToCharArray();

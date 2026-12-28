@@ -21,29 +21,8 @@ namespace OMNIX.Core.Tools
             if(role=="body") return -67;
             throw new ArgumentException("role must be title, heading or body.");
         }
-        // Same spoofing set WordLane.CleanField refuses (bidi
-        // overrides/isolates, LRM/RLM, ALM, BOM) plus unpaired
-        // surrogates: paragraph.write must not be the one Word write
-        // path that plants invisible direction controls.
-        private static bool HasSpoofingOrBrokenText(string text)
-        {
-            for(int i=0;i<text.Length;i++)
-            {
-                char c=text[i];
-                if((c>='\u202A' && c<='\u202E') ||
-                   (c>='\u2066' && c<='\u2069') ||
-                   c=='\u200E' || c=='\u200F' || c=='\uFEFF' ||
-                   c=='\u061C') return true;
-                if(char.IsHighSurrogate(c) &&
-                   (i+1>=text.Length || !char.IsLowSurrogate(text[i+1])))
-                    return true;
-                if(char.IsLowSurrogate(c) &&
-                   (i==0 || !char.IsHighSurrogate(text[i-1]))) return true;
-            }
-            return false;
-        }
         // Persian digits / integral floats accepted, like every
-        // other Word capability (models emit Persian digits and 2.0).
+        // other Word capability (models emit "۲" and 2.0).
         public static int ParagraphIndex(JObject a)
         {
             var token=a==null?null:a["paragraph"];
@@ -61,9 +40,22 @@ namespace OMNIX.Core.Tools
         public static void Validate(JObject a)
         {
             ParagraphIndex(a);
-            if(a["text"]==null || a["text"].Type!=JTokenType.String || string.IsNullOrWhiteSpace((string)a["text"]) ||
-                ((string)a["text"]).Length>4000 || ((string)a["text"]).Any(c => char.IsControl(c) && c != '\t') ||
-                HasSpoofingOrBrokenText((string)a["text"]))
+            // Same plain-text gate as template fields: LRM/RLM/
+            // ALM/BOM marks, invisible-only text and unpaired
+            // surrogates are not a paragraph Word can store.
+            string text=a["text"]!=null&&a["text"].Type==JTokenType.String?(string)a["text"]:null;
+            bool unpaired=false;
+            if(text!=null) for(int i=0;i<text.Length;i++)
+            {
+                if(char.IsHighSurrogate(text[i]) &&
+                    (i+1>=text.Length || !char.IsLowSurrogate(text[i+1]))) unpaired=true;
+                if(char.IsLowSurrogate(text[i]) &&
+                    (i==0 || !char.IsHighSurrogate(text[i-1]))) unpaired=true;
+            }
+            if(text==null || !WordLane.HasVisibleText(text) ||
+                text.Length>4000 || unpaired ||
+                text.Any(c => (char.IsControl(c) && c != '\t') ||
+                    WordLane.IsBidiSpoof(c)))
                 throw new ArgumentException("text must be one nonempty paragraph of at most 4000 characters without control characters.");
             if(a["expectedBefore"]==null || a["expectedBefore"].Type!=JTokenType.String || ((string)a["expectedBefore"]).Length>4000)
                 throw new ArgumentException("expectedBefore must contain the exact inspected paragraph text (empty for a new paragraph).");
@@ -92,6 +84,29 @@ namespace OMNIX.Core.Tools
             var range=doc.Paragraphs[index].Range;
             if(range.Tables.Count>0 || range.End-range.Start>4002)
                 throw new InvalidOperationException("Target must be a bounded paragraph outside a table.");
+            // range.Text = text destroys everything anchored in the
+            // paragraph: inline pictures, endnote/footnote marks,
+            // comment anchors (invisible in Range.Text, so the
+            // expectedBefore guard cannot see them), fields,
+            // hyperlinks, bookmarks, content controls, revisions.
+            // Refuse instead of silently deleting them; the journal
+            // snapshot cannot restore them either.
+            string embedded=null;
+            try {
+                if(range.InlineShapes.Count>0) embedded="a picture/shape";
+                else if(range.Comments.Count>0) embedded="a comment";
+                else if(range.Endnotes.Count>0) embedded="an endnote";
+                else if(range.Footnotes.Count>0) embedded="a footnote";
+                else if(range.Fields.Count>0) embedded="a field";
+                else if(range.Hyperlinks.Count>0) embedded="a hyperlink";
+                else if(range.Bookmarks.Count>0) embedded="a bookmark";
+                else if(range.ContentControls.Count>0) embedded="a content control";
+                else if(range.Revisions.Count>0) embedded="tracked changes";
+            } catch { embedded="contents that could not be inspected"; }
+            if(embedded!=null)
+                throw new InvalidOperationException(
+                    "Target paragraph contains "+embedded+
+                    "; paragraph.write would destroy it. Nothing was changed.");
             string actual=OfficePostconditions.WordText(range.Text);
             if(!OfficePostconditions.TextMatches(actual,(string)a["expectedBefore"],true) &&
                 !OfficePostconditions.TextMatches(actual,(string)a["text"],true))
