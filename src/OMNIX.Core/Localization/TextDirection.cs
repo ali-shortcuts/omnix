@@ -50,10 +50,12 @@ namespace OMNIX.Core.Localization
         // (RFC local-part/domain maxima), so every attempt is bounded
         // and the whole scan is O(n).
         private static readonly Regex UrlOrEmail = new Regex(
-            // ':'/'='/Persian punctuation predecessors allowed: Dari
+            // ':'/'='/Persian punctuation and quote/brace
+            // predecessors («https://…» is the standard
+            // Persian quote; it flipped prose LTR) allowed: Dari
             // typing glues "نشانی:https://…" with no space, and the
             // URL must still be removed instead of outvoting prose.
-            @"(?<![^\s(\[<""'*:=\u060C\u061B\u061F])(?:(?:(?:https?|ftp|file)://|www\.|mailto:|tel:)\S+|[^\s@]{1,64}@[^\s@]{1,255}\.[^\s@]\S*)",
+            @"(?<![^\s(\[<""'*:=\u060C\u061B\u061F\u00AB\u00BB\u201C\u201D\u2018\u2019{}|\u2014\u2013-])(?:(?:(?:https?|ftp|file)://|www\.|mailto:|tel:)\S+|[^\s@]{1,64}@[^\s@]{1,255}\.[^\s@]\S*)",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         // The block ranges below also contain digits, punctuation
@@ -65,7 +67,18 @@ namespace OMNIX.Core.Localization
                    cat == UnicodeCategory.LowercaseLetter ||
                    cat == UnicodeCategory.TitlecaseLetter ||
                    cat == UnicodeCategory.ModifierLetter ||
-                   cat == UnicodeCategory.OtherLetter;
+                   cat == UnicodeCategory.OtherLetter ||
+                   // The shipped host is .NET Framework, whose
+                   // category tables are Unicode 8.0: scripts added
+                   // later (Adlam, Marchen, Cyrillic Ext-C, Arabic
+                   // Ext-B, Latin Ext-G...) are Cn there, so the
+                   // curated ranges below never voted in the real
+                   // pane while modern-.NET tests passed. Inside a
+                   // curated script range an unassigned code point
+                   // is a letter of that script on the host; its
+                   // digits/marks keep their own categories and
+                   // still do not vote.
+                   cat == UnicodeCategory.OtherNotAssigned;
         }
 
         /// <summary>True for a strong RTL letter (Persian/Arabic script,
@@ -104,7 +117,24 @@ namespace OMNIX.Core.Localization
             // Not Latin-only: a Russian/Greek/Chinese answer in a
             // Persian UI previously had NO strong LTR letters, so it
             // fell back to the UI direction and rendered RTL.
-            return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))
+                return true;
+            // Circled Latin is So, not a Letter category:
+            // it voted for no direction at all.
+            if (c >= '\u249C' && c <= '\u24E9') return true;
+            // Modifier tone letters are Sk, not Letter
+            // category (ui0837d27): same special case.
+            if (c >= '\uA700' && c <= '\uA71F') return true;
+            // Circled katakana is So, not a Letter
+            // category (ui0937d27): same special case.
+            if (c >= '\u32D0' && c <= '\u32FE') return true;
+            // Parenthesized/circled ideographs and
+            // squared katakana/ideograph/Latin words
+            // are So too (ui1007d27): no vote before.
+            // (Circled numbers U+32B1-BF stay neutral.)
+            if ((c >= '\u3200' && c <= '\u32B0') ||
+                (c >= '\u3300' && c <= '\u33FF')) return true;
+            return IsLetter(c) && (
                    (c >= '\u00C0' && c <= '\u024F' && c != '\u00D7' && c != '\u00F7') ||
                    (c >= '\u0370' && c <= '\u03FF') ||   // Greek
                    (c >= '\u0400' && c <= '\u04FF') ||   // Cyrillic
@@ -162,10 +192,43 @@ namespace OMNIX.Core.Localization
                    (c >= '\uA980' && c <= '\uA9DF') ||   // Javanese
                    (c >= '\uAA00' && c <= '\uAA5F') ||   // Cham
                    (c >= '\uAA80' && c <= '\uAADF') ||   // Tai Viet
+                   (c >= '\uD7B0' && c <= '\uD7FF') ||   // Hangul Jamo Ext-B
+                   (c >= '\u2E80' && c <= '\u2FDF') ||   // CJK radicals
+                   (c >= '\uA8E0' && c <= '\uA8FF') ||   // Devanagari Ext-A
                    (c >= '\uABC0' && c <= '\uABFF') ||   // Meetei Mayek
                    (c >= '\uFF66' && c <= '\uFF9D') ||   // halfwidth Katakana
                    (c >= '\uFFA0' && c <= '\uFFDC') ||   // halfwidth Hangul
-                   (c >= '\uAC00' && c <= '\uD7AF');    // Hangul
+                   (c >= '\u0250' && c <= '\u02AF') ||   // IPA Extensions
+                   (c >= '\u1D00' && c <= '\u1D7F') ||   // Phonetic Ext. (small caps)
+                   (c >= '\u1C80' && c <= '\u1C8F') ||   // Cyrillic Ext-C
+                   (c >= '\u2C00' && c <= '\u2C5F') ||   // Glagolitic
+                   (c >= '\uA720' && c <= '\uA7FF') ||   // Latin Ext-D
+                   (c >= '\uAB30' && c <= '\uAB6F') ||   // Latin Ext-E
+                   c == '\u00AA' || c == '\u00BA' || c == '\u00B5' ||
+                   (c >= '\u02B0' && c <= '\u02FF') ||   // spacing modifier letters
+                   (c >= '\u1D80' && c <= '\u1DBF') ||   // phonetic ext. supplement
+                   (c >= '\u1380' && c <= '\u139F') ||   // Ethiopic Supplement
+                   (c >= '\u1900' && c <= '\u194F') ||   // Limbu
+                   (c >= '\u1950' && c <= '\u197F') ||   // Tai Le
+                   (c >= '\u1980' && c <= '\u19CF') ||   // New Tai Lue
+                   (c >= '\u1C90' && c <= '\u1CBF') ||   // Georgian Extended (Mtavruli)
+                   (c >= '\u2C60' && c <= '\u2C7F') ||   // Latin Ext-C
+                   (c >= '\u2D00' && c <= '\u2D2F') ||   // Georgian Supplement
+                   (c >= '\u2D80' && c <= '\u2DDF') ||   // Ethiopic Extended
+                   (c >= '\u3131' && c <= '\u318E') ||   // Hangul Compatibility
+                   (c >= '\u31A0' && c <= '\u31BF') ||   // Bopomofo Extended
+                   (c >= '\u31F0' && c <= '\u31FF') ||   // Katakana Phonetic Ext.
+                   (c >= '\uA4D0' && c <= '\uA4FF') ||   // Lisu (range above ended before it)
+                   (c >= '\uA9E0' && c <= '\uA9FF') ||   // Myanmar Extended-B
+                   (c >= '\uAA60' && c <= '\uAA7F') ||   // Myanmar Extended-A
+                   (c >= '\uAAE0' && c <= '\uAAFF') ||   // Meetei Mayek Extended
+                   (c >= '\uAB00' && c <= '\uAB2F') ||   // Ethiopic Extended-A
+                   (c >= '\uAB70' && c <= '\uABBF') ||   // Cherokee lowercase (modern orthography)
+                   (c >= '\uF900' && c <= '\uFAFF') ||   // CJK Compatibility Ideographs
+                   (c >= '\u2100' && c <= '\u214F') ||   // Letterlike (real/ell/alef, ui0907d27)
+                   (c >= '\uFB00' && c <= '\uFB06') ||   // Latin ligatures
+                   (c >= '\uFB13' && c <= '\uFB17') ||   // Armenian ligatures
+                   (c >= '\uAC00' && c <= '\uD7AF'));    // Hangul
         }
 
         /// <summary>
@@ -190,6 +253,7 @@ namespace OMNIX.Core.Localization
                    (cp >= 0x10B00 && cp <= 0x10B3F) ||  // Avestan
                    (cp >= 0x10B40 && cp <= 0x10B7F) ||  // Inscriptional Parthian/Pahlavi
                    (cp >= 0x10B80 && cp <= 0x10BAF) ||  // Psalter Pahlavi
+                   (cp >= 0x10C00 && cp <= 0x10C4F) ||  // Old Turkic
                    (cp >= 0x10C80 && cp <= 0x10CFF) ||  // Old Hungarian
                    (cp >= 0x10D00 && cp <= 0x10D8F) ||  // Hanifi Rohingya
                    (cp >= 0x10E80 && cp <= 0x10EBF) ||  // Yezidi
@@ -197,7 +261,12 @@ namespace OMNIX.Core.Localization
                    (cp >= 0x10F00 && cp <= 0x10F6F) ||  // Old Sogdian/Sogdian
                    (cp >= 0x10F70 && cp <= 0x10FAF) ||  // Old Uyghur
                    (cp >= 0x10FB0 && cp <= 0x10FFF) ||  // Chorasmian/Elymaic
+                   (cp >= 0x11900 && cp <= 0x1195F) ||  // Dives Akuru (RTL Indic)
+                   (cp >= 0x11C70 && cp <= 0x11CBF) ||  // Marchen (RTL Indic)
                    (cp >= 0x1E800 && cp <= 0x1E8DF) ||  // Mende Kikakui
+                   (cp >= 0x10800 && cp <= 0x1083F) ||  // Cypriot (bidi R)
+                   (cp >= 0x10920 && cp <= 0x1093F) ||  // Lydian (bidi R)
+                   (cp >= 0x10980 && cp <= 0x109FF) ||  // Meroitic (bidi R)
                    (cp >= 0x1E900 && cp <= 0x1E95F) ||  // Adlam
                    (cp >= 0x1EE00 && cp <= 0x1EEFF);    // Arabic Mathematical
         }
@@ -210,14 +279,21 @@ namespace OMNIX.Core.Localization
         // Marchen (11C70), which are RTL and excluded.
         private static bool IsLtrScriptCodePoint(int cp)
         {
-            return (cp >= 0x10300 && cp <= 0x1034F) ||  // Old Italic/Gothic
+            return (cp >= 0x10000 && cp <= 0x102FF) ||  // Linear B/Lycian/Carian (ui0837d27)
+                   (cp >= 0x1AFF0 && cp <= 0x1AFFF) ||  // Kana Extended-B
+                   (cp >= 0x1E100 && cp <= 0x1E2FF) ||  // Nyiakeng/Toto/Wancho
+                   (cp >= 0x16100 && cp <= 0x1613F) ||  // Gurung Khema (ui0907d27)
+                   (cp >= 0x103A0 && cp <= 0x103DF) ||  // Old Persian (ui0937d27)
+                   (cp >= 0x13460 && cp <= 0x143FF) ||  // Egyptian Hieroglyphs Ext. (ui0937d27)
+                   (cp >= 0x1E5D0 && cp <= 0x1E5FF) ||  // Ol Onal
+                   (cp >= 0x10300 && cp <= 0x1034F) ||  // Old Italic/Gothic
+                   (cp >= 0x10350 && cp <= 0x1037F) ||  // Old Permic
+                   (cp >= 0x1BC00 && cp <= 0x1BC9F) ||  // Duployan
+                   (cp >= 0x1DF00 && cp <= 0x1DFFF) ||  // Latin Ext-G
                    (cp >= 0x10380 && cp <= 0x1039F) ||  // Ugaritic
                    (cp >= 0x10400 && cp <= 0x104FF) ||  // Deseret/Shavian/Osmanya
                    (cp >= 0x10500 && cp <= 0x105FF) ||  // Elbasan/Caucasian Albanian/Vithkuqi
                    (cp >= 0x10600 && cp <= 0x107FF) ||  // Linear A / Latin Ext-F
-                   (cp >= 0x10800 && cp <= 0x1083F) ||  // Cypriot
-                   (cp >= 0x10920 && cp <= 0x1093F) ||  // Lydian
-                   (cp >= 0x10980 && cp <= 0x109FF) ||  // Meroitic
                    (cp >= 0x11000 && cp <= 0x118FF) ||  // Indic (Brahmi..Ahom)
                    (cp >= 0x119A0 && cp <= 0x11BFF) ||  // Nandinagari..Devanagari Ext-A
                    (cp >= 0x11C00 && cp <= 0x11C6F) ||  // Bhaiksuki
@@ -236,6 +312,20 @@ namespace OMNIX.Core.Localization
                    (cp >= 0x30000 && cp <= 0x323AF);    // CJK Ext-G/H
         }
 
+        // Astral enclosed Latin is So, not a Letter
+        // category: parenthesized (1F110-12D), squared
+        // (1F130-149), negative circled/squared
+        // (1F150-169, 1F170-189) and squared words
+        // (1F191-19A) voted for nothing (ui1007d27;
+        // regional indicators 1F1E6+ stay neutral).
+        private static bool IsEnclosedLatinCodePoint(int cp)
+        {
+            return (cp >= 0x1F100 && cp <= 0x1F12D) ||
+                   (cp >= 0x1F130 && cp <= 0x1F169) ||
+                   (cp >= 0x1F170 && cp <= 0x1F189) ||
+                   (cp >= 0x1F191 && cp <= 0x1F19A);
+        }
+
         private static bool IsLetterAt(string text, int i)
         {
             UnicodeCategory cat = CharUnicodeInfo.GetUnicodeCategory(text, i);
@@ -243,7 +333,11 @@ namespace OMNIX.Core.Localization
                    cat == UnicodeCategory.LowercaseLetter ||
                    cat == UnicodeCategory.TitlecaseLetter ||
                    cat == UnicodeCategory.ModifierLetter ||
-                   cat == UnicodeCategory.OtherLetter;
+                   cat == UnicodeCategory.OtherLetter ||
+                   // Same net48 Unicode-8.0 Cn gate as IsLetter:
+                   // supplementary post-U8 scripts must vote on
+                   // the shipped host too.
+                   cat == UnicodeCategory.OtherNotAssigned;
         }
 
         public static bool? FirstStrongIsRtl(string text)
@@ -267,6 +361,8 @@ namespace OMNIX.Core.Localization
                     i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
                 {
                     int cp = char.ConvertToUtf32(text[i], text[i + 1]);
+                    if (IsEnclosedLatinCodePoint(cp))
+                        return false;
                     if (IsLetterAt(text, i))
                     {
                         if (IsRtlScriptCodePoint(cp)) return true;
@@ -342,7 +438,11 @@ namespace OMNIX.Core.Localization
                     i + 1 < prose.Length && char.IsLowSurrogate(prose[i + 1]))
                 {
                     int cp = char.ConvertToUtf32(prose[i], prose[i + 1]);
-                    if (IsLetterAt(prose, i))
+                    // ui1007d27: majority loop never counted
+                    // astral enclosed Latin (FirstStrong did),
+                    // so 2 squared + 1 Persian rendered RTL.
+                    if (IsEnclosedLatinCodePoint(cp)) ltr++;
+                    else if (IsLetterAt(prose, i))
                     {
                         if (IsRtlScriptCodePoint(cp)) rtl++;
                         else if (IsLtrScriptCodePoint(cp)) ltr++;
@@ -361,34 +461,87 @@ namespace OMNIX.Core.Localization
                 // FirstStrongIsRtl caps at 20k, so rescanning from
                 // 0 never reached a first strong letter past 20k
                 // neutrals (20k '@' + " hello" stayed RTL in a fa
-                // pane). Offset scan, no substring copy; if that
-                // window is still all-neutral, keep scanning the
-                // tail (bounded 200k) directly.
-                first = FirstStrongIsRtl(fullText, text.Length);
-                if (!first.HasValue)
-                {
-                    int tailLimit = Math.Min(fullText.Length, 200000);
-                    for (int j = text.Length + 20000; j < tailLimit && !first.HasValue; j++)
-                    {
-                        if (char.IsHighSurrogate(fullText[j]) &&
-                            j + 1 < fullText.Length &&
-                            char.IsLowSurrogate(fullText[j + 1]))
-                        {
-                            int cp = char.ConvertToUtf32(fullText[j], fullText[j + 1]);
-                            if (IsLetterAt(fullText, j))
-                            {
-                                if (IsRtlScriptCodePoint(cp)) first = true;
-                                else if (IsLtrScriptCodePoint(cp)) first = false;
-                            }
-                            j++;
-                            continue;
-                        }
-                        if (IsStrongRtl(fullText[j])) first = true;
-                        else if (IsStrongLtr(fullText[j])) first = false;
-                    }
-                }
+                // pane). But the remainder must not be RAW: a
+                // Persian answer after a >8k code fence hit the
+                // English code at the cap and flipped LTR, and a
+                // URL island in the remainder outvoted the prose.
+                first = FirstStrongInRemainder(fullText, text);
             }
             return first.HasValue ? first.Value : fallbackRtl;
+        }
+
+        private static int CountOccurrences(string text, string marker)
+        {
+            int count = 0, at = 0;
+            while ((at = text.IndexOf(marker, at,
+                        StringComparison.Ordinal)) >= 0)
+            {
+                count++;
+                at += marker.Length;
+            }
+            return count;
+        }
+
+        // Bounded windows over the remainder past the 8k cap,
+        // carrying fence state across the cap and stripping
+        // code/URL islands exactly like the capped prose scan.
+        private static bool? FirstStrongInRemainder(
+            string fullText, string cappedPrefix)
+        {
+            string fenceMarker =
+                CountOccurrences(cappedPrefix, "```") % 2 == 1
+                    ? "```"
+                    : CountOccurrences(cappedPrefix, "~~~") % 2 == 1
+                        ? "~~~" : null;
+            int pos = cappedPrefix.Length;
+            int scanned = 0;
+            while (pos < fullText.Length && scanned < 64000)
+            {
+                int windowLength = Math.Min(8000,
+                    fullText.Length - pos);
+                string window = fullText.Substring(pos, windowLength);
+                scanned += windowLength;
+                if (fenceMarker != null)
+                {
+                    int close = window.IndexOf(fenceMarker,
+                        StringComparison.Ordinal);
+                    if (close < 0)
+                    {
+                        pos += windowLength;
+                        continue;
+                    }
+                    pos += close + fenceMarker.Length;
+                    fenceMarker = null;
+                    continue;
+                }
+                string prose = window;
+                if (prose.IndexOf('`') >= 0 ||
+                    prose.IndexOf("~~~") >= 0)
+                    prose = InlineCode.Replace(
+                        FencedCode.Replace(prose, " "), " ");
+                if (prose.IndexOf('@') >= 0
+                    || prose.IndexOf("http",
+                        StringComparison.OrdinalIgnoreCase) >= 0
+                    || prose.IndexOf("www.",
+                        StringComparison.OrdinalIgnoreCase) >= 0
+                    || prose.IndexOf("ftp://",
+                        StringComparison.OrdinalIgnoreCase) >= 0
+                    || prose.IndexOf("file://",
+                        StringComparison.OrdinalIgnoreCase) >= 0
+                    || prose.IndexOf("mailto:",
+                        StringComparison.OrdinalIgnoreCase) >= 0
+                    || prose.IndexOf("tel:",
+                        StringComparison.OrdinalIgnoreCase) >= 0)
+                    prose = UrlOrEmail.Replace(prose, " ");
+                bool? first = FirstStrongIsRtl(prose);
+                if (first.HasValue) return first;
+                if (CountOccurrences(window, "```") % 2 == 1)
+                    fenceMarker = "```";
+                else if (CountOccurrences(window, "~~~") % 2 == 1)
+                    fenceMarker = "~~~";
+                pos += windowLength;
+            }
+            return null;
         }
     }
 }

@@ -45,9 +45,12 @@ namespace OMNIX.Core.AiGateway
         // already streamed: retrying then splices/duplicates the answer and
         // burns another counted free-tier attempt.
         public static Task<T> ExecuteWithRetryAsync<T>(Func<CancellationToken, Task<T>> action,
-            CancellationToken ct, Func<bool> allowRetry)
+            CancellationToken ct, Func<bool> allowRetry,
+            Action<int> onRetryWait = null,
+            Func<Task> beforeRetryAsync = null)
         {
-            return ExecuteWithRetryAsync(action, ct, allowRetry, null);
+            return ExecuteWithRetryAsync(action, ct, allowRetry,
+                null, null, onRetryWait, beforeRetryAsync);
         }
 
         /// <summary>onRetry(attemptAboutToStart, failure, delayMs) fires
@@ -58,7 +61,8 @@ namespace OMNIX.Core.AiGateway
             CancellationToken ct, Func<bool> allowRetry,
             Action<int, OmnixException, int> onRetry)
         {
-            return ExecuteWithRetryAsync(action, ct, allowRetry, onRetry, null);
+            return ExecuteWithRetryAsync(action, ct, allowRetry,
+                onRetry, null, null, null);
         }
 
         /// <summary>onAttemptStart(attempt) fires immediately before
@@ -66,16 +70,33 @@ namespace OMNIX.Core.AiGateway
         /// per-attempt first-token clock must start when the attempt
         /// actually starts, not when onRetry announces the wait
         /// (a 30s Retry-After otherwise ate 30s of the 90s bound).</summary>
-        public static async Task<T> ExecuteWithRetryAsync<T>(Func<CancellationToken, Task<T>> action,
+        public static Task<T> ExecuteWithRetryAsync<T>(Func<CancellationToken, Task<T>> action,
             CancellationToken ct, Func<bool> allowRetry,
             Action<int, OmnixException, int> onRetry,
             Action<int> onAttemptStart)
         {
+            return ExecuteWithRetryAsync(action, ct, allowRetry,
+                onRetry, onAttemptStart, null, null);
+        }
+
+        /// <summary>Full form: onRetryWait(delayMs) announces the
+        /// wait to watchdog clocks and beforeRetryAsync re-validates
+        /// (privacy/mode tightening during the wait stops the resend)
+        /// after the delay, before the next attempt.</summary>
+        public static async Task<T> ExecuteWithRetryAsync<T>(Func<CancellationToken, Task<T>> action,
+            CancellationToken ct, Func<bool> allowRetry,
+            Action<int, OmnixException, int> onRetry,
+            Action<int> onAttemptStart,
+            Action<int> onRetryWait,
+            Func<Task> beforeRetryAsync)
+        {
             if (action == null) throw new ArgumentNullException("action");
 
             int retryCount = 0;
-            int rateLimitRetries = 0;
             int otherRetries = 0;
+            int transientRetries = 0;
+            int rateLimitRetries = 0;
+            int genericRetries = 0;
             while (true)
             {
                 ct.ThrowIfCancellationRequested();
@@ -90,7 +111,16 @@ namespace OMNIX.Core.AiGateway
                 }
                 catch (OperationCanceledException)
                 {
-                    throw;
+                    // Only the caller's token is the user's Stop.
+                    // An adapter/HttpClient inner timeout (or a
+                    // privacy revalidation) surfacing as OCE with
+                    // ct untouched is a timeout: rethrowing it raw
+                    // labelled it user-cancelled upstream, skipping
+                    // health accounting and deterministic rescue.
+                    // Timeout is never retried (IsRetryable).
+                    if (ct.IsCancellationRequested) throw;
+                    throw OmnixException.Timeout(
+                        "Provider request timed out.");
                 }
                 catch (OmnixException ex)
                 {
@@ -98,15 +128,22 @@ namespace OMNIX.Core.AiGateway
                     if (allowRetry != null && !allowRetry()) throw;
                     // A short Retry-After 429 earns exactly one retry, per
                     // ProviderProtocol: a second 429 is quota, not refill.
-                    // Counted separately: a network failure first must not
-                    // consume the 429's one refill retry (and vice versa).
-                    // The caps are separate too -- a shared retryCount
-                    // ceiling let two pre-send failures eat the refill
-                    // retry before any 429 was seen.
+                    // Per-class budgets (RetryBudgetAllows): transient
+                    // failures must not consume the 429's refill retry
+                    // through a shared counter, nor vice versa.
                     bool rateLimit = ProviderProtocol.RateLimitRetryDelayMs(ex.TechnicalDetails) > 0;
-                    if (rateLimit && rateLimitRetries >= 1) throw;
-                    if (!rateLimit && otherRetries >= 2) throw;
-                    if (rateLimit) rateLimitRetries++; else otherRetries++;
+                    // Separate caps: transient/other failures get
+                    // two retries, a short-Retry-After 429 gets
+                    // exactly its one refill retry; neither eats
+                    // the other's budget.
+                    if ((rateLimit && rateLimitRetries >= 1) ||
+                        (!rateLimit && otherRetries >= 2))
+                        throw;
+                    if (!ProviderProtocol.RetryBudgetAllows(transientRetries,
+                            rateLimitRetries, genericRetries, rateLimit, false))
+                        throw;
+                    if (rateLimit) rateLimitRetries++;
+                    else { transientRetries++; otherRetries++; }
                     retryCount++;
                     int delayMs = GetDelayMs(ex, retryCount);
                     if (onRetry != null)
@@ -114,28 +151,59 @@ namespace OMNIX.Core.AiGateway
                         try { onRetry(retryCount + 1, ex, delayMs); }
                         catch { }
                     }
+                    // Announce the wait BEFORE it starts so watchdog
+                    // clocks cover wait + next attempt (a 30s
+                    // Retry-After must not be killed as a stall).
+                    if (onRetryWait != null)
+                    {
+                        try { onRetryWait(delayMs); } catch { }
+                    }
                     await Task.Delay(delayMs, ct).ConfigureAwait(false);
+                    // Privacy may have tightened during the wait:
+                    // re-validate before resending the document.
+                    await BeforeRetryAsync(beforeRetryAsync, ct)
+                        .ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
                     // Adapters are expected to normalize transport failures into OmnixException.
-                    // One defensive retry only for a provably pre-send
-                    // transport failure: an unknown exception (or a
-                    // reset after the provider accepted the request)
-                    // resent here duplicated a counted attempt.
-                    // Only the exception type is surfaced (messages
-                    // can contain URLs, account data or payloads).
-                    bool preSendTransport =
-                        (ex is System.Net.Http.HttpRequestException ||
-                         ex is System.Net.WebException ||
-                         ex is System.Net.Sockets.SocketException) &&
-                        !ProviderProtocol.IsTransportUncertain(ex);
-                    if (!preSendTransport || retryCount >= 1 ||
+                    // Give an unknown transport failure one defensive retry, then return only the
+                    // exception type in technical diagnostics (exception messages can contain URLs,
+                    // account data or provider payload fragments).
+                    // Deterministic failures (bad argument/URI,
+                    // parse error) can never heal on a resend.
+                    if (ProviderProtocol.IsDeterministicExceptionType(
+                            ex.GetType().Name) ||
+                        !ProviderProtocol.RetryBudgetAllows(transientRetries,
+                            rateLimitRetries, genericRetries, false, true) ||
                         (allowRetry != null && !allowRetry()))
                         throw OmnixException.Provider("Unexpected transport failure type=" + ex.GetType().Name + "; provider_response_body=REDACTED");
+                    genericRetries++;
                     retryCount++;
+                    if (onRetryWait != null)
+                    {
+                        try { onRetryWait(400); } catch { }
+                    }
                     await Task.Delay(400, ct).ConfigureAwait(false);
+                    await BeforeRetryAsync(beforeRetryAsync, ct)
+                        .ConfigureAwait(false);
                 }
+            }
+        }
+
+        private static async Task BeforeRetryAsync(
+            Func<Task> beforeRetryAsync, CancellationToken ct)
+        {
+            if (beforeRetryAsync == null) return;
+            try
+            {
+                await beforeRetryAsync().ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                if (ct.IsCancellationRequested) throw;
+                throw OmnixException.Timeout(
+                    "Provider request timed out.");
             }
         }
 
@@ -167,12 +235,12 @@ namespace OMNIX.Core.AiGateway
             if (ex.Code != ErrorCode.PROVIDER_ERROR) return false;
 
             string details = ex.TechnicalDetails ?? string.Empty;
-            if (details.IndexOf("category=provider_timeout",
-                    StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            string category = ProviderProtocol.ProviderCategory(details);
+            if (category == "provider_timeout") return false;
             // provider_unavailable with a long Retry-After (overloaded
             // 529/503 asking for >30s) must not be resent after ~1s.
             if (ProviderProtocol.UnavailableRetryDelayMs(details) < 0) return false;
-            return details.IndexOf("category=provider_unavailable", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            return category == "provider_unavailable" ||
                    ProviderProtocol.RateLimitRetryDelayMs(details) > 0;
         }
 

@@ -353,6 +353,10 @@ namespace OMNIX.Core.Diagnostics
                 // failed closed (not-2013-safe). LEN/MID/LEFT/VALUE/
                 // RIGHT/NOT/ISBLANK/ABS/INT/MOD are listed above.
                 { "ISERROR", 12 },
+                // Lookup-key guard (FormulaCatalog): ISLOGICAL/UPPER
+                // are classic; absent here every clinic lookup formula
+                // failed closed as not-2013-safe.
+                { "ISLOGICAL", 12 }, { "UPPER", 12 },
 
                 { "SEARCH", 12 },
                 // ExcelAnalysis catalogue: MEDIAN/LARGE/SMALL are ancient;

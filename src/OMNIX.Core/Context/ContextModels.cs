@@ -145,6 +145,13 @@ namespace OMNIX.Core.Context
             if (n[0] == '\'' || n[n.Length - 1] == '\'') return false;
             foreach (char c in n)
                 if (char.IsControl(c)) return false;
+            // Bidi overrides/isolates/marks, BOM/soft-hyphen
+            // and lone surrogates spoof the tab or break COM
+            // conversion; DatabaseSpec/ExcelTableBuilder
+            // already refuse them, capability create/rename/
+            // copy must too. ZWNJ/ZWJ stay allowed.
+            if (OMNIX.Core.Agent.Database.DatabaseSpecParser
+                    .HasUnsafeText(n)) return false;
             if (string.Equals(n, "History", StringComparison.OrdinalIgnoreCase)) return false;
             return true;
         }
@@ -156,15 +163,25 @@ namespace OMNIX.Core.Context
         /// cell reference (A1 or R1C1 form), never the single letters
         /// C/c/R/r, never a reserved print/filter name. Names outside the
         /// worksheet grid (e.g. XFE1) are not cell references and stay
-        /// legal.</summary>
+        /// legal. Legacy Excel also accepted '?' and '\' after the first
+        /// character; Microsoft's current syntax does not, and '?'
+        /// doubles as a wildcard in criteria, so OMNIX deliberately
+        /// stays fail-closed there (pinned db0707d26).</summary>
         public static bool IsValidDefinedName(string name)
         {
             if (string.IsNullOrWhiteSpace(name)) return false;
             string n = name.Trim();
             if (n.Length < 1 || n.Length > 255) return false;
-            if (!(char.IsLetter(n[0]) || n[0] == '_' || n[0] == '\\')) return false;
-            for (int i = 1; i < n.Length; i++)
-                if (!(char.IsLetterOrDigit(n[i]) || n[i] == '.' || n[i] == '_'))
+            // Scalar-wise: char.IsLetter on a surrogate half
+            // rejected every astral-plane letter/digit name
+            // (Deseret, mathematical digits) Excel allows.
+            // The 255 cap stays UTF-16 units, as stored.
+            if (!(IsNameLetter(n, 0) || n[0] == '_' || n[0] == '\\'))
+                return false;
+            for (int i = ScalarLength(n, 0); i < n.Length;
+                 i += ScalarLength(n, i))
+                if (!(IsNameLetterOrDigit(n, i) ||
+                      n[i] == '.' || n[i] == '_'))
                     return false;
             if (n.Length == 1 && (n[0] == 'C' || n[0] == 'c' || n[0] == 'R' || n[0] == 'r'))
                 return false;
@@ -174,6 +191,31 @@ namespace OMNIX.Core.Context
                 string.Equals(n, "_FilterDatabase", StringComparison.OrdinalIgnoreCase))
                 return false;
             return true;
+        }
+
+        private static int ScalarLength(string n, int i)
+        {
+            return char.IsHighSurrogate(n[i]) && i + 1 < n.Length &&
+                   char.IsLowSurrogate(n[i + 1]) ? 2 : 1;
+        }
+
+        private static bool IsNameLetter(string n, int i)
+        {
+            var category = System.Globalization.CharUnicodeInfo
+                .GetUnicodeCategory(n, i);
+            return category == System.Globalization.UnicodeCategory.UppercaseLetter ||
+                   category == System.Globalization.UnicodeCategory.LowercaseLetter ||
+                   category == System.Globalization.UnicodeCategory.TitlecaseLetter ||
+                   category == System.Globalization.UnicodeCategory.ModifierLetter ||
+                   category == System.Globalization.UnicodeCategory.OtherLetter;
+        }
+
+        private static bool IsNameLetterOrDigit(string n, int i)
+        {
+            return IsNameLetter(n, i) ||
+                   System.Globalization.CharUnicodeInfo
+                       .GetUnicodeCategory(n, i) ==
+                   System.Globalization.UnicodeCategory.DecimalDigitNumber;
         }
 
         private static bool IsA1CellReference(string n)

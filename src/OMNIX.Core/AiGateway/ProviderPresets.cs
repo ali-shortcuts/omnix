@@ -211,10 +211,11 @@ namespace OMNIX.Core.AiGateway
                 {
                     if (string.IsNullOrWhiteSpace(raw)) continue;
                     string wanted = raw.Trim();
+                    // Exact case only: ids are case-sensitive, a
+                    // case-variant is a different (possibly paid)
+                    // model and must not be promoted as known-free.
                     string match = live.FirstOrDefault(x =>
-                            string.Equals(x, wanted, StringComparison.Ordinal)) ??
-                        live.FirstOrDefault(x =>
-                            string.Equals(x, wanted, StringComparison.OrdinalIgnoreCase));
+                            string.Equals(x, wanted, StringComparison.Ordinal));
                     if (match != null && freeSet.Add(match)) free.Add(match);
                 }
             // Free-first beyond the maintained list: catalog ids that

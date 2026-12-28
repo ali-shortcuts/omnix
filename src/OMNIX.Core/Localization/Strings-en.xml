@@ -171,6 +171,11 @@
 
     <!-- === Installer / misc === -->
     <sys:String x:Key="S.Misc.Version">Version</sys:String>
+    <sys:String x:Key="S.Update.Check">Check for updates</sys:String>
+    <sys:String x:Key="S.Update.Checking">Checking for updates…</sys:String>
+    <sys:String x:Key="S.Update.Available">Version {0} is available. Opening the releases page…</sys:String>
+    <sys:String x:Key="S.Update.UpToDate">OMNIX is up to date (version {0}).</sys:String>
+    <sys:String x:Key="S.Update.Failed">Could not check for updates. Please try again later.</sys:String>
     <sys:String x:Key="S.Learning.Title">Learning &amp; memory</sys:String>
     <sys:String x:Key="S.Learning.Explain">Build recipes (table structure only — no names or data) are saved on this PC. Nothing is uploaded unless you share it yourself.</sys:String>
     <sys:String x:Key="S.Learning.Status">Saved recipes: {0} · Knowledge version: {1}</sys:String>
@@ -269,6 +274,7 @@
     <sys:String x:Key="S.Chat.ImportTooLong">Combined text exceeds 65,536 characters. Nothing was removed.</sys:String>
     <sys:String x:Key="S.Chat.ImportUnreadable">Could not read this text file. Use UTF-8 text.</sys:String>
     <sys:String x:Key="S.Chat.MessageTooLong">Message exceeds 65,536 characters. Your draft is preserved; split it.</sys:String>
+    <sys:String x:Key="S.Chat.PasteTruncated">Pasted text was cut at the 65,536-character limit; not added: {0}.</sys:String>
     <sys:String x:Key="S.Chat.CopyFailed">Could not copy conversation. Please try again.</sys:String>
     <sys:String x:Key="S.Chat.NoCaptureView">No capturable Office view is available.</sys:String>
     <sys:String x:Key="S.Chat.CaptureFailed">Capture failed</sys:String>
@@ -290,6 +296,7 @@
     <sys:String x:Key="S.Journal.RevertFailed">Revert failed: {0}</sys:String>
     <sys:String x:Key="S.Journal.NotReversible">No before-snapshot for this change, so OMNIX cannot revert it. Use Ctrl+Z or undo it manually.</sys:String>
     <sys:String x:Key="S.Journal.WillJournal">This change will be recorded in the undo journal; after applying you can accept or reject it on its own.</sys:String>
+    <sys:String x:Key="S.Journal.EvidenceOnlyWarning">Warning: this change cannot be undone afterwards (no faithful before-state could be captured, so Reject will be unavailable).</sys:String>
     <sys:String x:Key="S.Journal.Target">Target: {0}</sys:String>
     <sys:String x:Key="S.Journal.Partial">Applied only partly (error during apply) — inspect, then accept or reject</sys:String>
     <sys:String x:Key="S.DiagnosticsFailed">Report export failed.</sys:String>
@@ -330,7 +337,7 @@
     <sys:String x:Key="S.Activity.Preview">preview</sys:String>
     <sys:String x:Key="S.Activity.Complete">complete</sys:String>
     <sys:String x:Key="S.Activity.Failed">failed</sys:String>
-    <sys:String x:Key="S.Activity.Trimmed">…{0} earlier activity lines trimmed.</sys:String>
+    <sys:String x:Key="S.Activity.Trimmed">…earlier activity lines trimmed: {0}.</sys:String>
     <sys:String x:Key="S.Activity.Cancelled">cancelled</sys:String>
     <sys:String x:Key="S.Activity.Visual">visual check</sys:String>
     <sys:String x:Key="S.Activity.At">at</sys:String>
@@ -406,9 +413,6 @@
     <sys:String x:Key="S.Preview.Note">Preview — OMNIX is still growing, so this may change.</sys:String>
     <sys:String x:Key="S.Chat.EmptyTitle">How can OMNIX help?</sys:String>
     <sys:String x:Key="S.Update.Menu">Check for updates</sys:String>
-    <sys:String x:Key="S.Update.Checking">Checking for updates…</sys:String>
-    <sys:String x:Key="S.Update.UpToDate">OMNIX {0} is up to date.</sys:String>
-    <sys:String x:Key="S.Update.Available">OMNIX {0} is available.</sys:String>
     <sys:String x:Key="S.Update.Badge">Update {0}</sys:String>
     <sys:String x:Key="S.Update.Now">Update now</sys:String>
     <sys:String x:Key="S.Update.Downloading">Downloading OMNIX {0}…</sys:String>
@@ -417,7 +421,6 @@
     <sys:String x:Key="S.Update.Cancelled">Update download cancelled; nothing was installed. Click Update now to start again.</sys:String>
     <sys:String x:Key="S.Update.Verifying">Verifying download…</sys:String>
     <sys:String x:Key="S.Update.StartedWithPath">Verified installer started: {0} — close Excel, Word and PowerPoint when Setup asks, then choose Retry. If you cancel Setup, run that file later or click Update now again.</sys:String>
-    <sys:String x:Key="S.Update.Failed">Update check failed. Check your connection and try again.</sys:String>
     <sys:String x:Key="S.Update.DownloadFailed">Update download failed. Check your connection and try again.</sys:String>
     <sys:String x:Key="S.Update.StartFailed">The verified installer could not be started. Try Update now again.</sys:String>
     <sys:String x:Key="S.Update.AlreadyInstalling">The OMNIX installer is already running.</sys:String>

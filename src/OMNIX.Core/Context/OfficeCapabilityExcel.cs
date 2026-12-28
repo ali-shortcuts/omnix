@@ -272,8 +272,10 @@ namespace OMNIX.Core.Context
 
         private static string NormRuleFormula(string f)
         {
-            return (f ?? "").Trim().TrimStart('=').Replace(" ", "")
-                .ToUpperInvariant();
+            // Pure canonical form (literal-preserving, numeric by
+            // value) lives in ExcelCapabilityPlan so it is tested
+            // without COM.
+            return ExcelCapabilityPlan.NormRuleFormula(f);
         }
 
         private static bool SameAppliesTo(Excel.Range ruleRange, Excel.Range r)
@@ -284,6 +286,16 @@ namespace OMNIX.Core.Context
                     StringComparison.OrdinalIgnoreCase);
             }
             catch { return false; }
+        }
+
+        internal static double CfCriterionValue(object value)
+        {
+            try
+            {
+                return value == null ? 0 : Convert.ToDouble(value,
+                    CultureInfo.InvariantCulture);
+            }
+            catch { return 0; }
         }
 
         private static int? InteriorOle(object interior)
@@ -297,6 +309,313 @@ namespace OMNIX.Core.Context
             catch { return null; }
         }
 
+        /// <summary>Live data-bar style particles in
+        /// CfDataBarSignature order; a colour Excel cannot show
+        /// (no border, same-as-positive negative, no axis) is -1
+        /// so its stored value cannot split identity.</summary>
+        internal static int[] DataBarParticles(Excel.Databar db)
+        {
+            var neg = db.NegativeBarFormat;
+            return new[]
+            {
+                (int)db.BarFillType,
+                (int)db.BarBorder.Type,
+                db.BarBorder.Type ==
+                    Excel.XlDataBarBorderType.xlDataBarBorderNone
+                    ? -1 : Convert.ToInt32(
+                        ((Excel.FormatColor)db.BarBorder.Color).Color,
+                        CultureInfo.InvariantCulture),
+                (int)neg.ColorType,
+                neg.ColorType ==
+                    Excel.XlDataBarNegativeColorType
+                        .xlDataBarSameAsPositive
+                    ? -1 : Convert.ToInt32(
+                        ((Excel.FormatColor)neg.Color).Color,
+                        CultureInfo.InvariantCulture),
+                (int)neg.BorderColorType,
+                neg.BorderColorType ==
+                    Excel.XlDataBarNegativeColorType
+                        .xlDataBarSameAsPositive
+                    ? -1 : Convert.ToInt32(
+                        ((Excel.FormatColor)neg.BorderColor).Color,
+                        CultureInfo.InvariantCulture),
+                (int)db.AxisPosition,
+                db.AxisPosition ==
+                    Excel.XlDataBarAxisPosition.xlDataBarAxisNone
+                    ? -1 : Convert.ToInt32(
+                        ((Excel.FormatColor)db.AxisColor).Color,
+                        CultureInfo.InvariantCulture),
+                db.Direction,
+                db.PercentMin,
+                db.PercentMax
+            };
+        }
+
+        private static int CfIntOr(object value, int fallback)
+        {
+            return value == null || value is DBNull ? fallback
+                : Convert.ToInt32(value, CultureInfo.InvariantCulture);
+        }
+
+        private static double CfDoubleOr(object value, double fallback)
+        {
+            return value == null || value is DBNull ? fallback
+                : Convert.ToDouble(value, CultureInfo.InvariantCulture);
+        }
+
+        private static bool? CfBoolOr(object value)
+        {
+            return value == null || value is DBNull ? (bool?)null
+                : Convert.ToBoolean(value, CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>Live formatting signature of a fill-only CF
+        /// rule (CfFormatSignature particles). An unset particle
+        /// reads back as Null in Excel, never as a default value,
+        /// so Null maps to the plain sentinel; a tint stored
+        /// beside no theme colour is invisible and reads as 0.
+        /// Any unreadable particle throws into the caller's
+        /// catch, so the rule is simply not identical.</summary>
+        internal static string CfFormatOf(Excel.Font font,
+            Excel.Borders borders, Excel.Interior interior,
+            object numberFormat)
+        {
+            int interiorTheme = CfIntOr(interior.ThemeColor, -1);
+            int fontTheme = CfIntOr(font.ThemeColor, -1);
+            var styles = new int[8];
+            Excel.XlBordersIndex[] edges =
+            {
+                Excel.XlBordersIndex.xlEdgeLeft,
+                Excel.XlBordersIndex.xlEdgeRight,
+                Excel.XlBordersIndex.xlEdgeTop,
+                Excel.XlBordersIndex.xlEdgeBottom,
+                Excel.XlBordersIndex.xlDiagonalDown,
+                Excel.XlBordersIndex.xlDiagonalUp,
+                Excel.XlBordersIndex.xlInsideVertical,
+                Excel.XlBordersIndex.xlInsideHorizontal
+            };
+            for (int i = 0; i < edges.Length; i++)
+                styles[i] = CfIntOr(borders[edges[i]].LineStyle, 0);
+            return ExcelCapabilityPlan.CfFormatSignature(
+                CfIntOr(interior.Pattern, 0), interiorTheme,
+                interiorTheme < 0 ? 0
+                    : CfDoubleOr(interior.TintAndShade, 0),
+                font.Name as string, CfDoubleOr(font.Size, 0),
+                CfIntOr(font.Color, -1), fontTheme,
+                fontTheme < 0 ? 0
+                    : CfDoubleOr(font.TintAndShade, 0),
+                CfBoolOr(font.Bold), CfBoolOr(font.Italic),
+                CfIntOr(font.Underline, 0),
+                CfBoolOr(font.Strikethrough),
+                CfBoolOr(font.Superscript), CfBoolOr(font.Subscript),
+                numberFormat as string, styles,
+                CfBoolOr(font.Shadow), CfBoolOr(font.OutlineFont));
+        }
+
+        private static readonly Excel.XlBordersIndex[] CfEdges =
+        {
+            Excel.XlBordersIndex.xlEdgeLeft,
+            Excel.XlBordersIndex.xlEdgeRight,
+            Excel.XlBordersIndex.xlEdgeTop,
+            Excel.XlBordersIndex.xlEdgeBottom,
+            Excel.XlBordersIndex.xlDiagonalDown,
+            Excel.XlBordersIndex.xlDiagonalUp,
+            Excel.XlBordersIndex.xlInsideVertical,
+            Excel.XlBordersIndex.xlInsideHorizontal
+        };
+
+        /// <summary>Live border signature (CfBorderSignature
+        /// particles: style/colour/theme/tint/weight per edge).</summary>
+        internal static string CfBorderSignatureOf(
+            Excel.Borders borders)
+        {
+            var styles = new int[8]; var colors = new int[8];
+            var themes = new int[8]; var tints = new double[8];
+            var weights = new int[8];
+            for (int i = 0; i < CfEdges.Length; i++)
+            {
+                var edge = borders[CfEdges[i]];
+                styles[i] = CfIntOr(edge.LineStyle, 0);
+                colors[i] = CfIntOr(edge.Color, -1);
+                themes[i] = CfIntOr(edge.ThemeColor, -1);
+                tints[i] = themes[i] < 0 ? 0
+                    : CfDoubleOr(edge.TintAndShade, 0);
+                weights[i] = CfIntOr(edge.Weight, 0);
+            }
+            return ExcelCapabilityPlan.CfBorderSignature(styles,
+                colors, themes, tints, weights);
+        }
+
+        /// <summary>Live pattern-colour signature
+        /// (CfPatternSignature particles).</summary>
+        internal static string CfPatternSignatureOf(
+            Excel.Interior interior)
+        {
+            int theme = CfIntOr(interior.PatternThemeColor, -1);
+            return ExcelCapabilityPlan.CfPatternSignature(
+                CfIntOr(interior.Pattern, 0),
+                CfIntOr(interior.PatternColor, -1), theme,
+                theme < 0 ? 0
+                    : CfDoubleOr(interior.PatternTintAndShade, 0));
+        }
+
+        /// <summary>Live palette-index signature of a fill-only
+        /// CF rule (CfColorIndexSignature particles, db0437d27):
+        /// font/interior/pattern/border ColorIndex, which the
+        /// RGB-only format signature cannot see.</summary>
+        internal static string CfColorIndexHash(Excel.Font font,
+            Excel.Borders borders, Excel.Interior interior)
+        {
+            var indexes = new int[CfEdges.Length];
+            for (int i = 0; i < CfEdges.Length; i++)
+            {
+                var edge = borders[CfEdges[i]];
+                indexes[i] = CfIntOr(edge.ColorIndex, -1);
+            }
+            return ExcelCapabilityPlan.CfColorIndexSignature(
+                CfIntOr(font.ColorIndex, -1),
+                CfIntOr(interior.ColorIndex, -1),
+                CfIntOr(interior.PatternColorIndex, -1),
+                indexes);
+        }
+
+        /// <summary>Exact plain formatting of a fill-only rule:
+        /// format + border colour/weight + pattern colour. The
+        /// style-only check called a red-thick-bordered or
+        /// blue-hatched rule the plain rule this tool creates.</summary>
+        internal static bool CfPlainFormat(Excel.Font font,
+            Excel.Borders borders, Excel.Interior interior,
+            object numberFormat)
+        {
+            return CfFormatOf(font, borders, interior,
+                    numberFormat) ==
+                ExcelCapabilityPlan.CfWantedFormatSignature() &&
+                CfBorderSignatureOf(borders) ==
+                ExcelCapabilityPlan.CfWantedBorderSignature() &&
+                CfPatternSignatureOf(interior) ==
+                ExcelCapabilityPlan.CfWantedPatternSignature();
+        }
+
+        /// <summary>Theme particle of a FormatColor: -1 when no
+        /// theme colour (Excel reads none as a non-positive
+        /// sentinel), else the XlThemeColor value.</summary>
+        internal static int CfThemeOf(Excel.FormatColor color)
+        {
+            try
+            {
+                int theme = Convert.ToInt32(color.ThemeColor,
+                    CultureInfo.InvariantCulture);
+                return theme > 0 ? theme : -1;
+            }
+            catch { return -1; }
+        }
+
+        internal static double CfTintOf(Excel.FormatColor color,
+            int theme)
+        {
+            if (theme < 0) return 0;
+            try
+            {
+                return Convert.ToDouble(color.TintAndShade,
+                    CultureInfo.InvariantCulture);
+            }
+            catch { return 0; }
+        }
+
+        /// <summary>Live theme/tint particles of a data bar in
+        /// CfDataBarSignature order; invisible colours -1/0.</summary>
+        internal static int[] DataBarColorParticles(Excel.Databar db)
+        {
+            var neg = db.NegativeBarFormat;
+            var colors = new[]
+            {
+                (Excel.FormatColor)db.BarColor,
+                db.BarBorder.Type ==
+                    Excel.XlDataBarBorderType.xlDataBarBorderNone
+                    ? null
+                    : (Excel.FormatColor)db.BarBorder.Color,
+                neg.ColorType ==
+                    Excel.XlDataBarNegativeColorType
+                        .xlDataBarSameAsPositive
+                    ? null : (Excel.FormatColor)neg.Color,
+                neg.BorderColorType ==
+                    Excel.XlDataBarNegativeColorType
+                        .xlDataBarSameAsPositive
+                    ? null : (Excel.FormatColor)neg.BorderColor,
+                db.AxisPosition ==
+                    Excel.XlDataBarAxisPosition.xlDataBarAxisNone
+                    ? null : (Excel.FormatColor)db.AxisColor
+            };
+            var particles = new int[10];
+            for (int i = 0; i < colors.Length; i++)
+            {
+                int theme = colors[i] == null
+                    ? -1 : CfThemeOf(colors[i]);
+                particles[i * 2] = theme;
+                particles[i * 2 + 1] = colors[i] == null ? 0
+                    : (int)Math.Round(
+                        CfTintOf(colors[i], theme) * 1000);
+            }
+            return particles;
+        }
+
+        /// <summary>True when a live rule carries the plain
+        /// pivot-scope particles the applier pins
+        /// (CfScopeSignature): xlSelectionScope, PTCondition
+        /// false, and no pivot Formula beyond restating
+        /// AppliesTo. A PivotTable-scoped rule with identical
+        /// colours/thresholds was called "already applied" and
+        /// the plain rule never landed. Each particle is read
+        /// defensively: one Excel refuses to read cannot split
+        /// identity (the other particles are still exact), the
+        /// same leniency the sheet hash uses.</summary>
+        private static bool CfPlainScope(Func<int> scopeType,
+            Func<bool> ptCondition, Func<string> formula,
+            string appliesTo)
+        {
+            int scope = 0; bool pt = false; string f = null;
+            try { scope = scopeType(); } catch { }
+            try { pt = ptCondition(); } catch { }
+            if (formula != null)
+                try { f = formula(); } catch { }
+            return ExcelCapabilityPlan.CfScopeSignature(scope, pt,
+                    f, appliesTo) ==
+                ExcelCapabilityPlan.CfScopeWantedSignature();
+        }
+
+        private static int CfPriorityOf(object rule)
+        {
+            var fc = rule as Excel.FormatCondition;
+            if (fc != null) return fc.Priority;
+            var cs = rule as Excel.ColorScale;
+            if (cs != null) return cs.Priority;
+            var db = rule as Excel.Databar;
+            if (db != null) return db.Priority;
+            var ic = rule as Excel.IconSetCondition;
+            if (ic != null) return ic.Priority;
+            var t = rule as Excel.Top10;
+            if (t != null) return t.Priority;
+            var u = rule as Excel.UniqueValues;
+            if (u != null) return u.Priority;
+            return -1;
+        }
+
+        private static void CfSetPriority(object rule, int priority)
+        {
+            var fc = rule as Excel.FormatCondition;
+            if (fc != null) { fc.Priority = priority; return; }
+            var cs = rule as Excel.ColorScale;
+            if (cs != null) { cs.Priority = priority; return; }
+            var db = rule as Excel.Databar;
+            if (db != null) { db.Priority = priority; return; }
+            var ic = rule as Excel.IconSetCondition;
+            if (ic != null) { ic.Priority = priority; return; }
+            var t = rule as Excel.Top10;
+            if (t != null) { t.Priority = priority; return; }
+            var u = rule as Excel.UniqueValues;
+            if (u != null) u.Priority = priority;
+        }
+
         /// <summary>True when an identical conditional-format rule already
         /// applies to exactly this range. Re-applying (retry/repair loop,
         /// model repeating a step) used to stack a duplicate rule every
@@ -306,6 +625,41 @@ namespace OMNIX.Core.Context
         /// + fill where the kind has one + exact AppliesTo.</summary>
         public static bool HasIdenticalRule(Excel.Range r, string kind,
             string formula1, string formula2, int fillOle, int aux)
+        {
+            return FindIdenticalRule(r, kind, formula1, formula2,
+                fillOle, aux) != null;
+        }
+
+        /// <summary>Idempotent re-apply with priority: an
+        /// identical rule buried under a later conflicting /
+        /// StopIfTrue rule was reported "already applied" while
+        /// its formatting never showed — applying in Excel puts
+        /// the new rule on top (priority 1), so re-applying
+        /// promotes the identical rule instead of stacking a
+        /// duplicate or silently doing nothing. Returns false
+        /// when no identical rule exists (caller adds it).</summary>
+        public static bool PromoteIdenticalRule(Excel.Range r,
+            string kind, string formula1, string formula2,
+            int fillOle, int aux)
+        {
+            object rule = FindIdenticalRule(r, kind, formula1,
+                formula2, fillOle, aux);
+            if (rule == null) return false;
+            if (CfPriorityOf(rule) != 1)
+            {
+                CfSetPriority(rule, 1);
+                if (CfPriorityOf(rule) != 1)
+                    throw new InvalidOperationException(
+                        "conditional formatting rule could not be " +
+                        "promoted to priority 1; inspect the " +
+                        "rules manager before retrying.");
+            }
+            return true;
+        }
+
+        private static object FindIdenticalRule(Excel.Range r,
+            string kind, string formula1, string formula2,
+            int fillOle, int aux)
         {
             foreach (object item in r.FormatConditions)
             {
@@ -325,53 +679,155 @@ namespace OMNIX.Core.Context
                         if (kind == "between" &&
                             NormRuleFormula(fc.Formula2) != NormRuleFormula(formula2)) continue;
                         if (InteriorOle(fc.Interior) != fillOle) continue;
-                        if (SameAppliesTo(fc.AppliesTo, r)) return true;
+                        // Same fill is not identity: bold/red
+                        // font, borders, a patterned fill or a
+                        // number format is a different rule.
+                        if (!CfPlainFormat(fc.Font, fc.Borders,
+                                fc.Interior, fc.NumberFormat))
+                            continue;
+                        if (fc.StopIfTrue) continue;
+                        if (!CfPlainScope(
+                                () => (int)fc.ScopeType,
+                                () => fc.PTCondition, null,
+                                fc.AppliesTo.Address)) continue;
+                        if (SameAppliesTo(fc.AppliesTo, r)) return fc;
                     }
                     else if (kind == "color_scale")
                     {
                         var cs = item as Excel.ColorScale;
                         if (cs == null || !SameAppliesTo(cs.AppliesTo, r)) continue;
-                        var colors = new List<string>();
+                        // Colours alone are not identity: a scale
+                        // with fixed number bounds means something
+                        // else than lowest/percentile/highest.
+                        var colors = new List<int>();
+                        var types = new List<int>();
+                        var values = new List<double>();
+                        var themes = new List<int>();
+                        var tints = new List<double>();
                         foreach (Excel.ColorScaleCriterion c in cs.ColorScaleCriteria)
+                        {
                             colors.Add(Convert.ToInt32(c.FormatColor.Color,
-                                CultureInfo.InvariantCulture).ToString(
                                 CultureInfo.InvariantCulture));
-                        if (string.Join(",", colors.ToArray()) == formula1) return true;
+                            types.Add((int)c.Type);
+                            values.Add(CfCriterionValue(c.Value));
+                            int theme = CfThemeOf(c.FormatColor);
+                            themes.Add(theme);
+                            tints.Add(CfTintOf(c.FormatColor, theme));
+                        }
+                        if (CfPlainScope(
+                                () => (int)cs.ScopeType,
+                                () => cs.PTCondition,
+                                () => cs.Formula,
+                                cs.AppliesTo.Address) &&
+                            ExcelCapabilityPlan.CfColorScaleSignature(
+                                colors.ToArray(), types.ToArray(),
+                                values.ToArray(), cs.StopIfTrue,
+                                themes.ToArray(), tints.ToArray()) ==
+                            formula1) return cs;
                     }
                     else if (kind == "data_bar")
                     {
                         var db = item as Excel.Databar;
+                        // Colour alone is not identity: fixed
+                        // min/max, ShowBarOnly, fill/border,
+                        // negative-bar colours, axis, direction
+                        // or margins are a different bar. Colours
+                        // Excel cannot show read as -1.
                         if (db != null && SameAppliesTo(db.AppliesTo, r) &&
-                            Convert.ToInt32(((Excel.FormatColor)db.BarColor).Color,
-                                CultureInfo.InvariantCulture) == fillOle) return true;
+                            CfPlainScope(
+                                () => (int)db.ScopeType,
+                                () => db.PTCondition,
+                                () => db.Formula,
+                                db.AppliesTo.Address) &&
+                            ExcelCapabilityPlan.CfDataBarSignature(
+                                Convert.ToInt32(
+                                    ((Excel.FormatColor)db.BarColor).Color,
+                                    CultureInfo.InvariantCulture),
+                                (int)db.MinPoint.Type,
+                                CfCriterionValue(db.MinPoint.Value),
+                                (int)db.MaxPoint.Type,
+                                CfCriterionValue(db.MaxPoint.Value),
+                                db.ShowBarOnly, db.StopIfTrue,
+                                DataBarParticles(db),
+                                DataBarColorParticles(db)) ==
+                            formula1) return db;
                     }
                     else if (kind == "icon_set")
                     {
                         var ic = item as Excel.IconSetCondition;
-                        if (ic != null && (int)ic.IconSet.Id == aux &&
-                            SameAppliesTo(ic.AppliesTo, r)) return true;
+                        // Set id alone is not identity: reversed
+                        // order, ShowIconOnly or other thresholds
+                        // show different icons. The last criterion
+                        // is the else-branch; the thresholds before
+                        // it define the set.
+                        if (ic == null || !SameAppliesTo(ic.AppliesTo, r))
+                            continue;
+                        var types = new List<int>();
+                        var ops = new List<int>();
+                        var values = new List<double>();
+                        var icons = new List<int>();
+                        int thresholds = Math.Max(0,
+                            ic.IconCriteria.Count - 1);
+                        for (int i = 1; i <= ic.IconCriteria.Count; i++)
+                        {
+                            var c = ic.IconCriteria[i];
+                            // Per-criterion custom icon incl. the
+                            // else branch: two custom sets with
+                            // the same thresholds are different
+                            // rules (CfIconSetSignature).
+                            icons.Add((int)c.Icon);
+                            if (i > thresholds) break;
+                            types.Add((int)c.Type);
+                            ops.Add((int)c.Operator);
+                            values.Add(CfCriterionValue(c.Value));
+                        }
+                        if (CfPlainScope(
+                                () => (int)ic.ScopeType,
+                                () => ic.PTCondition,
+                                () => ic.Formula,
+                                ic.AppliesTo.Address) &&
+                            ExcelCapabilityPlan.CfIconSetSignature(
+                                (int)ic.IconSet.Id, ic.ReverseOrder,
+                                ic.ShowIconOnly, types.ToArray(),
+                                ops.ToArray(), values.ToArray(),
+                                ic.StopIfTrue, icons.ToArray(),
+                                ic.PercentileValues) ==
+                            formula1) return ic;
                     }
                     else if (kind == "top10")
                     {
                         var t = item as Excel.Top10;
-                        if (t != null && t.Rank == aux &&
+                        if (t != null && !t.StopIfTrue && t.Rank == aux &&
+                            CfPlainScope(
+                                () => (int)t.ScopeType,
+                                () => t.PTCondition, null,
+                                t.AppliesTo.Address) &&
                             ((t.Percent ? "pct" : "n") +
                              (t.TopBottom == Excel.XlTopBottom.xlTop10Bottom
                                  ? "bottom" : "top")) == formula1 &&
                             InteriorOle(t.Interior) == fillOle &&
-                            SameAppliesTo(t.AppliesTo, r)) return true;
+                            CfPlainFormat(t.Font, t.Borders,
+                                t.Interior, t.NumberFormat) &&
+                            SameAppliesTo(t.AppliesTo, r)) return t;
                     }
                     else if (kind == "duplicates")
                     {
                         var u = item as Excel.UniqueValues;
-                        if (u != null && (int)u.DupeUnique == aux &&
+                        if (u != null && !u.StopIfTrue &&
+                            CfPlainScope(
+                                () => (int)u.ScopeType,
+                                () => u.PTCondition, null,
+                                u.AppliesTo.Address) &&
+                            (int)u.DupeUnique == aux &&
                             InteriorOle(u.Interior) == fillOle &&
-                            SameAppliesTo(u.AppliesTo, r)) return true;
+                            CfPlainFormat(u.Font, u.Borders,
+                                u.Interior, u.NumberFormat) &&
+                            SameAppliesTo(u.AppliesTo, r)) return u;
                     }
                 }
                 catch { /* a rule whose props cannot be read is not a match */ }
             }
-            return false;
+            return null;
         }
 
         public static bool TryApply(Excel.Application app, string id, JObject a)
@@ -443,8 +899,15 @@ namespace OMNIX.Core.Context
                     var src = range();
                     var dstAddress = ExcelCapabilityPlan.ParseAddress(
                         ExcelCapabilityPlan.S(a, "destinationAddress", ""), "destinationAddress");
-                    var dstSheet = sheetByName(ExcelCapabilityPlan.S(a, "destinationSheet",
-                        ExcelCapabilityPlan.S(a, "sheet", "")));
+                    // Empty/whitespace destinationSheet means the
+                    // source sheet, as preview promises — never
+                    // the active sheet sheetByName would pick.
+                    string destinationSheet = ExcelCapabilityPlan.S(
+                        a, "destinationSheet", "").Trim();
+                    if (string.IsNullOrWhiteSpace(destinationSheet))
+                        destinationSheet = ExcelCapabilityPlan.S(
+                            a, "sheet", "");
+                    var dstSheet = sheetByName(destinationSheet);
                     var dst = dstSheet.Range[dstAddress.Text];
                     object srcFirst = ((Excel.Range)src.Cells[1, 1]).Value2;
                     try
@@ -475,24 +938,76 @@ namespace OMNIX.Core.Context
                         : delimiter == "tab" ? '\t'
                         : delimiter == "space" ? ' '
                         : delimiter == "pipe" ? '|' : ',';
+                    bool consecutive = ExcelCapabilityPlan.B(
+                        a, "consecutiveDelimiters", false);
+                    // Bound the spill BEFORE Excel writes: the old
+                    // call wrote as many columns as the widest cell
+                    // split into, silently overwriting whatever sat
+                    // right of the approved source range, with no
+                    // snapshot of the overwritten area.
+                    int maxFields = 1;
                     foreach (Excel.Range cell in r.Cells)
                     {
                         var text = cell.Value2 as string;
                         if (text != null)
+                        {
                             OMNIX.Core.Security.OfficeWriteSafety
                                 .RejectFormulaLikeTextToColumnsFields(text, delimiterChar);
+                            maxFields = Math.Max(maxFields,
+                                OMNIX.Core.Security.OfficeWriteSafety
+                                    .TextToColumnsFieldCount(
+                                        text, delimiterChar, consecutive));
+                        }
+                    }
+                    int rows = r.Rows.Count;
+                    if (maxFields > 256 ||
+                        (long)rows * maxFields > 10000 ||
+                        r.Column + maxFields - 1 > 16384)
+                        throw new InvalidOperationException(
+                            "range.text_to_columns would spill into " +
+                            maxFields + " columns; split a narrower range first.");
+                    if (maxFields > 1)
+                    {
+                        var spill = ((Excel.Range)r.Cells[1, 2])
+                            .Resize[rows, maxFields - 1];
+                        foreach (Excel.Range cell in spill.Cells)
+                            if (cell.Value2 != null ||
+                                Convert.ToBoolean(cell.HasFormula) ||
+                                Convert.ToBoolean(cell.MergeCells))
+                                throw new InvalidOperationException(
+                                    "range.text_to_columns would overwrite " +
+                                    "non-empty cells right of the source range; " +
+                                    "clear or move them first.");
+                    }
+                    // General parsing silently converts types (dates,
+                    // numbers, leading zeros lost). Default to text
+                    // fields so the split preserves exactly what was
+                    // there; fieldFormat=general opts into conversion.
+                    string fieldFormat = ExcelCapabilityPlan.Choice(
+                        a, "fieldFormat", "text", "text", "general");
+                    object fieldInfo = Type.Missing;
+                    if (fieldFormat == "text")
+                    {
+                        var info = new object[maxFields, 2];
+                        for (int i = 0; i < maxFields; i++)
+                        {
+                            info[i, 0] = i + 1;
+                            info[i, 1] = Excel.XlColumnDataType.xlTextFormat;
+                        }
+                        fieldInfo = info;
                     }
                     r.TextToColumns(
                         Destination: r.Cells[1, 1],
                         DataType: Excel.XlTextParsingType.xlDelimited,
                         TextQualifier: Excel.XlTextQualifier.xlTextQualifierDoubleQuote,
-                        ConsecutiveDelimiter: ExcelCapabilityPlan.B(a, "consecutiveDelimiters", false),
+                        ConsecutiveDelimiter: consecutive,
                         Tab: delimiter == "tab",
                         Semicolon: delimiter == "semicolon",
                         Comma: delimiter == "comma",
                         Space: delimiter == "space",
                         Other: delimiter == "pipe",
-                        OtherChar: delimiter == "pipe" ? (object)"|" : Type.Missing);
+                        OtherChar: delimiter == "pipe" ? (object)"|" : Type.Missing,
+                        FieldInfo: fieldInfo);
                     Verify(((Excel.Range)r.Cells[1, 1]).Value2 != null ||
                            Convert.ToInt64(r.Cells.CountLarge, CultureInfo.InvariantCulture) == 0, id);
                     return true;
@@ -929,19 +1444,35 @@ namespace OMNIX.Core.Context
                         var fc = (Excel.FormatCondition)r.FormatConditions.Add(
                             Excel.XlFormatConditionType.xlCellValue,
                             Excel.XlFormatConditionOperator.xlBetween,
-                            ExcelCapabilityPlan.D(a, "min", 0, -1e15, 1e15)
-                                .ToString(CultureInfo.InvariantCulture),
-                            ExcelCapabilityPlan.D(a, "max", 100, -1e15, 1e15)
-                                .ToString(CultureInfo.InvariantCulture));
+                            ExcelCapabilityPlan.CfThreshold(
+                                ExcelCapabilityPlan.CfBound(a, "min", 0)),
+                            ExcelCapabilityPlan.CfThreshold(
+                                ExcelCapabilityPlan.CfBound(a, "max", 100)));
                         fc.Interior.Color = CapabilityArgs.ColorOle(
                             ExcelCapabilityPlan.Color(a, "fillColor", "#FFF2CC"));
+                        fc.Font.Shadow = false;
+                        fc.Font.OutlineFont = false;
+                        fc.StopIfTrue = false;
+                        fc.ScopeType = Excel.XlPivotConditionScope
+                            .xlSelectionScope;
                     }
                     else if (id == "conditional.color_scale")
                     {
                         bool three = CapabilityArgs.Has(a, "midColor");
                         var scale = (Excel.ColorScale)r.FormatConditions.AddColorScale(three ? 3 : 2);
+                        // Every identity particle explicit, so the
+                        // identical-rule check can be exact.
+                        scale.ColorScaleCriteria[1].Type =
+                            Excel.XlConditionValueTypes.xlConditionValueLowestValue;
+                        scale.ColorScaleCriteria[three ? 3 : 2].Type =
+                            Excel.XlConditionValueTypes.xlConditionValueHighestValue;
+                        scale.StopIfTrue = false;
+                        scale.ScopeType = Excel.XlPivotConditionScope
+                            .xlSelectionScope;
                         scale.ColorScaleCriteria[1].FormatColor.Color =
                             CapabilityArgs.ColorOle(ExcelCapabilityPlan.Color(a, "minColor", "#F8696B"));
+                        scale.ColorScaleCriteria[1].FormatColor
+                            .TintAndShade = 0;
                         if (three)
                         {
                             scale.ColorScaleCriteria[2].Type =
@@ -949,15 +1480,51 @@ namespace OMNIX.Core.Context
                             scale.ColorScaleCriteria[2].Value = 50;
                             scale.ColorScaleCriteria[2].FormatColor.Color =
                                 CapabilityArgs.ColorOle(ExcelCapabilityPlan.Color(a, "midColor", "#FFEB84"));
+                            scale.ColorScaleCriteria[2].FormatColor
+                                .TintAndShade = 0;
                         }
                         scale.ColorScaleCriteria[three ? 3 : 2].FormatColor.Color =
                             CapabilityArgs.ColorOle(ExcelCapabilityPlan.Color(a, "maxColor", "#63BE7B"));
+                        scale.ColorScaleCriteria[three ? 3 : 2]
+                            .FormatColor.TintAndShade = 0;
                     }
                     else if (id == "conditional.data_bar")
                     {
                         var bar = (Excel.Databar)r.FormatConditions.AddDatabar();
+                        bar.MinPoint.Type =
+                            Excel.XlConditionValueTypes.xlConditionValueAutomaticMin;
+                        bar.MaxPoint.Type =
+                            Excel.XlConditionValueTypes.xlConditionValueAutomaticMax;
+                        bar.ShowBarOnly = false;
+                        bar.StopIfTrue = false;
+                        bar.ScopeType = Excel.XlPivotConditionScope
+                            .xlSelectionScope;
+                        // Every identity particle explicit
+                        // (CfDataBarWantedParticles), so a solid,
+                        // bordered, RTL or margined bar is never
+                        // called identical to this one.
+                        bar.BarFillType =
+                            Excel.XlDataBarFillType.xlDataBarFillGradient;
+                        bar.BarBorder.Type =
+                            Excel.XlDataBarBorderType.xlDataBarBorderNone;
+                        bar.NegativeBarFormat.ColorType =
+                            Excel.XlDataBarNegativeColorType.xlDataBarColor;
+                        ((Excel.FormatColor)bar.NegativeBarFormat.Color)
+                            .Color = 255;
+                        bar.NegativeBarFormat.BorderColorType =
+                            Excel.XlDataBarNegativeColorType
+                                .xlDataBarSameAsPositive;
+                        bar.AxisPosition =
+                            Excel.XlDataBarAxisPosition.xlDataBarAxisNone;
+                        bar.Direction = (int)Excel.Constants.xlContext;
+                        bar.PercentMin = 0;
+                        bar.PercentMax = 100;
                         ((Excel.FormatColor)bar.BarColor).Color = CapabilityArgs.ColorOle(
                             ExcelCapabilityPlan.Color(a, "color", "#638EC6"));
+                        ((Excel.FormatColor)bar.BarColor)
+                            .TintAndShade = 0;
+                        ((Excel.FormatColor)bar.NegativeBarFormat
+                            .Color).TintAndShade = 0;
                     }
                     else if (id == "conditional.icon_set")
                     {
@@ -969,6 +1536,28 @@ namespace OMNIX.Core.Context
                             : set == "symbols" ? Excel.XlIconSet.xl3Symbols
                             : set == "flags" ? Excel.XlIconSet.xl3Flags
                             : Excel.XlIconSet.xl3Arrows];
+                        icons.ReverseOrder = false;
+                        icons.ShowIconOnly = false;
+                        icons.StopIfTrue = false;
+                        icons.ScopeType = Excel.XlPivotConditionScope
+                            .xlSelectionScope;
+                        // Percent thresholds, not percentile:
+                        // pinned before the criteria so setting
+                        // it cannot rewrite their Type. Identity
+                        // compares PercentileValues exactly.
+                        icons.PercentileValues = false;
+                        // Excel's own 3-icon defaults, explicit so
+                        // identity can compare thresholds exactly.
+                        icons.IconCriteria[1].Type =
+                            Excel.XlConditionValueTypes.xlConditionValuePercent;
+                        icons.IconCriteria[1].Operator =
+                            Excel.XlFormatConditionOperator.xlGreaterEqual;
+                        icons.IconCriteria[1].Value = 67;
+                        icons.IconCriteria[2].Type =
+                            Excel.XlConditionValueTypes.xlConditionValuePercent;
+                        icons.IconCriteria[2].Operator =
+                            Excel.XlFormatConditionOperator.xlGreaterEqual;
+                        icons.IconCriteria[2].Value = 33;
                     }
                     else if (id == "conditional.top10")
                     {
@@ -981,6 +1570,11 @@ namespace OMNIX.Core.Context
                             : Excel.XlTopBottom.xlTop10Top;
                         top.Interior.Color = CapabilityArgs.ColorOle(
                             ExcelCapabilityPlan.Color(a, "fillColor", "#FFF2CC"));
+                        top.Font.Shadow = false;
+                        top.Font.OutlineFont = false;
+                        top.StopIfTrue = false;
+                        top.ScopeType = Excel.XlPivotConditionScope
+                            .xlSelectionScope;
                     }
                     else
                     {
@@ -990,6 +1584,11 @@ namespace OMNIX.Core.Context
                             : Excel.XlDupeUnique.xlDuplicate;
                         unique.Interior.Color = CapabilityArgs.ColorOle(
                             ExcelCapabilityPlan.Color(a, "fillColor", "#FFC7CE"));
+                        unique.Font.Shadow = false;
+                        unique.Font.OutlineFont = false;
+                        unique.StopIfTrue = false;
+                        unique.ScopeType = Excel.XlPivotConditionScope
+                            .xlSelectionScope;
                     }
                     Verify(r.FormatConditions.Count == before + 1, id);
                     return true;
@@ -1270,6 +1869,9 @@ namespace OMNIX.Core.Context
                 }
                 case "page.scale":
                 {
+                    if (!CapabilityArgs.Has(a, "percent"))
+                        throw new ArgumentException(
+                            "percent is required (10-400).");
                     var setup = sheet().PageSetup;
                     int percent = ExcelCapabilityPlan.I(a, "percent", 100, 10, 400);
                     // No PageSetup.FitToPage in the PIA: a numeric Zoom
@@ -1332,6 +1934,9 @@ namespace OMNIX.Core.Context
                 }
                 case "page.order":
                 {
+                    if (!CapabilityArgs.Has(a, "order"))
+                        throw new ArgumentException(
+                            "order is required (downThenOver or overThenDown).");
                     var setup = sheet().PageSetup;
                     string order = ExcelCapabilityPlan.Choice(a, "order",
                         "downThenOver", "downThenOver", "overThenDown");
@@ -1705,6 +2310,13 @@ namespace OMNIX.Core.Context
             throw new InvalidOperationException("Table column not found: " + key);
         }
 
+        private static int[] PlainThemes(int count)
+        {
+            var themes = new int[count];
+            for (int i = 0; i < count; i++) themes[i] = -1;
+            return themes;
+        }
+
         private static bool ConditionalAlreadyApplied(string id, JObject a, Excel.Range r)
         {
             try
@@ -1712,34 +2324,66 @@ namespace OMNIX.Core.Context
                 // if-chain, not switch: the coverage gate counts dispatch
                 // case labels and this helper is not a dispatch site.
                 if (id == "conditional.between")
-                        return HasIdenticalRule(r, "between",
-                            ExcelCapabilityPlan.D(a, "min", 0, -1e15, 1e15)
-                                .ToString(CultureInfo.InvariantCulture),
-                            ExcelCapabilityPlan.D(a, "max", 100, -1e15, 1e15)
-                                .ToString(CultureInfo.InvariantCulture),
+                        return PromoteIdenticalRule(r, "between",
+                            ExcelCapabilityPlan.CfThreshold(
+                                ExcelCapabilityPlan.CfBound(a, "min", 0)),
+                            ExcelCapabilityPlan.CfThreshold(
+                                ExcelCapabilityPlan.CfBound(a, "max", 100)),
                             CapabilityArgs.ColorOle(
                                 ExcelCapabilityPlan.Color(a, "fillColor", "#FFF2CC")),
                             (int)Excel.XlFormatConditionOperator.xlBetween);
                 else if (id == "conditional.color_scale")
                     {
                         bool three = CapabilityArgs.Has(a, "midColor");
-                        var colors = new List<string>
+                        var colors = new List<int>
                         {
                             CapabilityArgs.ColorOle(ExcelCapabilityPlan.Color(
-                                a, "minColor", "#F8696B")).ToString(CultureInfo.InvariantCulture)
+                                a, "minColor", "#F8696B"))
                         };
+                        var types = new List<int>
+                        {
+                            (int)Excel.XlConditionValueTypes
+                                .xlConditionValueLowestValue
+                        };
+                        var values = new List<double> { 0 };
                         if (three)
-                            colors.Add(CapabilityArgs.ColorOle(ExcelCapabilityPlan.Color(
-                                a, "midColor", "#FFEB84")).ToString(CultureInfo.InvariantCulture));
-                        colors.Add(CapabilityArgs.ColorOle(ExcelCapabilityPlan.Color(
-                            a, "maxColor", "#63BE7B")).ToString(CultureInfo.InvariantCulture));
-                        return HasIdenticalRule(r, "color_scale",
-                            string.Join(",", colors.ToArray()), null, 0, 0);
+                        {
+                            colors.Add(CapabilityArgs.ColorOle(
+                                ExcelCapabilityPlan.Color(
+                                    a, "midColor", "#FFEB84")));
+                            types.Add((int)Excel.XlConditionValueTypes
+                                .xlConditionValuePercentile);
+                            values.Add(50);
+                        }
+                        colors.Add(CapabilityArgs.ColorOle(
+                            ExcelCapabilityPlan.Color(
+                                a, "maxColor", "#63BE7B")));
+                        types.Add((int)Excel.XlConditionValueTypes
+                            .xlConditionValueHighestValue);
+                        values.Add(0);
+                        return PromoteIdenticalRule(r, "color_scale",
+                            ExcelCapabilityPlan.CfColorScaleSignature(
+                                colors.ToArray(), types.ToArray(),
+                                values.ToArray(), false,
+                                PlainThemes(colors.Count),
+                                new double[colors.Count]), null, 0, 0);
                     }
                 else if (id == "conditional.data_bar")
-                        return HasIdenticalRule(r, "data_bar", null, null,
-                            CapabilityArgs.ColorOle(
-                                ExcelCapabilityPlan.Color(a, "color", "#638EC6")), 0);
+                        return PromoteIdenticalRule(r, "data_bar",
+                            ExcelCapabilityPlan.CfDataBarSignature(
+                                CapabilityArgs.ColorOle(
+                                    ExcelCapabilityPlan.Color(
+                                        a, "color", "#638EC6")),
+                                (int)Excel.XlConditionValueTypes
+                                    .xlConditionValueAutomaticMin, 0,
+                                (int)Excel.XlConditionValueTypes
+                                    .xlConditionValueAutomaticMax, 0,
+                                false, false,
+                                ExcelCapabilityPlan
+                                    .CfDataBarWantedParticles(),
+                                ExcelCapabilityPlan
+                                    .CfDataBarWantedColorParticles()),
+                            null, 0, 0);
                 else if (id == "conditional.icon_set")
                     {
                         string set = ExcelCapabilityPlan.Choice(a, "set", "arrows",
@@ -1748,14 +2392,34 @@ namespace OMNIX.Core.Context
                             : set == "symbols" ? Excel.XlIconSet.xl3Symbols
                             : set == "flags" ? Excel.XlIconSet.xl3Flags
                             : Excel.XlIconSet.xl3Arrows);
-                        return HasIdenticalRule(r, "icon_set", null, null, 0, iconId);
+                        return PromoteIdenticalRule(r, "icon_set",
+                            ExcelCapabilityPlan.CfIconSetSignature(
+                                iconId, false, false,
+                                new[]
+                                {
+                                    (int)Excel.XlConditionValueTypes
+                                        .xlConditionValuePercent,
+                                    (int)Excel.XlConditionValueTypes
+                                        .xlConditionValuePercent
+                                },
+                                new[]
+                                {
+                                    (int)Excel.XlFormatConditionOperator
+                                        .xlGreaterEqual,
+                                    (int)Excel.XlFormatConditionOperator
+                                        .xlGreaterEqual
+                                },
+                                new[] { 67.0, 33.0 }, false,
+                                ExcelCapabilityPlan
+                                    .CfIconSetWantedIcons(set)),
+                            null, 0, iconId);
                     }
                 else if (id == "conditional.top10")
                     {
                         bool percent = ExcelCapabilityPlan.B(a, "percent", false);
                         // Rank alone is not identity: percent/bottom differ.
                         // Encode them into the formula slot.
-                        return HasIdenticalRule(r, "top10",
+                        return PromoteIdenticalRule(r, "top10",
                             (percent ? "pct" : "n") + (ExcelCapabilityPlan.B(a, "bottom", false)
                                 ? "bottom" : "top"), null,
                             CapabilityArgs.ColorOle(
@@ -1763,7 +2427,7 @@ namespace OMNIX.Core.Context
                             ExcelCapabilityPlan.I(a, "rank", 10, 1, percent ? 100 : 1000));
                     }
                 else if (id == "conditional.duplicates")
-                        return HasIdenticalRule(r, "duplicates", null, null,
+                        return PromoteIdenticalRule(r, "duplicates", null, null,
                             CapabilityArgs.ColorOle(
                                 ExcelCapabilityPlan.Color(a, "fillColor", "#FFC7CE")),
                             (int)(ExcelCapabilityPlan.B(a, "unique", false)

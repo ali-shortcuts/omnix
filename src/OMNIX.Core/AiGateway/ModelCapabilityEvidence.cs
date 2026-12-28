@@ -65,7 +65,18 @@ namespace OMNIX.Core.AiGateway
             lock(Gate)
             {
                 if(result.State!=ModelVerificationState.TextOnly && result.State!=ModelVerificationState.Incompatible && !result.Working)
-                    return; // Transient/auth/quota failures prove nothing either way; keep prior evidence until expiry.
+                {
+                    // deterministic failure evicts cached Working: a
+                    // fresh AccessDenied/NotFound/PaymentRequired proof
+                    // must not be overwritten by republishing the old
+                    // Working row from cache. Transient network/timeout/
+                    // quota failures keep prior evidence until expiry.
+                    if(result.State==ModelVerificationState.AccessDenied ||
+                       result.State==ModelVerificationState.NotFoundOrUnavailable ||
+                       result.State==ModelVerificationState.PaymentRequired)
+                        Entries.Remove(key);
+                    return;
+                }
                 if(Entries.Count>=1000 && !Entries.ContainsKey(key))
                 {
                     // Evict expired evidence first; clearing everything
@@ -205,8 +216,8 @@ namespace OMNIX.Core.AiGateway
         }
         public static string Explain(bool persian)
         {
-            return persian ? "این مدل در آخرین تست، اجرای ابزارهای Office را تأیید نکرد. تغییری در فایل انجام نشد. در تنظیمات با «آزمایش مدل(ها)» یک مدل با وضعیت «کار می‌کند» انتخاب کن. گفت‌وگوی متنی همچنان ممکن است." :
-                "This model did not pass the latest Office tool test. No document changes were made. Use Test model(s) in Settings and select a Working model. Text chat remains available.";
+            return persian ? "این مدل در آخرین تست، اجرای ابزارهای Office را تأیید نکرد. تغییری در فایل انجام نشد. مدل انتخاب‌شده همان می‌ماند؛ نتیجهٔ «آزمایش مدل(ها)» را در تنظیمات بررسی و دوباره تلاش کن. گفت‌وگوی متنی همچنان ممکن است." :
+                "This model did not pass the latest Office tool test. No document changes were made. The selected model stays selected; check its Test model(s) result in Settings, then retry. Text chat remains available.";
         }
     }
 }

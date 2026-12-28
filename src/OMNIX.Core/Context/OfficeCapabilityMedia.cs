@@ -63,11 +63,24 @@ namespace OMNIX.Core.Context
             var info = new FileInfo(path);
             if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
                 throw new ArgumentException("Picture path is a link/junction; use the real local file path.");
-            byte[] head = new byte[PictureContentPolicy.HeadBytes];
-            int read;
+            // SVG is text: script/external references can hide past any
+            // head window (comment padding), so validate the whole file
+            // (already capped at 20 MB above). Raster formats only need
+            // their signature head.
+            bool isSvg = string.Equals(Path.GetExtension(path), ".svg",
+                StringComparison.OrdinalIgnoreCase);
+            byte[] head = new byte[isSvg
+                ? (int)Math.Min(lengthBytes, MaxPictureBytes)
+                : PictureContentPolicy.HeadBytes];
+            int read = 0;
             using (var stream = new FileStream(path, FileMode.Open,
                        FileAccess.Read, FileShare.Read))
-                read = stream.Read(head, 0, head.Length);
+            {
+                int chunk;
+                while (read < head.Length &&
+                       (chunk = stream.Read(head, read, head.Length - read)) > 0)
+                    read += chunk;
+            }
             if (read < head.Length) Array.Resize(ref head, read);
             string contentError = PictureContentPolicy.Validate(path, head);
             if (contentError != null) throw new ArgumentException(contentError);
@@ -103,7 +116,14 @@ namespace OMNIX.Core.Context
             var categories = new string[cats.Count];
             for (int i = 0; i < cats.Count; i++)
             {
-                categories[i] = (cats[i] == null ? "" : cats[i].ToString()).Trim();
+                // Composite tokens stringified to JSON text labels.
+                if (cats[i] == null ||
+                    (cats[i].Type != JTokenType.String &&
+                     cats[i].Type != JTokenType.Integer &&
+                     cats[i].Type != JTokenType.Float))
+                    throw new ArgumentException(
+                        "categories must be text labels (strings or numbers).");
+                categories[i] = cats[i].ToString().Trim();
                 if (categories[i].Length == 0 || categories[i].Length > 80 || categories[i].Any(char.IsControl))
                     throw new ArgumentException("Each category label must be 1..80 characters.");
             }
@@ -286,22 +306,22 @@ namespace OMNIX.Core.Context
                 "Delete a worksheet shape or picture by name.", "sheet,shape");
             Add(x, HostType.Excel, "pivot.create", "PivotTable",
                 "Create a pivot table from a range or named table with row/column/filter/value fields.",
-                "sheet,address|table,destinationSheet(optional),destinationAddress,name,rowFields[],columnFields[],filterFields[],valueFields[{field,function=sum|count|average|max|min|product}],style(optional),grandTotals(optional)");
+                "sheet,address|table,destinationSheet(optional),destinationAddress,name,rowFields[],columnFields[],filterFields[],valueFields[{field,function=sum|count|average|max|min|product}],style(optional, default PivotStyleMedium9),grandTotals(optional, default true)");
             Add(x, HostType.Excel, "pivot.refresh", "PivotTable",
                 "Refresh an existing pivot table from its source data.", "sheet,name");
             Add(x, HostType.Excel, "sparkline.add", "Sparklines",
                 "Add line/column/win-loss sparklines for a source range into a destination column or row.",
-                "sheet,address,sourceAddress,sourceSheet(optional),type=line|column|winLoss");
+                "sheet,address,sourceAddress,sourceSheet(optional, default the destination sheet),type=line|column|winLoss (default line)");
             Add(x, HostType.Excel, "page.paper", "Page Layout",
                 "Set paper size and optionally print gridlines/headings.",
-                "sheet,paper=a4|a3|a5|letter|legal|tabloid,printGridlines(optional),printHeadings(optional)");
+                "sheet,paper=a4|a3|a5|letter|legal|tabloid (default a4),printGridlines(optional, unchanged when omitted),printHeadings(optional, unchanged when omitted)");
 
             Add(x, HostType.Word, "picture.insert", "Pictures",
                 "Insert a local picture file inline at the current selection, with optional size and alt text.",
                 "path,width(optional,points),height(optional,points),altText(optional)");
             Add(x, HostType.Word, "chart.insert", "Charts",
                 "Insert a native Word chart with embedded data at the current selection.",
-                "type=column|bar|line|pie|area,title,categories[],series[{name,values[]}],width(optional,points),height(optional,points)");
+                "type=column|bar|line|pie|area (default column),title(optional),categories[],series[{name,values[]}],width(optional,points),height(optional,points)");
             Add(x, HostType.Word, "style.create", "Styles",
                 "Create a new paragraph style (refuses to overwrite an existing style).",
                 "name,fontName(optional),fontSize(optional),bold(optional),color(optional #RRGGBB),spaceAfter(optional,points)");
@@ -310,15 +330,15 @@ namespace OMNIX.Core.Context
 
             Add(x, HostType.PowerPoint, "picture.insert", "Pictures",
                 "Insert a local picture file on a slide, with optional position, size, name and alt text.",
-                "slide,path,left(optional),top(optional),width(optional,points),height(optional,points),name(optional),altText(optional)");
+                "slide,path,left(optional, default 50),top(optional, default 50),width(optional,points),height(optional,points),name(optional),altText(optional)");
             Add(x, HostType.PowerPoint, "chart.insert", "Charts",
                 "Insert a native PowerPoint chart with embedded data on a slide.",
-                "slide,type=column|bar|line|pie|area,title,categories[],series[{name,values[]}],left(optional),top(optional),width(optional,points),height(optional,points)");
+                "slide,type=column|bar|line|pie|area (default column),title(optional),categories[],series[{name,values[]}],left(optional, default 50),top(optional, default 50),width(optional, default 600),height(optional, default 350)");
             Add(x, HostType.PowerPoint, "section.add", "Sections",
                 "Add a named section starting at a slide.", "slide,name");
             Add(x, HostType.PowerPoint, "transition.set", "Transitions",
                 "Set a slide transition type and duration.",
-                "slide,type=none|fade|push|wipe|split|blinds|checkerboard|cover|dissolve,seconds(optional)");
+                "slide,type=none|fade|push|wipe|split|blinds|checkerboard|cover|dissolve (default fade),seconds(optional, duration unchanged when omitted)");
             return x;
         }
 
@@ -840,8 +860,8 @@ namespace OMNIX.Core.Context
                     string colorCheck = CapabilityArgs.S(a, "color", "");
                     if (colorCheck.Length > 0) CapabilityArgs.ColorOle(colorCheck);
                     if (CapabilityArgs.Has(a, "fontSize")) CapabilityArgs.D(a, "fontSize", 11, 6, 96);
-                    if (CapabilityArgs.Has(a, "spaceAfter")) CapabilityArgs.D(a, "spaceAfter", 6, 0, 500);
                     if (CapabilityArgs.Has(a, "bold")) CapabilityArgs.B(a, "bold");
+                    if (CapabilityArgs.Has(a, "spaceAfter")) CapabilityArgs.D(a, "spaceAfter", 6, 0, 500);
                     Word.Style style = null;
                     try
                     {

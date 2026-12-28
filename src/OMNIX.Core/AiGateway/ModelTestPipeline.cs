@@ -94,11 +94,14 @@ namespace OMNIX.Core.AiGateway
         }
 
         /// <summary>
-        /// A hard connection failure (bad key, no credit, quota, network,
+        /// A hard connection failure (bad key, no credit, network,
         /// timeout, privacy) would fail identically for every model, so
         /// probing each one would only burn quota. CatalogUnavailable is
         /// NOT hard: many custom endpoints omit /models while inference
-        /// works, so manual models are still probed.
+        /// works, so manual models are still probed. RateLimited is NOT
+        /// hard either: free-tier quotas are per model, so a catalog 429
+        /// says nothing about the selected model's inference quota;
+        /// RunAsync probes only the selected model then.
         /// </summary>
         /// <summary>Configuration was rejected locally before any
         /// request (bad Base URL/account): every probe would fail
@@ -112,7 +115,6 @@ namespace OMNIX.Core.AiGateway
                 return ConfigurationRejected ||
                        State == ConnectionTestState.AuthenticationFailed ||
                        State == ConnectionTestState.PaymentRequired ||
-                       State == ConnectionTestState.RateLimited ||
                        State == ConnectionTestState.TimedOut ||
                        State == ConnectionTestState.NetworkFailed ||
                        State == ConnectionTestState.PrivacyBlocked;
@@ -186,14 +188,20 @@ namespace OMNIX.Core.AiGateway
         /// whole run. Selecting one and retesting gives it the
         /// full timeout, so no model is permanently misjudged.</summary>
         public static readonly TimeSpan NonSelectedTimeoutCap = TimeSpan.FromSeconds(8);
+        /// <summary>Hard ceiling: CancellationTokenSource throws
+        /// beyond ~24.8 days, which failed every probe unrun.</summary>
+        public static readonly TimeSpan MaxPerModelTimeout = TimeSpan.FromMinutes(5);
 
         public static TimeSpan TimeoutFor(string model, string selectedModel,
             TimeSpan perModelTimeout)
         {
             if (perModelTimeout <= TimeSpan.Zero)
                 perModelTimeout = DefaultPerModelTimeout;
-            bool selected = !string.IsNullOrEmpty(selectedModel) &&
-                string.Equals(model, selectedModel, StringComparison.Ordinal);
+            if (perModelTimeout > MaxPerModelTimeout)
+                perModelTimeout = MaxPerModelTimeout;
+            bool selected = !string.IsNullOrWhiteSpace(selectedModel) &&
+                string.Equals((model ?? "").Trim(), selectedModel.Trim(),
+                    StringComparison.Ordinal);
             if (selected || perModelTimeout <= NonSelectedTimeoutCap)
                 return perModelTimeout;
             return NonSelectedTimeoutCap;
@@ -382,7 +390,11 @@ namespace OMNIX.Core.AiGateway
                 case 403: return ModelVerificationState.AccessDenied;
                 case 402: return ModelVerificationState.PaymentRequired;
                 case 404: return ModelVerificationState.NotFoundOrUnavailable;
-                case 408: return ModelVerificationState.TimedOut;
+                case 408:
+                // Upstream gateway timeouts classify like the mapper's
+                // provider_timeout, not a generic failure.
+                case 504:
+                case 524: return ModelVerificationState.TimedOut;
                 case 429: return ModelVerificationState.RateLimited;
                 case 400:
                 case 422: return ModelVerificationState.Incompatible;
@@ -440,6 +452,7 @@ namespace OMNIX.Core.AiGateway
             if (maxConcurrency < 1) maxConcurrency = 1;
             if (maxConcurrency > 8) maxConcurrency = 8;
             if (perModelTimeout <= TimeSpan.Zero) perModelTimeout = DefaultPerModelTimeout;
+            if (perModelTimeout > MaxPerModelTimeout) perModelTimeout = MaxPerModelTimeout;
 
             string selected = (selectedModel ?? "").Trim();
             var detected = (detectedModels ?? Enumerable.Empty<string>())
@@ -559,84 +572,159 @@ namespace OMNIX.Core.AiGateway
                 }
             };
 
-            if (connection.BlocksModelProbes)
+            if (connection.State == ConnectionTestState.PrivacyBlocked)
             {
-                // Same failure for every model: mark all without spending
-                // one request per model on a known-dead connection.
-                // RateLimited/TimedOut are TRANSIENT, though: a fresh
-                // Working/TextOnly verdict from minutes ago is not
-                // disproven by a quota refill window, and overwriting
-                // it destroyed the only evidence the user had. Those
-                // rows are retained, labelled cached, with an explicit
-                // warning. Auth/payment/network/privacy failures do
-                // invalidate prior evidence and still overwrite.
-                bool transient =
-                    connection.State == ConnectionTestState.RateLimited ||
-                    connection.State == ConnectionTestState.TimedOut;
-                int retained = 0;
+                // Privacy refusal is final for every model: no probe may
+                // be sent at all, and prior cached evidence is not
+                // retained under a privacy refusal. (Catalog
+                // auth/timeout/network/payment failures are NOT
+                // inference evidence -- see below.)
                 for (int i = 0; i < candidates.Count; i++)
                 {
-                    ModelVerificationResult cached = null;
-                    if (transient && cachedResult != null)
+                    results[i] = new ModelVerificationResult
                     {
-                        try { cached = cachedResult(candidates[i]); }
-                        catch { }
-                        if (cached != null &&
-                            cached.State != ModelVerificationState.Working &&
-                            cached.State != ModelVerificationState.TextOnly)
-                            cached = null;
-                    }
-                    if (cached != null)
-                    {
-                        cached.ModelId = candidates[i];
-                        cached.FromCache = true;
-                        cached.Summary = (cached.Summary ?? "") +
-                            " Warning: retained from the recent probe " +
-                            "cache; the fresh connection was " +
-                            (connection.State ==
-                                ConnectionTestState.RateLimited
-                                ? "rate-limited" : "timed out") +
-                            ", so this row was not re-verified now.";
-                        results[i] = cached;
-                        retained++;
-                    }
-                    else
-                        results[i] = new ModelVerificationResult
-                        {
-                            ModelId = candidates[i],
-                            State = StateForConnection(connection),
-                            ErrorCategory = connection.ErrorCategory,
-                            HttpStatus = connection.HttpStatus,
-                            LatencyMs = connection.LatencyMs,
-                            Summary = connection.Summary
-                        };
+                        ModelId = candidates[i],
+                        State = StateForConnection(connection),
+                        ErrorCategory = connection.ErrorCategory,
+                        HttpStatus = connection.HttpStatus,
+                        LatencyMs = connection.LatencyMs,
+                        Summary = connection.Summary
+                    };
                     publish(results[i]);
                 }
                 var blockedRun = Run(connection, results, selected,
                     ct.IsCancellationRequested, truncated,
                     detected.Count, untested);
                 blockedRun.NotProbedCount = candidates.Count;
-                blockedRun.CachedCount = retained;
                 return blockedRun;
             }
 
-            int cachedCount = 0;
+            if (connection.ConfigurationRejected ||
+                (connection.State == ConnectionTestState.AuthenticationFailed &&
+                 !connection.EndpointReachable) ||
+                connection.State == ConnectionTestState.PaymentRequired)
+            {
+                // Hard connection failure: no model is probed and
+                // (catalog-only auth failure with a reachable endpoint
+                // falls through to probe-selected-only below)
+                // cached rows are invalidated, never retained.
+                for (int i = 0; i < candidates.Count; i++)
+                {
+                    results[i] = new ModelVerificationResult
+                    {
+                        ModelId = candidates[i],
+                        State = StateForConnection(connection),
+                        ErrorCategory = connection.ErrorCategory,
+                        HttpStatus = connection.HttpStatus,
+                        LatencyMs = connection.LatencyMs,
+                        Summary = connection.Summary
+                    };
+                    publish(results[i]);
+                }
+                var hardRun = Run(connection, results, selected,
+                    ct.IsCancellationRequested, truncated,
+                    detected.Count, untested);
+                hardRun.NotProbedCount = candidates.Count;
+                hardRun.CachedCount = 0;
+                return hardRun;
+            }
+
+            // RateLimited/TimedOut are TRANSIENT: a fresh
+            // Working/TextOnly verdict from minutes ago is not
+            // disproven by a quota refill window, and overwriting
+            // it destroyed the only evidence the user had. Those
+            // non-selected rows are retained, labelled cached, with
+            // an explicit warning. Auth/payment/network failures
+            // invalidate prior evidence and still overwrite.
+            bool transient =
+                connection.State == ConnectionTestState.RateLimited ||
+                connection.State == ConnectionTestState.TimedOut;
+            int retained = 0;
+            Func<string, ModelVerificationResult> retainedCached = model =>
+            {
+                if (!transient || cachedResult == null) return null;
+                ModelVerificationResult cached = null;
+                try { cached = cachedResult(model); } catch { }
+                if (cached == null ||
+                    (cached.State != ModelVerificationState.Working &&
+                     cached.State != ModelVerificationState.TextOnly))
+                    return null;
+                cached.ModelId = model;
+                cached.FromCache = true;
+                cached.Summary = (cached.Summary ?? "") +
+                    " Warning: retained from the recent probe " +
+                    "cache; the fresh connection was " +
+                    (connection.State ==
+                        ConnectionTestState.RateLimited
+                        ? "rate-limited" : "timed out") +
+                    ", so this row was not re-verified now.";
+                return cached;
+            };
+
+            if (connection.BlocksModelProbes)
+            {
+                // Catalog auth/timeout/network/payment failure says
+                // nothing about inference for the selected/manual model
+                // (admin-scoped catalog, catalog-only timeout): probe
+                // only the selected model fresh, other rows stay
+                // honestly Unknown -- same rule as catalog 429 below.
+                for (int i = 0; i < candidates.Count; i++)
+                {
+                    if (string.Equals(candidates[i], selected,
+                            StringComparison.Ordinal)) continue;
+                    var retainedRow = retainedCached(candidates[i]);
+                    if (retainedRow != null) retained++;
+                    results[i] = retainedRow ?? new ModelVerificationResult
+                    {
+                        ModelId = candidates[i],
+                        State = ModelVerificationState.Unknown,
+                        ErrorCategory = connection.ErrorCategory,
+                        HttpStatus = connection.HttpStatus,
+                        Summary = "Catalog check failed; model not tested."
+                    };
+                    publish(results[i]);
+                }
+            }
+            if (connection.State == ConnectionTestState.RateLimited)
+            {
+                // Catalog 429, per-model quotas: probe only the selected
+                // model; other rows stay honestly Unknown, never final
+                // RateLimited on zero per-model evidence.
+                for (int i = 0; i < candidates.Count; i++)
+                {
+                    if (string.Equals(candidates[i], selected,
+                            StringComparison.Ordinal)) continue;
+                    var retainedRow = retainedCached(candidates[i]);
+                    if (retainedRow != null) retained++;
+                    results[i] = retainedRow ?? new ModelVerificationResult
+                    {
+                        ModelId = candidates[i],
+                        State = ModelVerificationState.Unknown,
+                        ErrorCategory = connection.ErrorCategory,
+                        HttpStatus = connection.HttpStatus,
+                        Summary = "Catalog rate-limited; model not tested."
+                    };
+                    publish(results[i]);
+                }
+            }
+
+            int cachedCount = retained;
             if (cachedResult != null)
             {
                 for (int i = 0; i < candidates.Count; i++)
                 {
                     string model = candidates[i];
+                    if (results[i] != null) continue;
                     if (string.Equals(model, selected, StringComparison.Ordinal))
                         continue;
                     ModelVerificationResult cached = null;
                     try { cached = cachedResult(model); } catch { }
                     // Only stable positive evidence may skip a probe.
-                    // A Working row without verified tool calling is
-                    // not evidence (Working property requires both).
+                    // Working counts only with verified tool calling
+                    // (cached.Working); a Working-state row without it
+                    // is not stable positive evidence.
                     if (cached == null ||
-                        (cached.State == ModelVerificationState.Working &&
-                         !cached.Working) ||
-                        (cached.State != ModelVerificationState.Working &&
+                        (!cached.Working &&
                          cached.State != ModelVerificationState.TextOnly))
                         continue;
                     cached.ModelId = model;
@@ -714,6 +802,32 @@ namespace OMNIX.Core.AiGateway
                     }));
                 }
                 await Task.WhenAll(tasks).ConfigureAwait(false);
+            }
+
+            // Transient connection + selected probe did not verify:
+            // retain its cached row with the warning instead of
+            // overwriting it with a non-verdict.
+            if (transient)
+            {
+                for (int i = 0; i < results.Length; i++)
+                {
+                    if (results[i] == null || results[i].FromCache ||
+                        !string.Equals(candidates[i], selected,
+                            StringComparison.Ordinal))
+                        continue;
+                    if (results[i].Working ||
+                        results[i].State ==
+                            ModelVerificationState.TextOnly)
+                        continue;
+                    var retainedSelected =
+                        retainedCached(candidates[i]);
+                    if (retainedSelected != null)
+                    {
+                        results[i] = retainedSelected;
+                        cachedCount++;
+                        publish(results[i]);
+                    }
+                }
             }
 
             // Only a fresh 401 proves the key itself is dead for

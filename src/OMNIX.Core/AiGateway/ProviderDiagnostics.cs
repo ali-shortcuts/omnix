@@ -73,6 +73,10 @@ namespace OMNIX.Core.AiGateway
         {
             string providerId = adapter != null && adapter.Info != null
                 ? adapter.Info.Id : "unknown";
+            // Defense-in-depth: a catalog echoing the key back as a
+            // model id must redact in every journal/bug export.
+            if (credentials != null)
+                LogRedactor.RegisterKnownSecret(credentials.ApiKey);
             RuntimeDiagnosticJournal.Settings("detect_models", "start", null,
                 "provider=" + providerId);
             var total = Stopwatch.StartNew();
@@ -214,11 +218,13 @@ namespace OMNIX.Core.AiGateway
             Action<ModelVerificationResult, int, int> onResult,
             CancellationToken ct)
         {
+            if (credentials != null)
+                LogRedactor.RegisterKnownSecret(credentials.ApiKey);
             RuntimeDiagnosticJournal.Settings("test_models", "start", null,
                 "provider=" + providerId +
                 "; detected=" + (detectedModels != null
                     ? detectedModels.Count() : 0) +
-                "; selected=" + SettingsInput.SafeMonitorToken(selectedModel));
+                "; selected=" + Ui.SettingsInput.SafeMonitorToken(selectedModel));
             var total = Stopwatch.StartNew();
             try
             {
@@ -345,8 +351,7 @@ namespace OMNIX.Core.AiGateway
             string providerId = adapter != null && adapter.Info != null
                 ? adapter.Info.Id : "unknown";
             RuntimeDiagnosticJournal.Settings("model_probe", "start", null,
-                "provider=" + providerId + "; model=" +
-                    SettingsInput.SafeMonitorToken(model));
+                "provider=" + providerId + "; model=" + Ui.SettingsInput.SafeMonitorToken(model));
             var total = Stopwatch.StartNew();
             try
             {
@@ -354,8 +359,7 @@ namespace OMNIX.Core.AiGateway
                     adapter, credentials, model, ct).ConfigureAwait(false);
                 RuntimeDiagnosticJournal.Settings("model_probe",
                     result.State.ToString(), total.ElapsedMilliseconds,
-                    "provider=" + providerId + "; model=" +
-                    SettingsInput.SafeMonitorToken(model) +
+                    "provider=" + providerId + "; model=" + Ui.SettingsInput.SafeMonitorToken(model) +
                     "; transport=" + (result.ToolTransport ?? "none") +
                     "; error=" + (result.ErrorCategory ?? "None") +
                     (result.HttpStatus.HasValue
@@ -366,17 +370,7 @@ namespace OMNIX.Core.AiGateway
             {
                 RuntimeDiagnosticJournal.Settings("model_probe", "cancelled",
                     total.ElapsedMilliseconds,
-                    "provider=" + providerId + "; model=" +
-                    SettingsInput.SafeMonitorToken(model));
-                throw;
-            }
-            catch (Exception ex)
-            {
-                RuntimeDiagnosticJournal.Settings("model_probe",
-                    "exception", total.ElapsedMilliseconds,
-                    "provider=" + providerId + "; model=" +
-                    SettingsInput.SafeMonitorToken(model) +
-                    "; type=" + ex.GetType().Name);
+                    "provider=" + providerId + "; model=" + Ui.SettingsInput.SafeMonitorToken(model));
                 throw;
             }
         }
@@ -394,7 +388,9 @@ namespace OMNIX.Core.AiGateway
                 adapter.Configure(CloneCredentials(credentials, model));
                 if (PrivacyBlocks(adapter))
                     throw OmnixException.PrivacyBlocked(
-                        "Local Only is enabled. Select a local provider or change Privacy.");
+                        "Local Only is enabled; nothing was sent. " +
+                        "The selected provider stays selected — " +
+                        "check Privacy Mode in Settings.");
 
                 var response = await adapter.SendAsync(new ChatRequest
                 {
@@ -694,9 +690,9 @@ namespace OMNIX.Core.AiGateway
             switch (state)
             {
                 case ModelVerificationState.AccessDenied: label = "access denied — check the API key"; break;
-                case ModelVerificationState.PaymentRequired: label = "payment/credit required — top up, then test again"; break;
+                case ModelVerificationState.PaymentRequired: label = "payment/credit required — top up the account"; break;
                 case ModelVerificationState.NotFoundOrUnavailable: label = "model unavailable"; break;
-                case ModelVerificationState.RateLimited: label = "rate/quota limited — wait, then test again"; break;
+                case ModelVerificationState.RateLimited: label = "rate/quota limited — wait a little"; break;
                 case ModelVerificationState.TimedOut: label = "timed out"; break;
                 case ModelVerificationState.NetworkFailed: label = "network failed"; break;
                 case ModelVerificationState.Incompatible: label = "not compatible with this request"; break;

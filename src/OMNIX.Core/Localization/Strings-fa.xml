@@ -46,7 +46,7 @@
     <sys:String x:Key="S.Review.TrackOn">ثبت تغییرات روشن است</sys:String>
     <sys:String x:Key="S.Review.TrackOff">ثبت تغییرات خاموش است</sys:String>
     <sys:String x:Key="S.Review.Empty">در این سند هیچ تغییر ثبت‌شده‌ای نیست.</sys:String>
-    <sys:String x:Key="S.Review.More">…و {0} تغییر دیگر فهرست نشده است.</sys:String>
+    <sys:String x:Key="S.Review.More">…و {0} مورد دیگر فهرست نشده است.</sys:String>
     <sys:String x:Key="S.Review.Refresh">تازه‌سازی</sys:String>
     <sys:String x:Key="S.Review.AcceptOneTitle">این تغییر ثبت‌شده پذیرفته شود؟ مصرف می‌شود و با دفتر برگردان برگشت‌پذیر نیست.</sys:String>
     <sys:String x:Key="S.Review.RejectOneTitle">این تغییر ثبت‌شده رد شود؟ مصرف می‌شود و با دفتر برگردان برگشت‌پذیر نیست.</sys:String>
@@ -163,6 +163,11 @@
 
     <!-- === Installer / misc === -->
     <sys:String x:Key="S.Misc.Version">نسخه</sys:String>
+    <sys:String x:Key="S.Update.Check">بررسی به‌روزرسانی</sys:String>
+    <sys:String x:Key="S.Update.Checking">در حال بررسی به‌روزرسانی…</sys:String>
+    <sys:String x:Key="S.Update.Available">نسخهٔ {0} موجود است. صفحهٔ انتشارها باز می‌شود…</sys:String>
+    <sys:String x:Key="S.Update.UpToDate">OMNIX به‌روز است (نسخهٔ {0}).</sys:String>
+    <sys:String x:Key="S.Update.Failed">بررسی به‌روزرسانی ممکن نشد. بعداً دوباره کوشش کنید.</sys:String>
     <sys:String x:Key="S.Learning.Title">یادگیری و حافظه</sys:String>
     <sys:String x:Key="S.Learning.Explain">دستورهای ساخت (فقط ساختار جدول‌ها — بدون نام و داده) در همین کمپیوتر ذخیره می‌شوند. هیچ‌چیز آپلود نمی‌شود مگر خودتان اشتراک بگذارید.</sys:String>
     <sys:String x:Key="S.Learning.Status">دستورهای ذخیره‌شده: {0} · نسخهٔ دانش: {1}</sys:String>
@@ -269,6 +274,7 @@
     <sys:String x:Key="S.Chat.ImportTooLong">متن ترکیبی از ۶۵٬۵۳۶ نویسه بیشتر است؛ چیزی حذف نشد.</sys:String>
     <sys:String x:Key="S.Chat.ImportUnreadable">این فایل متنی خوانده نشد؛ از متن UTF-8 استفاده کنید.</sys:String>
     <sys:String x:Key="S.Chat.MessageTooLong">پیام از ۶۵٬۵۳۶ نویسه بیشتر است؛ پیش‌نویس‌تان حفظ شد، آن را تقسیم کنید.</sys:String>
+    <sys:String x:Key="S.Chat.PasteTruncated">متن چسبانده‌شده بریده شد: {0} نویسهٔ بیشتر از سقف ۶۵٬۵۳۶ افزوده نشد.</sys:String>
     <sys:String x:Key="S.Chat.CopyFailed">کپی گفت‌وگو ناموفق بود؛ دوباره کوشش کنید.</sys:String>
     <sys:String x:Key="S.Chat.NoCaptureView">نمای قابل‌عکس‌برداری از Office در دسترس نیست.</sys:String>
     <sys:String x:Key="S.Chat.CaptureFailed">عکس‌برداری ناموفق بود</sys:String>
@@ -290,6 +296,7 @@
     <sys:String x:Key="S.Journal.RevertFailed">برگرداندن ناکام شد: {0}</sys:String>
     <sys:String x:Key="S.Journal.NotReversible">برای این تغییر نسخهٔ پیشین ثبت نشده است، پس OMNIX نمی‌تواند آن را برگرداند. از Ctrl+Z استفاده کنید یا خودتان برگردانید.</sys:String>
     <sys:String x:Key="S.Journal.WillJournal">این تغییر در دفتر برگردان ثبت می‌شود؛ پس از اعمال می‌توانید آن را جداگانه بپذیرید یا رد کنید.</sys:String>
+    <sys:String x:Key="S.Journal.EvidenceOnlyWarning">هشدار: این تغییر بعداً برگردانده نمی‌شود (وضعیت قبلی به‌طور کامل ثبت نشد، پس رد کردن ممکن نیست).</sys:String>
     <sys:String x:Key="S.Journal.Target">هدف: {0}</sys:String>
     <sys:String x:Key="S.Journal.Partial">نیمه‌کاره اعمال شد (خطا هنگام اعمال) — بررسی کنید، بعد بپذیرید یا رد کنید</sys:String>
     <sys:String x:Key="S.DiagnosticsFailed">صدور گزارش ناموفق بود.</sys:String>
@@ -406,9 +413,6 @@
     <sys:String x:Key="S.Preview.Note">پیش‌نمایش — OMNIX هنوز در حال رشد است و ممکن است تغییر کند.</sys:String>
     <sys:String x:Key="S.Chat.EmptyTitle">OMNIX چطور می‌تواند کمک کند؟</sys:String>
     <sys:String x:Key="S.Update.Menu">بررسی به‌روزرسانی</sys:String>
-    <sys:String x:Key="S.Update.Checking">در حال بررسی به‌روزرسانی…</sys:String>
-    <sys:String x:Key="S.Update.UpToDate">OMNIX {0} به‌روز است.</sys:String>
-    <sys:String x:Key="S.Update.Available">OMNIX {0} در دسترس است.</sys:String>
     <sys:String x:Key="S.Update.Badge">به‌روزرسانی {0}</sys:String>
     <sys:String x:Key="S.Update.Now">همین حالا به‌روز کن</sys:String>
     <sys:String x:Key="S.Update.Downloading">در حال دانلود OMNIX {0}…</sys:String>
@@ -417,7 +421,6 @@
     <sys:String x:Key="S.Update.Cancelled">دانلود به‌روزرسانی لغو شد؛ هیچ چیزی نصب نشد. برای شروع دوباره «همین حالا به‌روز کن» را بزنید.</sys:String>
     <sys:String x:Key="S.Update.Verifying">در حال بررسی درستی دانلود…</sys:String>
     <sys:String x:Key="S.Update.StartedWithPath">نصب‌کنندهٔ بررسی‌شده شروع شد: {0} — وقتی Setup خواست، Excel و Word و PowerPoint را ببندید و Retry را انتخاب کنید. اگر Setup را لغو کردید، بعداً همان فایل را اجرا کنید یا دوباره «همین حالا به‌روز کن» را بزنید.</sys:String>
-    <sys:String x:Key="S.Update.Failed">بررسی به‌روزرسانی ناموفق بود. اتصال را بررسی و دوباره تلاش کن.</sys:String>
     <sys:String x:Key="S.Update.DownloadFailed">دانلود به‌روزرسانی ناموفق بود. اتصال را بررسی و دوباره تلاش کن.</sys:String>
     <sys:String x:Key="S.Update.StartFailed">نصب‌کنندهٔ تأییدشده آغاز نشد. دوباره «همین حالا به‌روز کن» را بزن.</sys:String>
     <sys:String x:Key="S.Update.AlreadyInstalling">نصب‌کنندهٔ OMNIX از پیش در حال اجرا است.</sys:String>

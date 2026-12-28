@@ -27,25 +27,57 @@ namespace OMNIX.Core.Context
     /// </summary>
     public static class OfficeCapabilityWordLane
     {
+        // Comment pin text from the live comment (body +
+        // anchor scope + initials + date); shared by preview
+        // pinning and the apply guard so they cannot disagree.
+        internal static string CommentPinTextOf(
+            Word.Comment comment)
+        {
+            int start = -1, end = -1, story = -1;
+            try
+            {
+                var scope = comment.Scope;
+                start = scope.Start;
+                end = scope.End;
+                story = (int)scope.StoryType;
+            }
+            catch { }
+            string initials = "";
+            try { initials = comment.Initials ?? ""; }
+            catch { }
+            string date = "";
+            try
+            {
+                date = comment.Date.ToString(
+                    "yyyy-MM-dd HH:mm:ss",
+                    System.Globalization.CultureInfo
+                        .InvariantCulture);
+            }
+            catch { }
+            return WordLane.CommentPinText(
+                comment.Range.Text ?? "", start, end, story,
+                initials, date);
+        }
+
         public static IEnumerable<OfficeCapabilityDescriptor> Descriptors()
         {
             var x = new List<OfficeCapabilityDescriptor>();
             Add(x, "document.template_letter", "Templates",
                 "Append an Afghan official letter (مکتوب رسمی) or English letter at the document end; missing letter number/date/names stay listed placeholders, never invented. Journal-reversible while unchanged.",
-                "language=fa|en,organization,letterNumber,date,to,subject,body,from,attachments[]");
+                "language=fa|en (default fa),organization,letterNumber,date,to,subject,body,from,attachments[]");
             Add(x, "document.template_minutes", "Templates",
                 "Append meeting minutes (صورت‌جلسه) or English minutes at the document end; attendees/decisions are never invented. Journal-reversible while unchanged.",
-                "language=fa|en,title,date,time,place,attendees[],agenda[],decisions[{text,owner,due}],notes[],chair,recorder");
+                "language=fa|en (default fa),title(optional, default صورت‌جلسه/Meeting minutes),date,time,place,attendees[],agenda[],decisions[{text,owner,due}],notes[],chair,recorder");
             Add(x, "selection.direction", "Formatting",
                 "Set selected paragraphs to Persian/Dari RTL or English LTR: reading order, start alignment, proofing language and optional font (incl. complex-script font).",
-                "language=fa|en|direction=rtl|ltr,alignment=start|justify|center|keep,fontName(optional)");
+                "language=fa|en|direction=rtl|ltr,alignment=start|justify|center|keep (default start),fontName(optional)");
             // review.accept_one/reject_one are registered ONCE in
             // OfficeCapabilityEngine (competitor lane) with the
             // read_document_map identity-key guard + pane review list;
             // this lane deliberately does not duplicate them.
             Add(x, "comment.delete_one", "Review",
                 "Delete one comment by index, guarded by expected author/text. Cannot be journal-reverted.",
-                "index,expectedAuthor(optional),expectedText(optional)");
+                "index,expectedAuthor,expectedText (at least one of expectedAuthor/expectedText required)");
             Add(x, "table.delete", "Tables",
                 "Delete the whole table containing the selection. Cannot be journal-reverted.",
                 "");
@@ -194,8 +226,12 @@ namespace OMNIX.Core.Context
                         CapabilityArgs.S(a, "titleOrTag", ""));
                     string canonical = ValidateContentControlText(control,
                         WordLane.CleanField(
-                            CapabilityArgs.S(a, "text", ""), "text", 4000,
+                            CapabilityArgs.RequiredText(a), "text", 4000,
                             false));
+                    if (control.ShowingPlaceholderText)
+                        return preview + "\nNew text: \"" +
+                            WordReview.OneLine(canonical, 300) +
+                            "\"\nCurrent text: (placeholder, no value)";
                     return preview + "\nNew text: \"" +
                         WordReview.OneLine(canonical, 300) +
                         "\"\nCurrent text: \"" +
@@ -231,6 +267,7 @@ namespace OMNIX.Core.Context
                     ApplyTemplate(doc, WordLane.PlanTemplate(id, a));
                     return true;
                 case "selection.direction":
+                    CheckSelectionPin(a, id, sel);
                     ApplyDirection(sel, WordLane.PlanDirection(a));
                     return true;
                 case "comment.delete_one":
@@ -240,9 +277,18 @@ namespace OMNIX.Core.Context
                         throw new ArgumentException(
                             "That comment no longer exists.");
                     var comment = doc.Comments[index];
+                    // Pinned count from preview: comments added or
+                    // removed meanwhile shift every index.
+                    var pinCount = a["_expectedCommentCount"];
+                    if (pinCount != null &&
+                        pinCount.Type == Newtonsoft.Json.Linq.JTokenType.Integer &&
+                        (int)pinCount != doc.Comments.Count)
+                        throw new InvalidOperationException(
+                            "Comments changed since preview; not " +
+                            "deleting. Re-read the document map.");
                     RequireNoReplies(comment);
                     WordLane.CheckCommentGuard(a, comment.Author,
-                        BoundedText(comment.Range, 400));
+                        CommentPinTextOf(comment));
                     int before = doc.Comments.Count;
                     comment.Delete();
                     if (doc.Comments.Count != before - 1)
@@ -253,6 +299,11 @@ namespace OMNIX.Core.Context
                 case "table.delete":
                 {
                     var table = ContainingTable(sel);
+                    CheckTargetPin(a, "table", table.Range.Start,
+                        table.Rows.Count + "x" +
+                            table.Columns.Count,
+                        doc.Tables.Count,
+                        table.Range.Text ?? "");
                     int before = doc.Tables.Count;
                     table.Delete();
                     if (doc.Tables.Count != before - 1)
@@ -271,6 +322,15 @@ namespace OMNIX.Core.Context
                     var target = id == "header.even_page"
                         ? section.Headers[Word.WdHeaderFooterIndex.wdHeaderFooterEvenPages]
                         : section.Footers[Word.WdHeaderFooterIndex.wdHeaderFooterEvenPages];
+                    WordReview.CheckHeaderFooterPin(a,
+                        section.Index,
+                        id == "header.even_page"
+                            ? "evenheader" : "evenfooter",
+                        WordReviewCom.TrimStoryText(
+                            target.Range.Text ?? ""),
+                        target.LinkToPrevious,
+                        setup.OddAndEvenPagesHeaderFooter != 0,
+                        setup.DifferentFirstPageHeaderFooter != 0);
                     // CleanField is what the preview showed (trimmed,
                     // control/bidi-free); apply exactly that text.
                     string text = WordLane.CleanField(
@@ -316,6 +376,7 @@ namespace OMNIX.Core.Context
                     if (sel.End <= sel.Start)
                         throw new ArgumentException(
                             "Select the text to link first.");
+                    CheckSelectionPin(a, id, sel);
                     // Snapshot prior links so a failed verify can
                     // restore them instead of leaving a half-link.
                     var priorLinks = new System.Collections.Generic
@@ -379,6 +440,11 @@ namespace OMNIX.Core.Context
                             (footnote ? "footnote" : "endnote") + ".");
                     int before = footnote
                         ? doc.Footnotes.Count : doc.Endnotes.Count;
+                    var noteRange = footnote
+                        ? sel.Range.Footnotes[1].Range
+                        : sel.Range.Endnotes[1].Range;
+                    CheckTargetPin(a, id, noteRange.Start, "",
+                        before, noteRange.Text ?? "");
                     if (footnote) sel.Range.Footnotes[1].Delete();
                     else sel.Range.Endnotes[1].Delete();
                     int after = footnote
@@ -393,9 +459,11 @@ namespace OMNIX.Core.Context
                 {
                     var control = RequireSingleContentControl(doc,
                         CapabilityArgs.S(a, "titleOrTag", ""));
+                    // Absent/null text must not silently clear the
+                    // control; explicit "" is the intentional clear.
                     string text = ValidateContentControlText(control,
                         WordLane.CleanField(
-                            CapabilityArgs.S(a, "text", ""), "text", 4000,
+                            CapabilityArgs.RequiredText(a), "text", 4000,
                             false));
                     string oldText = control.Range.Text ?? "";
                     try
@@ -437,7 +505,12 @@ namespace OMNIX.Core.Context
                             control.Range.Text = text;
                         string landed = (control.Range.Text ?? "")
                             .TrimEnd('\r', '\a');
-                        if (!string.Equals(landed,
+                        // Explicit clear redisplays the placeholder:
+                        // Range.Text is the placeholder, which is the
+                        // landed empty value, not a mismatch.
+                        bool cleared = text.Length == 0 &&
+                            control.ShowingPlaceholderText;
+                        if (!cleared && !string.Equals(landed,
                                 text.TrimEnd('\r', '\a'),
                                 StringComparison.Ordinal))
                             throw new InvalidOperationException(
@@ -611,6 +684,73 @@ namespace OMNIX.Core.Context
                     "body paragraph before appending a template.");
         }
 
+        // Irreversible selection-target deletes (table/footnote)
+        // re-resolve from the live selection at apply: clicking
+        // into a different table/note while confirmation is open
+        // deleted the wrong target and count-1 read-back passed.
+        // Preview pins identity (kind+start+shape+count+text
+        // hash, like comment.delete_one); apply refuses on drift.
+        internal static string TargetPinIdentity(string kind,
+            int start, string shape, int count)
+        {
+            return kind + "|" + start + "|" + shape + "|" + count;
+        }
+
+        private static void CheckTargetPin(JObject a, string kind,
+            int start, string shape, int count, string text)
+        {
+            var pin = a["_expectedTargetHash"];
+            if (pin == null ||
+                pin.Type != JTokenType.String) return;
+            string expected = WordLane.CommentPinHash(
+                TargetPinIdentity(kind, start, shape, count), text);
+            if (!string.Equals((string)pin, expected,
+                    StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(
+                    "The " + kind + " changed since preview; not " +
+                    "deleting a different target. Re-read the " +
+                    "document map and try again.");
+        }
+
+        // Selection-target writes (direction/bookmark link)
+        // re-resolve from the live selection at apply: a click
+        // elsewhere while confirmation is open reformatted /
+        // linked whatever was selected then, not the previewed
+        // text. Preview pins start+end+story+bounded text hash
+        // (story matters: header text can share offsets+text
+        // with the main story); apply refuses on drift.
+        internal static string SelectionPinIdentity(string kind,
+            int start, int end, int story)
+        {
+            return kind + "|sel|" + start + "|" + end + "|" + story;
+        }
+
+        internal static string SelectionPinText(Word.Selection sel)
+        {
+            // Full text (db0937b): a 2000-char prefix pin let a
+            // same-length selection differing only after char
+            // 2000 pass, and the bound could split a surrogate.
+            return sel.Range.Text ?? "";
+        }
+
+        private static void CheckSelectionPin(JObject a,
+            string kind, Word.Selection sel)
+        {
+            var pin = a["_expectedTargetHash"];
+            if (pin == null ||
+                pin.Type != JTokenType.String) return;
+            string expected = WordLane.CommentPinHash(
+                SelectionPinIdentity(kind, sel.Start, sel.End,
+                    (int)sel.Range.StoryType),
+                SelectionPinText(sel));
+            if (!string.Equals((string)pin, expected,
+                    StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(
+                    "The Word selection changed since preview; " +
+                    "not applying " + kind + " to a different " +
+                    "selection. Re-select the text and try again.");
+        }
+
         private static Word.Table ContainingTable(Word.Selection sel)
         {
             if (sel.Tables.Count < 1)
@@ -723,7 +863,7 @@ namespace OMNIX.Core.Context
             float oldSpaceAfter = style.ParagraphFormat.SpaceAfter;
             try
             {
-            string font = CapabilityArgs.S(a, "fontName", "").Trim();
+            string font = WordLane.CleanField(CapabilityArgs.S(a, "fontName", ""), "fontName", 100, false);
             if (font.Length > 0)
             {
                 style.Font.Name = font;
@@ -836,6 +976,12 @@ namespace OMNIX.Core.Context
                 found.Type != Word.WdContentControlType.wdContentControlDropdownList)
                 throw new InvalidOperationException(
                     "Content control '" + key + "' is not a text control.");
+            // A contents-locked control must not preview as
+            // writable; refuse at preview and apply alike.
+            if (found.LockContents)
+                throw new InvalidOperationException(
+                    "Content control '" + key +
+                    "' is locked against editing (LockContents).");
             return found;
         }
 
@@ -877,10 +1023,10 @@ namespace OMNIX.Core.Context
                 format.Alignment =
                     Word.WdParagraphAlignment.wdAlignParagraphCenter;
             sel.Range.LanguageID = (Word.WdLanguageID)plan.LanguageId;
-            // Word PIA has no Range.LanguageIDBi: in RTL Word,
-            // LanguageID is the complex-script language and
-            // LanguageIDOther the Latin one; set both.
+            // Latin, other-script and complex-script proofing
+            // languages all follow the direction plan.
             sel.Range.LanguageIDOther = (Word.WdLanguageID)plan.LanguageId;
+            sel.Range.LanguageIDBi = (Word.WdLanguageID)plan.LanguageId;
             if (plan.FontName != null)
             {
                 sel.Font.Name = plan.FontName;
@@ -941,7 +1087,12 @@ namespace OMNIX.Core.Context
                 doc.InlineShapes.Count == 0;
             int paragraphsBefore = doc.Paragraphs.Count;
             int firstIndex = blank ? 1 : paragraphsBefore + 1;
-            int cleanupStart = blank ? 0 : doc.Content.End;
+            // Insertion point is before the final paragraph mark
+            // (Content.End - 1, as the journal snapshot treats it):
+            // starting cleanup at Content.End left an extra blank
+            // paragraph after a failed template that Reject could
+            // not remove either.
+            int cleanupStart = blank ? 0 : doc.Content.End - 1;
             try
             {
                 for (int i = 0; i < plan.Paragraphs.Count; i++)

@@ -42,7 +42,7 @@ namespace OMNIX.Core.Context
                 "slide,enabled=true|false");
             Add(x, "slide.footer", "Design",
                 "Set one slide's footer text and visibility.",
-                "slide,text,visible=true|false(optional)");
+                "slide,text,visible=true|false(optional, default: visible iff text non-empty)");
             Add(x, "slide.slide_number", "Design",
                 "Show or hide the slide-number placeholder on one slide.",
                 "slide,visible=true|false");
@@ -66,10 +66,10 @@ namespace OMNIX.Core.Context
                 "slide,shape,left(optional),right(optional),top(optional),bottom(optional)");
             Add(x, "text.direction", "Text",
                 "Set shape text direction and alignment: rtl (Persian), ltr (English) or auto from the text script.",
-                "slide,shape,direction=rtl|ltr|auto");
+                "slide,shape,direction=rtl|ltr|auto (default auto)");
             Add(x, "table.merge_cells", "Tables",
                 "Merge a rectangular block of table cells (at least two cells).",
-                "slide,shape,startRow,startColumn,endRow,endColumn");
+                "slide,shape,startRow,startColumn,endRow,endColumn (all required)");
             Add(x, "table.split_cell", "Tables",
                 "Split a merged table cell back into rows/columns.",
                 "slide,shape,row,column,rows,columns");
@@ -87,7 +87,7 @@ namespace OMNIX.Core.Context
                 "slide,shape,title");
             Add(x, "chart.legend", "Charts",
                 "Show/hide a chart legend and optionally set its position.",
-                "slide,shape,visible=true|false(optional),position=bottom|top|left|right(optional)");
+                "slide,shape,visible=true|false(optional, default true when position given),position=bottom|top|left|right(optional)");
             Add(x, "chart.type", "Charts",
                 "Change a chart's type (column, bar, line, pie, area; pie needs one series).",
                 "slide,shape,type=column|bar|line|pie|area");
@@ -99,13 +99,13 @@ namespace OMNIX.Core.Context
                 "slide,text");
             Add(x, "notes.direction", "Notes",
                 "Set speaker-notes direction and alignment: rtl (Persian), ltr (English) or auto from the notes script.",
-                "slide,direction=rtl|ltr|auto");
+                "slide,direction=rtl|ltr|auto (default auto)");
             Add(x, "transition.apply_all", "Transitions",
                 "Apply one transition type and duration to EVERY slide in the presentation.",
                 "type=none|fade|push|wipe|split|blinds|checkerboard|cover|dissolve,seconds(optional)");
             Add(x, "animation.set", "Animations",
                 "Add one whitelisted animation effect to a shape with click/with/after trigger and duration.",
-                "slide,shape,effect=fade|appear|fly|wipe|blinds|checkerboard|split|spin|growShrink|teeter,trigger=click|with|after(optional),seconds(optional)");
+                "slide,shape,effect=fade|appear|fly|wipe|blinds|checkerboard|split|spin|growShrink|teeter,trigger=click|with|after(optional, default after),seconds(optional)");
             return x;
         }
 
@@ -196,6 +196,8 @@ namespace OMNIX.Core.Context
                 {
                     string text = PowerPointFidelity.ValidatePlainText(
                         CapabilityArgs.RequiredText(a, "text"), "text");
+                    if (!PowerPointFidelity.HasVisibleText(text))
+                        text = "";
                     if (text.Length > 200)
                         throw new ArgumentException(
                             "text must be at most 200 characters.");
@@ -262,6 +264,8 @@ namespace OMNIX.Core.Context
                     string alt = PowerPointFidelity.ValidatePlainText(
                         CapabilityArgs.RequiredText(a, "altText"),
                         "altText").Trim();
+                    if (!PowerPointFidelity.HasVisibleText(alt))
+                        alt = "";
                     if (alt.Length > 1000)
                         throw new ArgumentException(
                             "altText must be at most 1000 characters.");
@@ -348,6 +352,8 @@ namespace OMNIX.Core.Context
                     string title = PowerPointFidelity.ValidatePlainText(
                         CapabilityArgs.RequiredText(a, "title"),
                         "title").Trim();
+                    if (!PowerPointFidelity.HasVisibleText(title))
+                        title = "";
                     if (title.Length > 200)
                         throw new ArgumentException(
                             "title must be at most 200 characters.");
@@ -408,9 +414,10 @@ namespace OMNIX.Core.Context
                 {
                     string text = PowerPointFidelity.ValidatePlainText(
                         CapabilityArgs.RequiredText(a, "text"), "text");
-                    // AppendNotesText rejects whitespace-only at apply;
-                    // preview must reject it before confirmation too.
-                    if (text.Trim().Length == 0 || text.Length > 10000)
+                    // AppendNotesText rejects invisible-only text at
+                    // apply; preview must reject it before confirmation.
+                    if (!PowerPointFidelity.HasVisibleText(text) ||
+                        text.Length > 10000)
                         throw new ArgumentException(
                             "text is required (1..10000 characters).");
                     return "Append to the speaker notes of slide " +
@@ -985,22 +992,117 @@ namespace OMNIX.Core.Context
             }
         }
 
-        /// <summary>Preview-time target validation for table/chart
-        /// capabilities: DescribePreview is pure argument checking,
-        /// so a preview naming a missing slide/shape, a non-table
-        /// shape, or a row past the real table was shown for
-        /// confirmation and only failed at apply. Resolve the exact
-        /// target against the live deck before confirmation.</summary>
+        /// <summary>Preview-time target validation: DescribePreview
+        /// is pure argument checking, so a preview naming slide 99,
+        /// a missing shape, section 9, an absent layout, a non-group
+        /// ungroup target or a row past the real table was shown
+        /// for confirmation and only failed at apply. Resolve the
+        /// exact target (PowerPointFidelity.PreviewTargetKind)
+        /// against the live deck before confirmation, mirroring
+        /// the guards apply enforces.</summary>
         public static void ValidatePreviewTarget(
             Ppt.Presentation pres, string id, JObject a)
         {
             if (pres == null || id == null) return;
+            a = a ?? new JObject();
+            string kind = PowerPointFidelity.PreviewTargetKind(id);
+            if (kind == "none") return;
+            if (kind == "slide-add")
+            {
+                CapabilityArgs.I(a, "index", pres.Slides.Count + 1,
+                    1, pres.Slides.Count + 1);
+                return;
+            }
+            if (kind == "section")
+            {
+                int section = CapabilityArgs.I(a, "section", 1, 1,
+                    10000);
+                int sections = pres.SectionProperties.Count;
+                if (section > sections)
+                    throw new ArgumentException("section must be " +
+                        "between 1 and " + sections + ".");
+                return;
+            }
+            if (kind == "slide")
+            {
+                Slide(pres, a);
+                if (id == "slide.move")
+                    CapabilityArgs.I(a, "index", 1, 1,
+                        pres.Slides.Count);
+                if (id == "slide.layout")
+                {
+                    var layouts = Slide(pres, a).Master.CustomLayouts;
+                    CapabilityArgs.I(a, "layoutIndex", 1, 1,
+                        Math.Max(1, layouts.Count));
+                }
+                return;
+            }
+            if (kind == "layout")
+            {
+                var slide = Slide(pres, a);
+                string name = PowerPointFidelity.ValidateBoundedName(
+                    TextArg(a, "name", ""), "name", 255);
+                var layouts = slide.Master.CustomLayouts;
+                int matches = 0;
+                for (int i = 1; i <= layouts.Count; i++)
+                    if (string.Equals(layouts[i].Name, name,
+                            StringComparison.OrdinalIgnoreCase))
+                        matches++;
+                if (matches == 0)
+                    throw new InvalidOperationException("Layout '" +
+                        name + "' does not exist in this slide's master.");
+                if (matches > 1)
+                    throw new InvalidOperationException("Layout name '" +
+                        name + "' is ambiguous in this slide's master (" +
+                        matches + " layouts); use slide.layout by index.");
+                return;
+            }
+            if (kind == "notes")
+            {
+                var notes = CapabilityArgs.NotesBodyShape(
+                    Slide(pres, a));
+                if (notes == null || notes.TextFrame == null)
+                    throw new InvalidOperationException(
+                        "Speaker-notes placeholder is unavailable " +
+                        "on this slide.");
+                return;
+            }
+            if (kind == "group")
+            {
+                var slide = Slide(pres, a);
+                foreach (string entry in
+                         PowerPointFidelity.ValidateGroupShapes(a))
+                {
+                    var member = ResolveShape(slide, entry);
+                    if (member.Type ==
+                            Office.MsoShapeType.msoPlaceholder)
+                        throw new InvalidOperationException(
+                            "Placeholder shapes cannot be grouped ('" +
+                            entry + "').");
+                }
+                return;
+            }
+            // kind == "shape"
             bool table = id.StartsWith("table.",
                 StringComparison.Ordinal) && id != "table.add";
             bool chart = id.StartsWith("chart.",
                 StringComparison.Ordinal);
-            if (!table && !chart) return;
             var previewShape = Shape(pres, a);
+            if (id == "shape.ungroup" &&
+                previewShape.Type != Office.MsoShapeType.msoGroup)
+                throw new InvalidOperationException(
+                    "Shape is not a group.");
+            if (id == "picture.crop" &&
+                previewShape.Type != Office.MsoShapeType.msoPicture &&
+                previewShape.Type != Office.MsoShapeType.msoLinkedPicture)
+                throw new InvalidOperationException(
+                    "Shape is not a picture.");
+            if ((id == "shape.text" || id == "text.direction" ||
+                 id.StartsWith("text.", StringComparison.Ordinal)) &&
+                previewShape.HasTextFrame != Office.MsoTriState.msoTrue)
+                throw new InvalidOperationException(
+                    "Shape has no text frame.");
+            if (!table && !chart) return;
             if (table)
             {
                 var tbl = RequireTable(previewShape).Table;
@@ -1129,6 +1231,8 @@ namespace OMNIX.Core.Context
                 {
                     var targetSlide = Slide(activePres, a);
                     string text = CapabilityArgs.RequiredText(a, "text");
+                    if (!PowerPointFidelity.HasVisibleText(text))
+                        text = "";
                     bool visible = CapabilityArgs.Has(a, "visible")
                         ? CapabilityArgs.B(a, "visible") : text.Length > 0;
                     var footer = targetSlide.HeadersFooters.Footer;
@@ -1373,6 +1477,8 @@ namespace OMNIX.Core.Context
                 {
                     var targetShape = Shape(activePres, a);
                     string alt = CapabilityArgs.RequiredText(a, "altText").Trim();
+                    if (!PowerPointFidelity.HasVisibleText(alt))
+                        alt = "";
                     string oldAlt = targetShape.AlternativeText ?? "";
                     try
                     {
@@ -1408,25 +1514,86 @@ namespace OMNIX.Core.Context
                     double bottom = CapabilityArgs.Has(a, "bottom")
                         ? CapabilityArgs.D(a, "bottom", 0, 0, 5000)
                         : format.CropBottom;
-                    if (left + right >= targetShape.Width + format.CropLeft +
-                            format.CropRight ||
-                        top + bottom >= targetShape.Height + format.CropTop +
-                            format.CropBottom)
+                    // Crop values are points relative to the
+                    // ORIGINAL picture size, not the displayed
+                    // shape size: comparing against shape.Width
+                    // mixed scales (a 200% picture passed crops
+                    // removing the whole original; a 50% picture
+                    // was refused valid crops). Probe the
+                    // original size on a throwaway duplicate
+                    // (Microsoft's documented route: clear its
+                    // crops, ScaleWidth/Height(1, relative to
+                    // original), read, delete). Probe failure
+                    // fails closed before any crop write.
+                    double originalWidth = 0, originalHeight = 0;
+                    Ppt.Shape probe = null;
+                    try
+                    {
+                        probe = targetShape.Duplicate()[1];
+                        probe.PictureFormat.CropLeft = 0;
+                        probe.PictureFormat.CropRight = 0;
+                        probe.PictureFormat.CropTop = 0;
+                        probe.PictureFormat.CropBottom = 0;
+                        probe.ScaleWidth(1, Office.MsoTriState.msoTrue);
+                        probe.ScaleHeight(1, Office.MsoTriState.msoTrue);
+                        originalWidth = probe.Width;
+                        originalHeight = probe.Height;
+                    }
+                    catch (Exception ex)
+                    {
+                        throw new InvalidOperationException(
+                            "Could not measure the picture's original " +
+                            "size, so the crop was not applied: " +
+                            ex.Message);
+                    }
+                    finally
+                    {
+                        if (probe != null)
+                            try { probe.Delete(); } catch { }
+                    }
+                    if (PowerPointFidelity.CropRemovesWholePicture(
+                            left, right, top, bottom,
+                            originalWidth, originalHeight))
                         throw new ArgumentException(
                             "Crop would remove the whole picture.");
                     float oldLeft = format.CropLeft, oldRight = format.CropRight,
                         oldTop = format.CropTop, oldBottom = format.CropBottom;
                     try
                     {
-                        if (CapabilityArgs.Has(a, "left")) format.CropLeft = (float)left;
-                        if (CapabilityArgs.Has(a, "right")) format.CropRight = (float)right;
-                        if (CapabilityArgs.Has(a, "top")) format.CropTop = (float)top;
+                        // Write decreasing sides first: moving crop
+                        // right->left (CropRight=90, new left=90,
+                        // right=0) passes the final-state guard but
+                        // the intermediate 90+90 state can clamp or
+                        // throw mid-apply, leaving a partial crop.
+                        var cropWrites = new List<Tuple<double, double,
+                        Action<float>>>();
+                        if (CapabilityArgs.Has(a, "left"))
+                        cropWrites.Add(Tuple.Create(
+                        (double)format.CropLeft, left,
+                        (Action<float>)(v =>
+                        format.CropLeft = v)));
+                        if (CapabilityArgs.Has(a, "right"))
+                        cropWrites.Add(Tuple.Create(
+                        (double)format.CropRight, right,
+                        (Action<float>)(v =>
+                        format.CropRight = v)));
+                        if (CapabilityArgs.Has(a, "top"))
+                        cropWrites.Add(Tuple.Create(
+                        (double)format.CropTop, top,
+                        (Action<float>)(v =>
+                        format.CropTop = v)));
                         if (CapabilityArgs.Has(a, "bottom"))
-                            format.CropBottom = (float)bottom;
+                        cropWrites.Add(Tuple.Create(
+                        (double)format.CropBottom, bottom,
+                        (Action<float>)(v =>
+                        format.CropBottom = v)));
+                        foreach (var write in cropWrites
+                        .OrderBy(w => w.Item2 < w.Item1 ? 0 : 1))
+                        write.Item3((float)write.Item2);
                         Verify(Near(format.CropLeft, left) &&
-                            Near(format.CropRight, right) &&
-                            Near(format.CropTop, top) &&
-                            Near(format.CropBottom, bottom), "Picture crop");
+                        Near(format.CropRight, right) &&
+                        Near(format.CropTop, top) &&
+                        Near(format.CropBottom, bottom), "Picture crop");
                     }
                     catch
                     {
@@ -1692,6 +1859,8 @@ namespace OMNIX.Core.Context
                 {
                     object chart = RequireChart(Shape(activePres, a));
                     string title = CapabilityArgs.RequiredText(a, "title").Trim();
+                    if (!PowerPointFidelity.HasVisibleText(title))
+                        title = "";
                     bool oldHasTitle = Convert.ToBoolean(
                         ChartGet(chart, "HasTitle"),
                         CultureInfo.InvariantCulture);
@@ -1898,6 +2067,8 @@ namespace OMNIX.Core.Context
                     try
                     {
                         notes.TextFrame.TextRange.Text = after;
+                        PowerPointHostAdapter.ApplyScriptTextDesign(
+                            notes, after);
                         Verify(PowerPointFidelity.SameText(
                             notes.TextFrame.TextRange.Text, after),
                             "Speaker-notes append");

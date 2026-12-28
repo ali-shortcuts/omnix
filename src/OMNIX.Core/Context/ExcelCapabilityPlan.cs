@@ -64,9 +64,9 @@ namespace OMNIX.Core.Context
               "یک محدودهٔ محدود را ترانهاده کنید (سطرها ستون می‌شوند) در محدودهٔ مقصد با اندازهٔ دقیق، با مقدارها و فرمول‌ها.",
               "sheet,address,destinationSheet(optional),destinationAddress", true),
             E("range.text_to_columns","Data",
-              "Split one column of delimited text into columns (comma/semicolon/tab/space/pipe). Overwrites cells to the right.",
-              "یک ستون متن جداشده با جداکننده را به چند ستون تقسیم کنید (کامه/نقطه‌کامه/تب/فاصله/خط عمودی). خانه‌های سمت راست بازنویسی می‌شوند.",
-              "sheet,address,delimiter=comma|semicolon|tab|space|pipe,consecutiveDelimiters=false", true),
+              "Split one column of delimited text into columns (comma/semicolon/tab/space/pipe). Refuses if the spill would overwrite non-empty cells to the right; fields stay text unless fieldFormat=general.",
+              "یک ستون متن جداشده با جداکننده را به چند ستون تقسیم کنید (کامه/نقطه‌کامه/تب/فاصله/خط عمودی). اگر خانه‌های سمت راست خالی نباشند رد می‌شود؛ فیلدها متن می‌مانند مگر fieldFormat=general.",
+              "sheet,address,delimiter=comma|semicolon|tab|space|pipe,consecutiveDelimiters=false,fieldFormat=text|general", true),
             E("range.fill_up","Formula",
               "Fill bottom row formulas/values up through the range.",
               "فرمول‌ها/مقدارهای سطر پایینی را به بالا در سراسر محدوده پر کنید.",
@@ -120,7 +120,7 @@ namespace OMNIX.Core.Context
             E("filter.top_items","Filter",
               "AutoFilter one field to its top N items (or top N percent).",
               "یک فیلد را با پالایهٔ خودکار به N مورد برتر (یا N درصد برتر) محدود کنید.",
-              "sheet,address,field,count,percent=false", true),
+              "sheet,address,field,count=10,percent=false", true),
             E("filter.custom","Filter",
               "AutoFilter one field by one or two numeric comparisons joined with and/or.",
               "یک فیلد را با پالایهٔ خودکار بر اساس یک یا دو مقایسهٔ عددی با «و»/«یا» پالایش کنید.",
@@ -138,7 +138,7 @@ namespace OMNIX.Core.Context
             E("validation.text_length","Data Validation",
               "Validate text length between min and max characters.",
               "درازی متن را میان کمینه و بیشینهٔ نویسه‌ها اعتبارسنجی کنید.",
-              "sheet,address,min,max,ignoreBlank=true"),
+              "sheet,address,min=0,max=255,ignoreBlank=true"),
             E("validation.time","Data Validation",
               "Validate times between HH:mm min and max.",
               "زمان‌ها را میان کمینه و بیشینهٔ HH:mm اعتبارسنجی کنید.",
@@ -156,11 +156,11 @@ namespace OMNIX.Core.Context
             E("conditional.between","Conditional Formatting",
               "Highlight cells whose value is between min and max.",
               "خانه‌هایی را که مقدارشان میان کمینه و بیشینه است برجسته کنید.",
-              "sheet,address,min,max,fillColor=#FFF2CC"),
+              "sheet,address,min=0,max=100,fillColor=#FFF2CC"),
             E("conditional.color_scale","Conditional Formatting",
               "Apply a two- or three-color scale (min, optional midpoint, max).",
               "یک مقیاس دو یا سه‌رنگه اعمال کنید (کمینه، نقطهٔ میانی اختیاری، بیشینه).",
-              "sheet,address,minColor,midColor(optional),maxColor"),
+              "sheet,address,minColor=#F8696B,midColor=#FFEB84(optional),maxColor=#63BE7B"),
             E("conditional.data_bar","Conditional Formatting",
               "Apply in-cell data bars in one color.",
               "نوارهای دادهٔ درون‌خانه‌ای با یک رنگ اعمال کنید.",
@@ -172,7 +172,7 @@ namespace OMNIX.Core.Context
             E("conditional.top10","Conditional Formatting",
               "Highlight the top or bottom N values (or N percent).",
               "N مقدار برتر یا پایین‌تر (یا N درصد) را برجسته کنید.",
-              "sheet,address,rank,percent=false,bottom=false,fillColor=#FFF2CC"),
+              "sheet,address,rank=10,percent=false,bottom=false,fillColor=#FFF2CC"),
             E("conditional.duplicates","Conditional Formatting",
               "Highlight duplicate values, or unique values when unique=true.",
               "مقدارهای تکراری را برجسته کنید، یا مقدارهای یکتا را وقتی unique=true است.",
@@ -368,8 +368,14 @@ namespace OMNIX.Core.Context
         public static string S(JObject a, string key, string fallback = "")
         {
             var t = a == null ? null : a[key];
-            return t == null || t.Type == JTokenType.Null
-                ? fallback : t.ToString();
+            if (t == null || t.Type == JTokenType.Null) return fallback;
+            // A composite arg stringified to its JSON text and was
+            // used literally ({"password":{"x":1}} protected the
+            // sheet with the JSON as its password): a shape error
+            // is a repair error, never text. Scalars still coerce.
+            if (t.Type == JTokenType.Object || t.Type == JTokenType.Array)
+                throw new ArgumentException(key + " must be a string.");
+            return t.ToString();
         }
 
         /// <summary>True when present AND not JSON null:
@@ -432,6 +438,1454 @@ namespace OMNIX.Core.Context
                 if (string.Equals(v, option, StringComparison.OrdinalIgnoreCase))
                     return option;
             throw new ArgumentException(key + " must be one of: " + string.Join(", ", allowed) + ".");
+        }
+
+        /// <summary>Canonical form of a conditional-format rule
+        /// formula for identical-rule detection. Code spaces and
+        /// function case are ignored, but string literals keep
+        /// their spaces/case verbatim ("a b" is not "ab": the old
+        /// space-stripping norm called those the same rule and a
+        /// re-apply kept the wrong one). A plain numeric threshold
+        /// canonicalises by value, because Excel rewrites 1E-07
+        /// as 0.0000001 on read-back and the duplicate stacked.
+        /// Only one leading '=' is the formula marker.</summary>
+        public static string NormRuleFormula(string formula)
+        {
+            string f = (formula ?? "").Trim();
+            if (f.StartsWith("=", StringComparison.Ordinal))
+                f = f.Substring(1).Trim();
+            double number;
+            if (double.TryParse(f, NumberStyles.Float,
+                    CultureInfo.InvariantCulture, out number) &&
+                !double.IsNaN(number) && !double.IsInfinity(number))
+            {
+                // -0 and 0 are the same threshold; Excel reads
+                // back "0", so "-0" never matched its own rule.
+                if (number == 0) return "0";
+                return number.ToString("R",
+                    CultureInfo.InvariantCulture);
+            }
+            var sb = new StringBuilder(f.Length);
+            bool inString = false;
+            for (int i = 0; i < f.Length; i++)
+            {
+                char c = f[i];
+                if (inString)
+                {
+                    sb.Append(c);
+                    if (c == '"')
+                    {
+                        if (i + 1 < f.Length && f[i + 1] == '"')
+                        { sb.Append('"'); i++; }
+                        else inString = false;
+                    }
+                    continue;
+                }
+                if (c == '"') { inString = true; sb.Append(c); continue; }
+                if (c == ' ' || c == '\t') continue;
+                sb.Append(char.ToUpperInvariant(c));
+            }
+            return sb.ToString();
+        }
+
+
+        /// <summary>Exact CF rule threshold text. Default G keeps
+        /// only 15 significant digits, so the applied rule silently
+        /// differed from the approved value; R round-trips, and -0
+        /// canonicalises to the "0" Excel reads back.</summary>
+        public static string CfThreshold(double value)
+        {
+            if (value == 0) return "0";
+            return value.ToString("R", CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>Refuse a CF/DV-style numeric bound Excel cannot
+        /// hold: nonzero magnitudes below Excel's smallest positive
+        /// number (~2.2E-308) collapse to 0 or throw inside COM
+        /// after the user confirmed the exact threshold.</summary>
+        public static double CfBound(JObject a, string key,
+            double fallback)
+        {
+            double value = D(a, key, fallback, -1e15, 1e15);
+            if (value != 0 && Math.Abs(value) < 1e-307)
+                throw new ArgumentException(key +
+                    " is below the smallest number Excel can hold; " +
+                    "use 0 or a magnitude of at least 1E-307.");
+            return value;
+        }
+
+        /// <summary>Canonical print-titles address ("$1:$2" rows,
+        /// "$A:$B" columns) from any accepted spelling: whole-row/
+        /// column forms (what Excel's own Page Setup shows), or a
+        /// cell range whose row/column span is the title span. The
+        /// wrong axis, reversed spans and spans over 100 repeated
+        /// rows/columns are refused: EntireRow on A1:A10000 used to
+        /// repeat 10,000 title rows, while "$1:$2" itself was
+        /// refused at preview although Apply accepted it.</summary>
+        public static string PrintTitlesAddress(JObject a, bool rows)
+        {
+            string raw = HostGuards.NormalizeNumericText(
+                S(a, "address", "").Trim());
+            string text = Agent.Database.JalaliCalendar
+                .NormalizeDigits(raw);
+            if (text.Length == 0)
+                throw new ArgumentException("Missing address.");
+            var whole = Regex.Match(text, rows
+                ? @"^\$?([0-9]{1,7}):\$?([0-9]{1,7})$"
+                : @"^\$?([A-Za-z]{1,3}):\$?([A-Za-z]{1,3})$");
+            int first, last;
+            if (whole.Success)
+            {
+                first = rows
+                    ? int.Parse(whole.Groups[1].Value,
+                        CultureInfo.InvariantCulture)
+                    : ColumnIndex(whole.Groups[1].Value);
+                last = rows
+                    ? int.Parse(whole.Groups[2].Value,
+                        CultureInfo.InvariantCulture)
+                    : ColumnIndex(whole.Groups[2].Value);
+            }
+            else
+            {
+                // Cell range: its span on the title axis counts.
+                // ParseAddress also refuses the wrong-axis whole
+                // forms, qualifiers and unions.
+                Address range = ParseAddress(text, "address",
+                    int.MaxValue);
+                first = rows ? range.Row1 : range.Col1;
+                last = rows ? range.Row2 : range.Col2;
+            }
+            int limit = rows ? 1048576 : 16384;
+            if (first < 1 || last < first || last > limit)
+                throw new ArgumentException(
+                    "address must be " + (rows
+                        ? "title rows like $1:$2 inside the sheet, start not after end."
+                        : "title columns like $A:$B inside the sheet, start not after end."));
+            if (last - first + 1 > 100)
+                throw new ArgumentException(
+                    "print titles may repeat at most 100 " +
+                    (rows ? "rows." : "columns."));
+            return rows
+                ? "$" + first + ":$" + last
+                : "$" + ColumnName(first) + ":$" + ColumnName(last);
+        }
+
+        /// <summary>Word page.numbers duplicate decision (pure, so
+        /// the COM applier and tests share it): PageNumbers.Add on
+        /// every call stacked another PAGE field in the footer
+        /// ("1 1 1"). One existing number with the requested
+        /// alignment is kept, a different alignment realigns the
+        /// existing number, and stacked duplicates collapse to
+        /// one instead of growing.</summary>
+        public static string PageNumberPlan(int existingCount,
+            string existingAlignment, string requestedAlignment)
+        {
+            if (existingCount <= 0) return "add";
+            if (existingCount > 1) return "collapse";
+            return string.Equals(
+                (existingAlignment ?? "").Trim(),
+                (requestedAlignment ?? "").Trim(),
+                StringComparison.OrdinalIgnoreCase)
+                ? "keep" : "realign";
+        }
+
+        /// <summary>Which footer stories carry their own page
+        /// number (pure): Word's first-page and even-page footers
+        /// are separate stories, so numbering only the primary
+        /// footer left first/even pages unnumbered while the call
+        /// reported success.</summary>
+        public static string PageNumberFooterKinds(
+            bool differentFirstPage, bool oddAndEvenPages)
+        {
+            return PageNumberFooterKinds(differentFirstPage,
+                oddAndEvenPages, null);
+        }
+
+        /// <summary>Footer stories when firstPage is named (pure):
+        /// firstPage=false drops the separate first-page story —
+        /// numbering it anyway would still show a number on the
+        /// title page the caller asked to keep clean. Unnamed or
+        /// true keeps every story in use.</summary>
+        public static string PageNumberFooterKinds(
+            bool differentFirstPage, bool oddAndEvenPages,
+            bool? firstPage)
+        {
+            return "primary" +
+                (differentFirstPage && firstPage != false
+                    ? ",first" : "") +
+                (oddAndEvenPages ? ",even" : "");
+        }
+
+        /// <summary>Word page.numbers story position (pure):
+        /// "footer" (the documented default), "header", or null
+        /// when the named position is neither. Header numbers
+        /// were impossible: position was not an argument at all,
+        /// so a header request silently numbered the footer.</summary>
+        public static string PageNumberPosition(string position)
+        {
+            string p = (position ?? "").Trim().ToLowerInvariant();
+            if (p.Length == 0 || p == "footer") return "footer";
+            return p == "header" ? "header" : null;
+        }
+
+        /// <summary>True when a section's footer does not inherit
+        /// the previous section's page number (pure): an unlinked
+        /// section (LinkToPrevious=false) keeps its own footer
+        /// story, so numbering the selection's section alone left
+        /// every unlinked section unnumbered.</summary>
+        public static bool PageNumberSectionNeedsOwn(
+            int sectionIndex, bool linkToPrevious)
+        {
+            return sectionIndex <= 1 || !linkToPrevious;
+        }
+
+        // ---- CF rule identity signatures (pure) ----
+        // Identity used to compare only colours / bar colour / icon
+        // set id, so a rule with the same colours but fixed number
+        // bounds, a reversed icon order, ShowIconOnly/ShowBarOnly
+        // or StopIfTrue was called "already applied" and the
+        // requested rule never landed. The applier sets every
+        // particle below explicitly, so the wanted signature is
+        // exact; the COM side builds the existing signature from
+        // the live rule with the same builders. Types/operators
+        // are the XlConditionValueTypes / operator enum values.
+
+        public static string CfColorScaleSignature(int[] colors,
+            int[] criterionTypes, double[] criterionValues,
+            bool stopIfTrue)
+        {
+            return CfColorScaleSignature(colors, criterionTypes,
+                criterionValues, stopIfTrue, null, null);
+        }
+
+        /// <summary>Colour-scale identity incl. theme/tint per
+        /// criterion (pure): a theme-coloured stop whose resolved
+        /// OLE happens to equal the wanted RGB was called
+        /// identical, then a theme change silently recoloured
+        /// the "already applied" scale. theme -1 / tint 0 is the
+        /// plain RGB the applier sets (TintAndShade reset to 0
+        /// after Color, so no stored tint survives).</summary>
+        public static string CfColorScaleSignature(int[] colors,
+            int[] criterionTypes, double[] criterionValues,
+            bool stopIfTrue, int[] criterionThemes,
+            double[] criterionTints)
+        {
+            var sb = new StringBuilder("scale");
+            for (int i = 0; i < (colors == null ? 0 : colors.Length); i++)
+            {
+                sb.Append('|').Append(colors[i]
+                    .ToString(CultureInfo.InvariantCulture));
+                sb.Append(':').Append(criterionTypes != null &&
+                    i < criterionTypes.Length
+                    ? criterionTypes[i].ToString(
+                        CultureInfo.InvariantCulture) : "?");
+                sb.Append(':').Append(criterionValues != null &&
+                    i < criterionValues.Length
+                    ? CfThreshold(criterionValues[i]) : "?");
+                int theme = criterionThemes != null &&
+                    i < criterionThemes.Length
+                    ? criterionThemes[i] : -1;
+                sb.Append(':').Append(theme.ToString(
+                    CultureInfo.InvariantCulture));
+                sb.Append(':').Append(CfThreshold(theme < 0 ? 0
+                    : criterionTints != null &&
+                      i < criterionTints.Length
+                        ? criterionTints[i] : 0));
+            }
+            return sb.Append(stopIfTrue ? "|stop" : "|go").ToString();
+        }
+
+        public static string CfDataBarSignature(int color,
+            int minType, double minValue, int maxType,
+            double maxValue, bool showBarOnly, bool stopIfTrue)
+        {
+            return CfDataBarSignature(color, minType, minValue,
+                maxType, maxValue, showBarOnly, stopIfTrue, null);
+        }
+
+        /// <summary>Full data-bar identity: colour/min/max alone
+        /// called a solid-filled, bordered, RTL, axis-midpoint bar
+        /// with red negative bars and 10..90 margins "already
+        /// applied". styleParticles, in order: fillType
+        /// (XlDataBarFillType), borderType (XlDataBarBorderType),
+        /// borderColor, negativeColorType
+        /// (XlDataBarNegativeColorType), negativeColor,
+        /// negativeBorderColorType, negativeBorderColor,
+        /// axisPosition (XlDataBarAxisPosition), axisColor,
+        /// direction (xlContext/xlLTR/xlRTL), percentMin,
+        /// percentMax. A colour Excel cannot show (border colour
+        /// with no border, negative colour when same-as-positive,
+        /// axis colour with no axis) is passed as -1 by both
+        /// sides, so an invisible stored value cannot split
+        /// identity. The applier sets every particle explicitly.</summary>
+        public static string CfDataBarSignature(int color,
+            int minType, double minValue, int maxType,
+            double maxValue, bool showBarOnly, bool stopIfTrue,
+            int[] styleParticles)
+        {
+            var sb = new StringBuilder("bar|");
+            sb.Append(color.ToString(CultureInfo.InvariantCulture));
+            sb.Append('|').Append(minType.ToString(
+                CultureInfo.InvariantCulture));
+            sb.Append(':').Append(CfThreshold(minValue));
+            sb.Append('|').Append(maxType.ToString(
+                CultureInfo.InvariantCulture));
+            sb.Append(':').Append(CfThreshold(maxValue));
+            sb.Append(showBarOnly ? "|barOnly" : "|withValue");
+            sb.Append(stopIfTrue ? "|stop" : "|go");
+            if (styleParticles != null)
+                foreach (int p in styleParticles)
+                    sb.Append('|').Append(p.ToString(
+                        CultureInfo.InvariantCulture));
+            return sb.ToString();
+        }
+
+        /// <summary>Data-bar identity incl. theme/tint of every
+        /// FormatColor (pure): bar, border, negative, negative
+        /// border and axis colours compared by resolved OLE only,
+        /// so a theme-coloured bar was "identical" until the
+        /// theme changed. colorParticles, in order, theme/tint
+        /// (tint in thousandths) for bar, border, negative,
+        /// negative border, axis; an invisible colour (no border,
+        /// same-as-positive, no axis) is -1/0 on both sides.</summary>
+        public static string CfDataBarSignature(int color,
+            int minType, double minValue, int maxType,
+            double maxValue, bool showBarOnly, bool stopIfTrue,
+            int[] styleParticles, int[] colorParticles)
+        {
+            var sb = new StringBuilder(CfDataBarSignature(color,
+                minType, minValue, maxType, maxValue, showBarOnly,
+                stopIfTrue, styleParticles));
+            sb.Append("|theme");
+            if (colorParticles != null)
+                foreach (int p in colorParticles)
+                    sb.Append('|').Append(p.ToString(
+                        CultureInfo.InvariantCulture));
+            return sb.ToString();
+        }
+
+        /// <summary>The plain theme/tint particles
+        /// conditional.data_bar applies (every colour plain RGB,
+        /// tint reset to 0; invisible colours -1/0).</summary>
+        public static int[] CfDataBarWantedColorParticles()
+        {
+            return new[] { -1, 0, -1, 0, -1, 0, -1, 0, -1, 0 };
+        }
+
+        /// <summary>The style particles conditional.data_bar
+        /// applies (gradient fill, no border, red negative bars
+        /// with positive-colour negative borders, no axis,
+        /// context direction, 0..100 margins), matching the
+        /// applier particle for particle.</summary>
+        public static int[] CfDataBarWantedParticles()
+        {
+            return new[]
+            {
+                1,    // xlDataBarFillGradient
+                0,    // xlDataBarBorderNone
+                -1,   // border colour invisible without a border
+                0,    // xlDataBarColor (own negative colour)
+                255,  // negative colour: red OLE
+                1,    // xlDataBarSameAsPositive (negative border)
+                -1,   // negative border colour invisible
+                2,    // xlDataBarAxisNone
+                -1,   // axis colour invisible without an axis
+                -5002, // xlContext direction
+                0,    // percentMin
+                100   // percentMax
+            };
+        }
+
+        /// <summary>Word page-number format name to
+        /// WdPageNumberStyle value, or -1 when unknown (pure).</summary>
+        public static int PageNumberStyleId(string format)
+        {
+            switch ((format ?? "").Trim().ToLowerInvariant())
+            {
+                case "arabic": return 0;
+                case "romanupper": return 1;
+                case "romanlower": return 2;
+                case "letterupper": return 3;
+                case "letterlower": return 4;
+                default: return -1;
+            }
+        }
+
+        public static string CfIconSetSignature(int iconSetId,
+            bool reverseOrder, bool showIconOnly,
+            int[] criterionTypes, int[] criterionOperators,
+            double[] criterionValues, bool stopIfTrue)
+        {
+            return CfIconSetSignature(iconSetId, reverseOrder,
+                showIconOnly, criterionTypes, criterionOperators,
+                criterionValues, stopIfTrue, null);
+        }
+
+        /// <summary>The XlIcon defaults conditional.icon_set
+        /// applies per set, criteria 1..3 incl. the else branch
+        /// (arrows green-up/yellow-side/red-down, traffic
+        /// green/yellow/red-with-border circles, symbols
+        /// check/exclamation/cross, flags green/yellow/red).</summary>
+        public static int[] CfIconSetWantedIcons(string set)
+        {
+            switch ((set ?? "").Trim().ToLowerInvariant())
+            {
+                case "traffic": return new[] { 10, 11, 12 };
+                case "symbols": return new[] { 19, 20, 21 };
+                case "flags": return new[] { 7, 8, 9 };
+                default: return new[] { 1, 2, 3 };
+            }
+        }
+
+        /// <summary>Icon-set identity incl. the per-criterion
+        /// icon (pure): criterionIcons holds one XlIcon per
+        /// criterion incl. the else branch. Setting any
+        /// criterion icon flips the set to xlCustomSet (-1), so a
+        /// non-custom set's icons are its defaults by definition
+        /// and normalize away (however Excel spells the
+        /// read-back); a custom set splits on every icon, incl.
+        /// xlIconNoCellIcon (-1) for a band the user blanked.
+        /// Two different custom sets used to collide, and a
+        /// custom set was indistinguishable in the sheet hash.</summary>
+        public static string CfIconSetSignature(int iconSetId,
+            bool reverseOrder, bool showIconOnly,
+            int[] criterionTypes, int[] criterionOperators,
+            double[] criterionValues, bool stopIfTrue,
+            int[] criterionIcons)
+        {
+            // Wanted: percent thresholds (PercentileValues false,
+            // pinned by the applier before the criteria).
+            return CfIconSetSignature(iconSetId, reverseOrder,
+                showIconOnly, criterionTypes, criterionOperators,
+                criterionValues, stopIfTrue, criterionIcons, false);
+        }
+
+        /// <summary>Icon-set identity incl. PercentileValues
+        /// (pure): a percentile-threshold set (67th/33rd
+        /// percentile of the values) is a different rule from
+        /// the percent-of-range set conditional.icon_set
+        /// applies, even with identical criteria numbers; it
+        /// used to be called "already applied" and the percent
+        /// rule never landed.</summary>
+        public static string CfIconSetSignature(int iconSetId,
+            bool reverseOrder, bool showIconOnly,
+            int[] criterionTypes, int[] criterionOperators,
+            double[] criterionValues, bool stopIfTrue,
+            int[] criterionIcons, bool percentileValues)
+        {
+            var sb = new StringBuilder("icons|");
+            sb.Append(iconSetId.ToString(
+                CultureInfo.InvariantCulture));
+            sb.Append(reverseOrder ? "|reversed" : "|normal");
+            sb.Append(showIconOnly ? "|iconOnly" : "|withValue");
+            int n = criterionTypes == null ? 0 : criterionTypes.Length;
+            for (int i = 0; i < n; i++)
+            {
+                sb.Append('|').Append(criterionTypes[i]
+                    .ToString(CultureInfo.InvariantCulture));
+                sb.Append(':').Append(criterionOperators != null &&
+                    i < criterionOperators.Length
+                    ? criterionOperators[i].ToString(
+                        CultureInfo.InvariantCulture) : "?");
+                sb.Append(':').Append(criterionValues != null &&
+                    i < criterionValues.Length
+                    ? CfThreshold(criterionValues[i]) : "?");
+            }
+            sb.Append("|icons:");
+            int iconCount = criterionIcons != null
+                ? criterionIcons.Length : n + 1;
+            for (int i = 0; i < iconCount; i++)
+            {
+                if (i > 0) sb.Append(',');
+                sb.Append(iconSetId == -1 && criterionIcons != null
+                    ? criterionIcons[i].ToString(
+                        CultureInfo.InvariantCulture) : "0");
+            }
+            sb.Append(percentileValues
+                ? "|percentile" : "|percent");
+            return sb.Append(stopIfTrue ? "|stop" : "|go").ToString();
+        }
+
+        /// <summary>Pivot-scope identity of a CF rule (pure):
+        /// ScopeType (XlPivotConditionScope: xlSelectionScope=0,
+        /// xlFieldsScope=1, xlDataFieldScope=2), PTCondition and,
+        /// for colour-scale/data-bar/icon rules, Formula (the
+        /// pivot selection formula). Identical-rule detection
+        /// ignored all three, so a PivotTable-scoped rule with
+        /// the same colours/thresholds on the same AppliesTo
+        /// was called "already applied" and the plain rule
+        /// never landed (the sheet hash already fingerprinted
+        /// them, so hash and identity disagreed). Plain is
+        /// selection scope, not a pivot condition, and a
+        /// Formula that is empty or merely restates AppliesTo
+        /// (however Excel spells it: '=', '$', sheet prefix,
+        /// case); any other formula is kept verbatim-normalized
+        /// so different pivot selections split.</summary>
+        public static string CfScopeSignature(int scopeType,
+            bool ptCondition, string formula, string appliesTo)
+        {
+            string f = NormCfScopeFormula(formula);
+            string plain = f.Length == 0 ||
+                f == NormCfScopeFormula(appliesTo)
+                ? "plain" : f;
+            return "scope|" + scopeType.ToString(
+                    CultureInfo.InvariantCulture) +
+                (ptCondition ? "|pt" : "|nopt") + "|" + plain;
+        }
+
+        /// <summary>The plain pivot-scope particles every
+        /// conditional.* applier pins (xlSelectionScope, not a
+        /// pivot condition, no pivot formula).</summary>
+        public static string CfScopeWantedSignature()
+        {
+            return CfScopeSignature(0, false, null, null);
+        }
+
+        private static string NormCfScopeFormula(string formula)
+        {
+            string f = (formula ?? "").Trim();
+            if (f.StartsWith("=", StringComparison.Ordinal))
+                f = f.Substring(1).Trim();
+            // Drop a sheet prefix (Sheet1! or 'My Sheet'!): the
+            // rule already lives on that sheet, and AppliesTo
+            // read-back carries no prefix.
+            if (f.StartsWith("'", StringComparison.Ordinal))
+            {
+                int close = f.IndexOf("'!", StringComparison.Ordinal);
+                if (close > 0) f = f.Substring(close + 2);
+            }
+            else
+            {
+                int bang = f.IndexOf('!');
+                // Only a bare sheet name before '!': a formula
+                // like GETPIVOTDATA(...) keeps its text (and its
+                // '!' inside arguments) untouched.
+                if (bang > 0 && f.IndexOfAny(
+                        new[] { '(', ':', ',', ' ' }) > bang)
+                    f = f.Substring(bang + 1);
+                else if (bang > 0 && f.IndexOfAny(
+                        new[] { '(', ':', ',', ' ' }) < 0)
+                    f = f.Substring(bang + 1);
+            }
+            return f.Replace("$", "").Replace(" ", "")
+                .ToUpperInvariant();
+        }
+
+        /// <summary>Full formatting identity of a fill-only CF
+        /// rule (between/cell_value/formula/top10/duplicates;
+        /// pure). Fill colour alone called a rule with bold red
+        /// font, borders, a patterned/theme fill or a number
+        /// format "already applied", so the requested plain rule
+        /// never landed. The applier sets only Interior.Color +
+        /// StopIfTrue, so wanted is plain: solid pattern, no
+        /// theme/tint, no font particle, no number format, no
+        /// border. Visually-plain spellings Excel may read back
+        /// (automatic pattern, none underline/border, false for
+        /// an unset font flag, "General") normalize to plain so
+        /// a genuine re-apply still matches. Enum values:
+        /// xlPatternSolid=1, xlPatternAutomatic=-4105,
+        /// xlUnderlineStyleNone/xlLineStyleNone=-4142; an unset
+        /// colour/theme is -1, unset size 0.</summary>
+        public static string CfFormatSignature(int interiorPattern,
+            int interiorTheme, double interiorTint, string fontName,
+            double fontSize, int fontColor, int fontTheme,
+            double fontTint, bool? bold, bool? italic, int underline,
+            bool? strikethrough, bool? superscript, bool? subscript,
+            string numberFormat, int[] borderStyles)
+        {
+            return CfFormatSignature(interiorPattern, interiorTheme,
+                interiorTint, fontName, fontSize, fontColor, fontTheme,
+                fontTint, bold, italic, underline, strikethrough,
+                superscript, subscript, numberFormat, borderStyles,
+                null, null);
+        }
+
+        /// <summary>CfFormatSignature plus font shadow/outline
+        /// (pure): a shadowed or outlined font was the one font
+        /// particle identity still missed, so that rule was
+        /// called the plain fill-only rule. The applier sets
+        /// Shadow/OutlineFont false explicitly.</summary>
+        public static string CfFormatSignature(int interiorPattern,
+            int interiorTheme, double interiorTint, string fontName,
+            double fontSize, int fontColor, int fontTheme,
+            double fontTint, bool? bold, bool? italic, int underline,
+            bool? strikethrough, bool? superscript, bool? subscript,
+            string numberFormat, int[] borderStyles,
+            bool? shadow, bool? outlineFont)
+        {
+            var sb = new StringBuilder("fmt|");
+            sb.Append(interiorPattern == -4105 ? 1 : interiorPattern)
+                .Append(':').Append(interiorTheme)
+                .Append(':').Append(CfThreshold(interiorTint));
+            sb.Append('|').Append((fontName ?? "").Trim());
+            sb.Append(':').Append(CfThreshold(fontSize));
+            sb.Append(':').Append(fontColor)
+                .Append(':').Append(fontTheme)
+                .Append(':').Append(CfThreshold(fontTint));
+            sb.Append('|').Append(bold == true ? "b" : "-")
+                .Append(italic == true ? "i" : "-")
+                .Append(underline == -4142 ? 0 : underline)
+                .Append(strikethrough == true ? "s" : "-")
+                .Append(superscript == true ? "^" : "-")
+                .Append(subscript == true ? "_" : "-")
+                .Append(shadow == true ? "h" : "-")
+                .Append(outlineFont == true ? "o" : "-");
+            string nf = (numberFormat ?? "").Trim();
+            sb.Append('|').Append(
+                string.Equals(nf, "General",
+                    StringComparison.OrdinalIgnoreCase) ? "" : nf);
+            sb.Append('|');
+            int n = borderStyles == null ? 0 : borderStyles.Length;
+            for (int i = 0; i < n; i++)
+                sb.Append(borderStyles[i] == -4142 ? 0
+                    : borderStyles[i]).Append(',');
+            return sb.ToString();
+        }
+
+        /// <summary>The plain formatting every fill-only CF rule
+        /// this tool creates carries (see CfFormatSignature).</summary>
+        public static string CfWantedFormatSignature()
+        {
+            return CfFormatSignature(1, -1, 0, "", 0, -1, -1, 0,
+                null, null, 0, null, null, null, "", new int[8]);
+        }
+
+        /// <summary>Border identity of a fill-only CF rule
+        /// (pure): CfFormatSignature carried only the line
+        /// style, so a red thick border and a blue hairline were
+        /// the same rule. Per edge style:colour:theme:tint:
+        /// weight; a style-less edge's stored colour/weight is
+        /// invisible and normalizes plain, as does a tint beside
+        /// no theme. xlLineStyleNone=-4142.</summary>
+        public static string CfBorderSignature(int[] styles,
+            int[] colors, int[] themes, double[] tints,
+            int[] weights)
+        {
+            var sb = new StringBuilder("borders|");
+            int n = styles == null ? 0 : styles.Length;
+            for (int i = 0; i < n; i++)
+            {
+                int style = styles[i] == -4142 ? 0 : styles[i];
+                int theme = themes != null && i < themes.Length
+                    ? themes[i] : -1;
+                if (i > 0) sb.Append(',');
+                sb.Append(style).Append(':')
+                    .Append(style == 0 ? -1 : colors != null &&
+                        i < colors.Length ? colors[i] : -1)
+                    .Append(':').Append(style == 0 ? -1 : theme)
+                    .Append(':').Append(CfThreshold(
+                        style == 0 || theme < 0 ? 0
+                        : tints != null && i < tints.Length
+                            ? tints[i] : 0))
+                    .Append(':').Append(style == 0 ? 0
+                        : weights != null && i < weights.Length
+                            ? weights[i] : 0);
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>The borderless formatting every fill-only CF
+        /// rule this tool creates carries.</summary>
+        public static string CfWantedBorderSignature()
+        {
+            var themes = new int[8];
+            for (int i = 0; i < themes.Length; i++) themes[i] = -1;
+            return CfBorderSignature(new int[8], new int[8],
+                themes, new double[8], new int[8]);
+        }
+
+        /// <summary>Pattern-colour identity of a fill-only CF
+        /// rule (pure): the pattern alone was compared, so a
+        /// red-hatched and a blue-hatched fill were the same
+        /// rule. A solid (1) or automatic (-4105) pattern shows
+        /// no pattern colour, so it normalizes plain.</summary>
+        public static string CfPatternSignature(int pattern,
+            int patternColor, int patternTheme, double patternTint)
+        {
+            if (pattern == 1 || pattern == -4105 || pattern == 0)
+                return "pattern|solid";
+            return "pattern|" + pattern + ":" + patternColor +
+                ":" + patternTheme + ":" + CfThreshold(
+                    patternTheme < 0 ? 0 : patternTint);
+        }
+
+        /// <summary>The solid pattern every fill-only CF rule
+        /// this tool creates carries.</summary>
+        public static string CfWantedPatternSignature()
+        {
+            return CfPatternSignature(1, -1, -1, 0);
+        }
+
+        /// <summary>Palette-index identity of a fill-only CF
+        /// rule (pure, db0437d27): RGB was signed, but a
+        /// palette-indexed colour (ColorIndex 3) and the same
+        /// RGB spelled directly collided in the sheet hash, so
+        /// re-spelling a rule's font/fill/pattern/border colour
+        /// as a palette index (which diverges if the workbook
+        /// palette later changes) kept the hash and Reject
+        /// deleted the rule unguarded. Non-positive spellings
+        /// (automatic -4105, none -4142, unset -1/0) are all
+        /// "no palette colour" and normalize plain. Hash-only:
+        /// identity stays RGB-based, since the applier sets
+        /// Interior.Color and its ColorIndex read-back spelling
+        /// must not break genuine re-apply.</summary>
+        public static string CfColorIndexSignature(
+            int fontColorIndex, int interiorColorIndex,
+            int patternColorIndex, int[] borderColorIndexes)
+        {
+            var sb = new StringBuilder("colorindex|");
+            sb.Append(NormColorIndex(fontColorIndex)).Append(':')
+                .Append(NormColorIndex(interiorColorIndex))
+                .Append(':')
+                .Append(NormColorIndex(patternColorIndex))
+                .Append('|');
+            int n = borderColorIndexes == null
+                ? 0 : borderColorIndexes.Length;
+            for (int i = 0; i < n; i++)
+                sb.Append(NormColorIndex(
+                    borderColorIndexes[i])).Append(',');
+            return sb.ToString();
+        }
+
+        private static int NormColorIndex(int index)
+        {
+            return index > 0 ? index : -1;
+        }
+
+        /// <summary>Canonical print-area address ("$A$1:$J$5000",
+        /// multi-area "$A$1:$B$2,$D$1:$E$2", whole rows "$1:$100",
+        /// whole columns "$A:$J"). A print area rewrites nothing,
+        /// so the 10,000-cell rewrite cap refused a real database
+        /// print area; instead it carries span caps of its own
+        /// (100,000 rows, 1,000 columns, 5,000,000 cells, at most
+        /// 10 areas, no overlaps): a whole-sheet print area is a
+        /// broken printout, not a print area.</summary>
+        public static string PrintAreaAddress(JObject a)
+        {
+            string raw = HostGuards.NormalizeNumericText(
+                S(a, "address", "").Trim());
+            string text = Agent.Database.JalaliCalendar
+                .NormalizeDigits(raw);
+            if (text.Length == 0)
+                throw new ArgumentException("Missing address.");
+            string[] parts = text.Split(',');
+            if (parts.Length > 10)
+                throw new ArgumentException(
+                    "print area may name at most 10 areas.");
+            var rects = new List<int[]>();
+            var canon = new List<string>();
+            long totalCells = 0;
+            foreach (string part in parts)
+            {
+                string area = part.Trim();
+                if (area.Length == 0)
+                    throw new ArgumentException(
+                        "address has an empty print area.");
+                int r1, c1, r2, c2;
+                string one;
+                var wholeRows = Regex.Match(area,
+                    @"^\$?([0-9]{1,7}):\$?([0-9]{1,7})$");
+                var wholeCols = Regex.Match(area,
+                    @"^\$?([A-Za-z]{1,3}):\$?([A-Za-z]{1,3})$");
+                var cells = AddressPattern.Match(area);
+                if (wholeRows.Success)
+                {
+                    r1 = int.Parse(wholeRows.Groups[1].Value,
+                        CultureInfo.InvariantCulture);
+                    r2 = int.Parse(wholeRows.Groups[2].Value,
+                        CultureInfo.InvariantCulture);
+                    c1 = 1; c2 = 16384;
+                    if (r1 < 1 || r2 < r1 || r2 > 1048576)
+                        throw new ArgumentException(
+                            "address must be print rows like $1:$100 inside the sheet, start not after end.");
+                    one = "$" + r1 + ":$" + r2;
+                }
+                else if (wholeCols.Success)
+                {
+                    c1 = ColumnIndex(wholeCols.Groups[1].Value);
+                    c2 = ColumnIndex(wholeCols.Groups[2].Value);
+                    r1 = 1; r2 = 1048576;
+                    if (c1 < 1 || c2 < c1 || c2 > 16384)
+                        throw new ArgumentException(
+                            "address must be print columns like $A:$J inside the sheet, start not after end.");
+                    one = "$" + ColumnName(c1) + ":$" + ColumnName(c2);
+                }
+                else if (cells.Success &&
+                    HostGuards.IsUnqualifiedRangeAddress(area))
+                {
+                    c1 = ColumnIndex(cells.Groups[1].Value);
+                    r1 = int.Parse(cells.Groups[2].Value,
+                        CultureInfo.InvariantCulture);
+                    c2 = cells.Groups[3].Success
+                        ? ColumnIndex(cells.Groups[3].Value) : c1;
+                    r2 = cells.Groups[4].Success
+                        ? int.Parse(cells.Groups[4].Value,
+                            CultureInfo.InvariantCulture) : r1;
+                    if (r1 < 1 || r2 < r1 || r2 > 1048576 ||
+                        c1 < 1 || c2 < c1 || c2 > 16384)
+                        throw new ArgumentException(
+                            "address must be a print area like A1:J100 inside the sheet, start not after end.");
+                    totalCells += (long)(r2 - r1 + 1) * (c2 - c1 + 1);
+                    one = "$" + ColumnName(c1) + "$" + r1 +
+                        (r1 == r2 && c1 == c2 ? ""
+                            : ":$" + ColumnName(c2) + "$" + r2);
+                }
+                else
+                    throw new ArgumentException(
+                        "address must be an unqualified print area like A1:J100, $1:$100, $A:$J or A1:B2,D1:E2 (no sheet qualifier or defined name).");
+                // Span caps apply to the named axis: whole rows
+                // name rows, whole columns name columns, a cell
+                // area names both.
+                if (!wholeCols.Success && r2 - r1 + 1 > 100000)
+                    throw new ArgumentException(
+                        "print area may span at most 100,000 rows.");
+                if (!wholeRows.Success && c2 - c1 + 1 > 1000)
+                    throw new ArgumentException(
+                        "print area may span at most 1,000 columns.");
+                foreach (int[] other in rects)
+                    if (r1 <= other[2] && other[0] <= r2 &&
+                        c1 <= other[3] && other[1] <= c2)
+                        throw new ArgumentException(
+                            "print areas must not overlap; overlapping areas print the same cells twice.");
+                rects.Add(new[] { r1, c1, r2, c2 });
+                canon.Add(one);
+            }
+            if (totalCells > 5000000)
+                throw new ArgumentException(
+                    "print area may cover at most 5,000,000 cells.");
+            return string.Join(",", canon.ToArray());
+        }
+
+        private static void RequireKey(JObject a, string key,
+            string what)
+        {
+            if (!Has(a, key))
+                throw new ArgumentException(
+                    key + " is required (" + what + ").");
+        }
+
+        private static void RequireBool(JObject a, string key)
+        { RequireKey(a, key, "true or false"); B(a, key); }
+
+        private static void RequireChoice(JObject a, string key,
+            params string[] allowed)
+        {
+            RequireKey(a, key, string.Join("|", allowed));
+            Choice(a, key, allowed[0], allowed);
+        }
+
+        private static void RequireNum(JObject a, string key,
+            double min, double max)
+        { RequireKey(a, key, min + ".." + max); D(a, key, min, min, max); }
+
+        private static void RequireInt(JObject a, string key,
+            int min, int max)
+        { RequireKey(a, key, min + ".." + max); I(a, key, min, min, max); }
+
+        private static bool AnyKey(JObject a, params string[] keys)
+        {
+            foreach (string key in keys) if (Has(a, key)) return true;
+            return false;
+        }
+
+        /// <summary>Text box creation rule (Word textbox.add,
+        /// PowerPoint shape.textbox): an empty/blank text box is
+        /// invisible — success that shows nothing at default
+        /// geometry nobody asked for — and a box under 10pt in
+        /// either dimension clips its text to invisibility.
+        /// Geometry stays optional with documented defaults.</summary>
+        private static void ValidateTextboxArgs(JObject a)
+        {
+            string text = BoundedText(a, "text", 10000, true);
+            if (text.Trim().Length == 0)
+                throw new ArgumentException(
+                    "text is required (an empty text box is invisible).");
+            if (Has(a, "left")) D(a, "left", 50, 0, 5000);
+            if (Has(a, "top")) D(a, "top", 50, 0, 5000);
+            if (Has(a, "width")) D(a, "width", 250, 10, 5000);
+            if (Has(a, "height")) D(a, "height", 80, 10, 5000);
+        }
+
+        /// <summary>Line/connector creation rule: forgotten
+        /// coordinates drew a default line at 10,10-200,10, and a
+        /// zero-length line is invisible.</summary>
+        private static void ValidateLineArgs(JObject a)
+        {
+            RequireNum(a, "x1", -5000, 10000);
+            RequireNum(a, "y1", -5000, 10000);
+            RequireNum(a, "x2", -5000, 10000);
+            RequireNum(a, "y2", -5000, 10000);
+            double dx = D(a, "x2", 0, -5000, 10000) -
+                D(a, "x1", 0, -5000, 10000);
+            double dy = D(a, "y2", 0, -5000, 10000) -
+                D(a, "y1", 0, -5000, 10000);
+            if (dx * dx + dy * dy < 1)
+                throw new ArgumentException(
+                    "line endpoints must differ by at least 1pt (a zero-length line is invisible).");
+        }
+
+        /// <summary>PowerPoint capabilities that act on one
+        /// named slide (pure).</summary>
+        public static bool PptSlideTargeting(string id)
+        {
+            switch ((id ?? "").Trim().ToLowerInvariant())
+            {
+                case "animation.appear": case "animation.clear":
+                case "animation.fade": case "animation.fly":
+                case "animation.set": case "chart.data_labels":
+                case "chart.insert": case "chart.legend":
+                case "chart.title": case "chart.type":
+                case "connector.add": case "hyperlink.add":
+                case "line.add": case "notes.append":
+                case "notes.clear": case "notes.direction":
+                case "notes.set": case "picture.crop":
+                case "picture.insert":
+                case "section.add": case "shape.add":
+                case "shape.align": case "shape.alt_text":
+                case "shape.delete":
+                case "shape.duplicate":
+                case "shape.flip_horizontal":
+                case "shape.flip_vertical": case "shape.format":
+                case "shape.group":
+                case "shape.line_weight":
+                case "shape.lock_aspect": case "shape.position":
+                case "shape.rename": case "shape.rotate":
+                case "shape.shadow": case "shape.text":
+                case "shape.textbox": case "shape.transparency":
+                case "shape.ungroup":
+                case "shape.visible": case "shape.zorder":
+                case "slide.background": case "slide.delete":
+                case "slide.footer":
+                case "slide.duplicate":
+                case "slide.follow_master_background":
+                case "slide.follow_master_graphics":
+                case "slide.hidden": case "slide.layout":
+                case "slide.layout_by_name":
+                case "slide.move": case "slide.slide_number":
+                case "table.add": case "table.add_column":
+                case "table.banding":
+                case "table.add_row": case "table.cell_format":
+                case "table.cell_text":
+                case "table.column_width":
+                case "table.delete_column":
+                case "table.delete_row":
+                case "table.merge_cells": case "table.row_height":
+                case "table.split_cell": case "text.autofit":
+                case "text.direction":
+                case "text.bullets": case "text.font":
+                case "text.margins": case "text.paragraph":
+                case "transition.advance":
+                case "transition.duration":
+                case "transition.fade": case "transition.set":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>Word/PowerPoint non-print argument rule, the
+        /// sibling of ValidateHostPageArgs: a forgotten argument
+        /// used to silently hide the slide, reset rotation to 0,
+        /// uppercase the selection, switch Track Changes on, move
+        /// a slide/shape to the front, or report success while
+        /// changing nothing. Returns true when this host/id is
+        /// covered (and valid), false when another lane owns it;
+        /// throws ArgumentException when covered but the explicit
+        /// argument is missing or out of range. Shared by Prepare
+        /// (before confirmation) and the COM appliers.</summary>
+        public static bool ValidateHostArgs(string host, string id,
+            JObject a)
+        {
+            a = StripNullArgs(a);
+            string h = (host ?? "").Trim().ToLowerInvariant();
+            string cap = (id ?? "").Trim().ToLowerInvariant();
+            if (h == "word")
+            {
+                switch (cap)
+                {
+                    case "page.numbers":
+                        RequireChoice(a, "alignment", "left",
+                            "center", "right", "inside", "outside");
+                        // Optional restart/format: only what is
+                        // named is touched, never a silent reset
+                        // of an existing restart or number style.
+                        if (Has(a, "restart")) RequireBool(a, "restart");
+                        if (Has(a, "startAt"))
+                        {
+                            RequireInt(a, "startAt", 0, 99999);
+                            if (Has(a, "restart") &&
+                                !B(a, "restart"))
+                                throw new ArgumentException(
+                                    "startAt needs restart=true (restart=false continues the previous section).");
+                        }
+                        if (Has(a, "firstPage"))
+                            RequireBool(a, "firstPage");
+                        if (Has(a, "position") &&
+                            PageNumberPosition(
+                                S(a, "position", "")) == null)
+                            throw new ArgumentException(
+                                "position must be footer or header.");
+                        if (Has(a, "format") &&
+                            PageNumberStyleId(S(a, "format", "")) < 0)
+                            throw new ArgumentException(
+                                "format must be arabic, romanUpper, romanLower, letterUpper or letterLower.");
+                        return true;
+                    case "selection.case":
+                        RequireChoice(a, "case", "upper", "lower",
+                            "title", "sentence");
+                        return true;
+                    case "selection.language":
+                        RequireInt(a, "languageId", 0, 99999);
+                        return true;
+                    case "selection.border":
+                    case "selection.bullets":
+                    case "selection.numbering":
+                    case "table.repeat_header":
+                    case "review.track_changes":
+                        RequireBool(a, "enabled");
+                        return true;
+                    case "selection.highlight":
+                        RequireChoice(a, "color", "none", "yellow",
+                            "green", "cyan", "pink", "red", "blue",
+                            "turquoise", "gray", "grey");
+                        return true;
+                    case "selection.shading":
+                        RequireKey(a, "color", "#RRGGBB");
+                        Color(a, "color", "#000000");
+                        return true;
+                    case "selection.style":
+                        BoundedText(a, "style", 255, true);
+                        return true;
+                    case "paragraph.indent":
+                        if (!AnyKey(a, "left", "right", "firstLine"))
+                            throw new ArgumentException(
+                                "set at least one of left, right, firstLine.");
+                        foreach (string key in new[]
+                            { "left", "right", "firstLine" })
+                            if (Has(a, key)) D(a, key, 0, -1000, 1000);
+                        return true;
+                    case "paragraph.pagination":
+                        if (!AnyKey(a, "keepTogether", "keepWithNext",
+                                "pageBreakBefore"))
+                            throw new ArgumentException(
+                                "set at least one of keepTogether, keepWithNext, pageBreakBefore.");
+                        foreach (string key in new[] { "keepTogether",
+                            "keepWithNext", "pageBreakBefore" })
+                            if (Has(a, key)) B(a, key);
+                        return true;
+                    case "selection.font":
+                        if (!AnyKey(a, "name", "size", "bold",
+                                "italic", "underline", "color") ||
+                            (S(a, "name", "").Trim().Length == 0 &&
+                             S(a, "color", "").Trim().Length == 0 &&
+                             !AnyKey(a, "size", "bold", "italic",
+                                 "underline")))
+                            throw new ArgumentException(
+                                "set at least one of name, size, bold, italic, underline, color.");
+                        if (Has(a, "size")) D(a, "size", 11, 6, 96);
+                        if (S(a, "color", "").Trim().Length > 0)
+                            Color(a, "color", "#000000");
+                        return true;
+                    case "selection.paragraph":
+                        if (!AnyKey(a, "alignment", "spaceBefore",
+                                "spaceAfter", "lineSpacing"))
+                            throw new ArgumentException(
+                                "set at least one of alignment, spaceBefore, spaceAfter, lineSpacing.");
+                        if (Has(a, "alignment"))
+                            RequireChoice(a, "alignment", "left",
+                                "center", "right", "justify");
+                        if (Has(a, "spaceBefore"))
+                            D(a, "spaceBefore", 0, 0, 500);
+                        if (Has(a, "spaceAfter"))
+                            D(a, "spaceAfter", 0, 0, 500);
+                        if (Has(a, "lineSpacing"))
+                            D(a, "lineSpacing", 12, 1, 500);
+                        return true;
+                    case "table.row_height":
+                        RequireInt(a, "row", 1, 100000);
+                        RequireNum(a, "height", 1, 1000);
+                        return true;
+                    case "table.column_width":
+                        RequireInt(a, "column", 1, 1000);
+                        RequireNum(a, "width", 1, 1000);
+                        return true;
+                    case "table.cell_text":
+                    case "table.cell_shading":
+                    case "table.cell_alignment":
+                        RequireInt(a, "row", 1, 100000);
+                        RequireInt(a, "column", 1, 1000);
+                        if (cap == "table.cell_shading")
+                        {
+                            RequireKey(a, "color", "#RRGGBB");
+                            Color(a, "color", "#000000");
+                        }
+                        if (cap == "table.cell_alignment")
+                            RequireChoice(a, "alignment", "top",
+                                "center", "bottom");
+                        return true;
+                    case "table.merge_cells":
+                        RequireInt(a, "startRow", 1, 100000);
+                        RequireInt(a, "startColumn", 1, 1000);
+                        RequireInt(a, "endRow", 1, 100000);
+                        RequireInt(a, "endColumn", 1, 1000);
+                        if (I(a, "endRow", 1, 1, 100000) <
+                                I(a, "startRow", 1, 1, 100000) ||
+                            I(a, "endColumn", 1, 1, 1000) <
+                                I(a, "startColumn", 1, 1, 1000))
+                            throw new ArgumentException(
+                                "endRow/endColumn must not precede startRow/startColumn.");
+                        if (I(a, "endRow", 1, 1, 100000) ==
+                                I(a, "startRow", 1, 1, 100000) &&
+                            I(a, "endColumn", 1, 1, 1000) ==
+                                I(a, "startColumn", 1, 1, 1000))
+                            throw new ArgumentException(
+                                "Merge needs at least two cells.");
+                        return true;
+                    case "table.split_cell":
+                        // Row/column defaulted to cell 1,1: a
+                        // forgotten target split the wrong cell.
+                        RequireInt(a, "row", 1, 100000);
+                        RequireInt(a, "column", 1, 1000);
+                        RequireInt(a, "rows", 1, 20);
+                        RequireInt(a, "columns", 1, 20);
+                        if (I(a, "rows", 1, 1, 20) == 1 &&
+                            I(a, "columns", 1, 1, 20) == 1)
+                            throw new ArgumentException(
+                                "Split needs rows or columns greater than 1.");
+                        return true;
+                    case "table.autofit":
+                        RequireChoice(a, "mode", "content",
+                            "window", "fixed");
+                        return true;
+                    case "content_control.add":
+                        RequireChoice(a, "type", "text", "richText",
+                            "checkBox", "date", "combo");
+                        return true;
+                    case "toc.insert":
+                        RequireInt(a, "levels", 1, 9);
+                        return true;
+                    case "caption.insert":
+                        RequireChoice(a, "label", "Figure",
+                            "Table", "Equation");
+                        return true;
+                    case "textbox.add":
+                        ValidateTextboxArgs(a);
+                        return true;
+                    case "text.insert_before":
+                    case "text.insert_after":
+                    case "comment.add":
+                    case "footnote.add":
+                    case "endnote.add":
+                        // Omitted text inserted nothing / added
+                        // an empty comment or note and reported
+                        // success (header.set already required
+                        // its text).
+                        if (S(a, "text", "").Trim().Length == 0)
+                            throw new ArgumentException(
+                                "text is required (empty text " +
+                                "changes nothing).");
+                        return true;
+                    case "text.find_replace":
+                        // Omitted replace defaulted to "":
+                        // a forgotten replacement silently
+                        // deleted every match. Explicit ""
+                        // still deletes, on purpose.
+                        RequireKey(a, "find", "text to find");
+                        RequireKey(a, "replace",
+                            "replacement text; pass \"\" to " +
+                            "delete matches");
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+            if (h == "powerpoint")
+            {
+                // slide defaulted to 1 in every applier and was
+                // never required: slide.delete / notes.clear /
+                // animation.clear with a forgotten slide silently
+                // hit slide 1. Every slide-targeting capability
+                // must name its slide (slide.add appends,
+                // presentation.size / transition.apply_all /
+                // section.rename/delete target no single slide).
+                if (PptSlideTargeting(cap))
+                    RequireInt(a, "slide", 1, 100000);
+                switch (cap)
+                {
+                    case "slide.hidden":
+                        RequireBool(a, "hidden");
+                        return true;
+                    case "slide.layout":
+                        RequireInt(a, "layoutIndex", 1, 1000);
+                        return true;
+                    case "slide.follow_master_background":
+                    case "text.bullets":
+                        RequireBool(a, "enabled");
+                        return true;
+                    case "slide.move":
+                        RequireInt(a, "index", 1, 100000);
+                        return true;
+                    case "shape.rotate":
+                        RequireNum(a, "degrees", -360, 360);
+                        return true;
+                    case "shape.lock_aspect":
+                        RequireBool(a, "locked");
+                        return true;
+                    case "shape.transparency":
+                        RequireNum(a, "value", 0, 1);
+                        return true;
+                    case "shape.line_weight":
+                        RequireNum(a, "weight", 0.1, 50);
+                        return true;
+                    case "shape.shadow":
+                    case "shape.visible":
+                        RequireBool(a, "visible");
+                        return true;
+                    case "shape.zorder":
+                        RequireChoice(a, "position", "front",
+                            "back", "forward", "backward");
+                        return true;
+                    case "shape.align":
+                        RequireChoice(a, "alignment", "left",
+                            "center", "right", "top", "middle",
+                            "bottom");
+                        return true;
+                    case "shape.position":
+                        if (!AnyKey(a, "left", "top", "width",
+                                "height"))
+                            throw new ArgumentException(
+                                "set at least one of left, top, width, height.");
+                        if (Has(a, "left"))
+                            D(a, "left", 0, -5000, 10000);
+                        if (Has(a, "top"))
+                            D(a, "top", 0, -5000, 10000);
+                        if (Has(a, "width")) D(a, "width", 1, 1, 10000);
+                        if (Has(a, "height"))
+                            D(a, "height", 1, 1, 10000);
+                        return true;
+                    case "shape.format":
+                        if (!AnyKey(a, "fillColor", "lineColor",
+                                "fontColor", "fontSize", "bold") ||
+                            (S(a, "fillColor", "").Trim().Length == 0 &&
+                             S(a, "lineColor", "").Trim().Length == 0 &&
+                             S(a, "fontColor", "").Trim().Length == 0 &&
+                             !AnyKey(a, "fontSize", "bold")))
+                            throw new ArgumentException(
+                                "set at least one of fillColor, lineColor, fontColor, fontSize, bold.");
+                        foreach (string key in new[] { "fillColor",
+                            "lineColor", "fontColor" })
+                            if (S(a, key, "").Trim().Length > 0)
+                                Color(a, key, "#000000");
+                        if (Has(a, "fontSize"))
+                            D(a, "fontSize", 18, 6, 96);
+                        if (Has(a, "bold")) B(a, "bold");
+                        return true;
+                    case "shape.rename":
+                        BoundedText(a, "name", 100, true);
+                        return true;
+                    case "text.paragraph":
+                        RequireChoice(a, "alignment", "left",
+                            "center", "right", "justify");
+                        return true;
+                    case "text.autofit":
+                        RequireChoice(a, "mode", "none", "shrink",
+                            "shapeToFit");
+                        return true;
+                    case "text.font":
+                        if (!AnyKey(a, "name", "size", "bold",
+                                "italic", "color") ||
+                            (S(a, "name", "").Trim().Length == 0 &&
+                             S(a, "color", "").Trim().Length == 0 &&
+                             !AnyKey(a, "size", "bold", "italic")))
+                            throw new ArgumentException(
+                                "set at least one of name, size, bold, italic, color.");
+                        if (Has(a, "size")) D(a, "size", 18, 6, 96);
+                        if (S(a, "color", "").Trim().Length > 0)
+                            Color(a, "color", "#000000");
+                        return true;
+                    case "text.margins":
+                        if (!AnyKey(a, "left", "right", "top",
+                                "bottom"))
+                            throw new ArgumentException(
+                                "text.margins needs at least one of left, right, top, bottom.");
+                        foreach (string key in new[] { "left",
+                            "right", "top", "bottom" })
+                            if (Has(a, key)) D(a, key, 0, 0, 500);
+                        return true;
+                    case "transition.duration":
+                        RequireNum(a, "seconds", 0, 60);
+                        return true;
+                    case "transition.advance":
+                        RequireBool(a, "enabled");
+                        RequireNum(a, "seconds", 0, 3600);
+                        return true;
+                    case "table.delete_row":
+                        RequireInt(a, "row", 1, 100000);
+                        return true;
+                    case "table.delete_column":
+                        RequireInt(a, "column", 1, 1000);
+                        return true;
+                    case "table.cell_text":
+                        RequireInt(a, "row", 1, 100000);
+                        RequireInt(a, "column", 1, 1000);
+                        return true;
+                    case "slide.follow_master_graphics":
+                        RequireBool(a, "enabled");
+                        return true;
+                    case "slide.slide_number":
+                    case "chart.data_labels":
+                        RequireBool(a, "visible");
+                        return true;
+                    case "transition.apply_all":
+                        // Empty used to apply fade to EVERY slide.
+                        RequireChoice(a, "type", "none", "fade",
+                            "push", "wipe", "split", "blinds",
+                            "checkerboard", "cover", "dissolve");
+                        if (Has(a, "seconds"))
+                            D(a, "seconds", 1, 0, 60);
+                        return true;
+                    case "section.rename":
+                        RequireInt(a, "section", 1, 10000);
+                        BoundedText(a, "name", 255, true);
+                        return true;
+                    case "section.delete":
+                        RequireInt(a, "section", 1, 10000);
+                        return true;
+                    case "table.row_height":
+                        RequireInt(a, "row", 1, 75);
+                        RequireNum(a, "height", 1, 2000);
+                        return true;
+                    case "table.column_width":
+                        RequireInt(a, "column", 1, 75);
+                        RequireNum(a, "width", 1, 5000);
+                        return true;
+                    case "table.split_cell":
+                        RequireInt(a, "row", 1, 75);
+                        RequireInt(a, "column", 1, 75);
+                        RequireInt(a, "rows", 1, 75);
+                        RequireInt(a, "columns", 1, 75);
+                        if (I(a, "rows", 1, 1, 75) == 1 &&
+                            I(a, "columns", 1, 1, 75) == 1)
+                            throw new ArgumentException(
+                                "rows/columns must split the cell into at least two cells.");
+                        return true;
+                    case "table.cell_format":
+                        RequireInt(a, "row", 1, 100000);
+                        RequireInt(a, "column", 1, 1000);
+                        if (!AnyKey(a, "fillColor", "fontColor",
+                                "fontSize", "bold") ||
+                            (S(a, "fillColor", "").Trim().Length == 0 &&
+                             S(a, "fontColor", "").Trim().Length == 0 &&
+                             !AnyKey(a, "fontSize", "bold")))
+                            throw new ArgumentException(
+                                "set at least one of fillColor, fontColor, fontSize, bold.");
+                        return true;
+                    case "table.merge_cells":
+                        // Rectangle corners defaulted to cell
+                        // 1,1 (end = start), so {endRow:2}
+                        // silently merged R1C1:R2C1.
+                        RequireInt(a, "startRow", 1, 100000);
+                        RequireInt(a, "startColumn", 1, 1000);
+                        RequireInt(a, "endRow", 1, 100000);
+                        RequireInt(a, "endColumn", 1, 1000);
+                        return true;
+                    case "shape.textbox":
+                        ValidateTextboxArgs(a);
+                        return true;
+                    case "line.add":
+                    case "connector.add":
+                        ValidateLineArgs(a);
+                        return true;
+                    case "shape.add":
+                        // Forgotten type drew a default rectangle
+                        // at default geometry.
+                        BoundedText(a, "type", 64, true);
+                        if (Has(a, "left")) D(a, "left", 50, 0, 5000);
+                        if (Has(a, "top")) D(a, "top", 50, 0, 5000);
+                        if (Has(a, "width")) D(a, "width", 200, 1, 5000);
+                        if (Has(a, "height"))
+                            D(a, "height", 100, 1, 5000);
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+            return false;
+        }
+
+
+        /// <summary>Word/PowerPoint page-setup argument rule, shared
+        /// by the COM appliers so preview-less hosts get the same
+        /// no-silent-reset semantics as Excel: partial arguments
+        /// set only what they name, an empty call is refused
+        /// instead of resetting margins/size/orientation/columns
+        /// to defaults. Returns the keys to apply, in order.</summary>
+        public static List<string> ValidateHostPageArgs(
+            string host, string id, JObject a)
+        {
+            a = StripNullArgs(a);
+            var keys = new List<string>();
+            string h = (host ?? "").Trim().ToLowerInvariant();
+            switch ((id ?? "").Trim().ToLowerInvariant())
+            {
+                case "page.margins":
+                    if (h != "word") break;
+                    foreach (var key in new[]
+                        { "top", "bottom", "left", "right" })
+                        if (Has(a, key))
+                        { D(a, key, 72, 0, 1000); keys.Add(key); }
+                    if (keys.Count == 0)
+                        throw new ArgumentException(
+                            "set at least one of top, bottom, left, right.");
+                    return keys;
+                case "page.size":
+                    if (h != "word") break;
+                    if (Has(a, "width"))
+                    { D(a, "width", 612, 100, 2000); keys.Add("width"); }
+                    if (Has(a, "height"))
+                    { D(a, "height", 792, 100, 3000); keys.Add("height"); }
+                    if (keys.Count == 0)
+                        throw new ArgumentException(
+                            "set at least one of width, height.");
+                    return keys;
+                case "presentation.size":
+                    if (h != "powerpoint") break;
+                    foreach (var key in new[] { "width", "height" })
+                        if (Has(a, key))
+                        { D(a, key, 960, 100, 5000); keys.Add(key); }
+                    if (keys.Count == 0)
+                        throw new ArgumentException(
+                            "set at least one of width, height.");
+                    return keys;
+                case "page.orientation":
+                    if (h != "word") break;
+                    if (!Has(a, "orientation"))
+                        throw new ArgumentException(
+                            "orientation is required (portrait or landscape).");
+                    Choice(a, "orientation", "portrait",
+                        "portrait", "landscape");
+                    keys.Add("orientation");
+                    return keys;
+                case "page.columns":
+                    if (h != "word") break;
+                    if (!Has(a, "count"))
+                        throw new ArgumentException(
+                            "count is required (1-12).");
+                    I(a, "count", 1, 1, 12);
+                    keys.Add("count");
+                    return keys;
+                case "page.first_page_different":
+                case "page.odd_even_headers":
+                    if (h != "word") break;
+                    if (!Has(a, "enabled"))
+                        throw new ArgumentException(
+                            "enabled is required (true or false).");
+                    B(a, "enabled", true);
+                    keys.Add("enabled");
+                    return keys;
+            }
+            throw new ArgumentException(
+                "Unsupported page setup: " + host + " " + id);
         }
 
         public static string BoundedText(JObject a, string key, int maxChars, bool required = false)
@@ -630,9 +2084,17 @@ namespace OMNIX.Core.Context
                     throw new ArgumentException("series overflows at step " + i + ".");
                 if (stop.HasValue)
                 {
-                    bool rising = (type == "linear" && step > 0) ||
-                                  (type == "growth" && Math.Abs(step) > 1 && seed > 0);
-                    if ((rising && current > stop.Value) || (!rising && current < stop.Value))
+                    // Direction from the first step's actual movement:
+                    // growth toward zero from a negative seed rises
+                    // (-100,-50,-25) although Abs(step) < 1, and a
+                    // zero step never passes stop. The old
+                    // Abs(step)>1 && seed>0 test stopped both at
+                    // the seed, so this mirror disagreed with the
+                    // DataSeries write it verifies.
+                    double firstStep = type == "linear"
+                        ? step : seed * step - seed;
+                    if ((firstStep > 0 && current > stop.Value) ||
+                        (firstStep < 0 && current < stop.Value))
                         break;
                 }
                 values.Add(current);
@@ -713,6 +2175,30 @@ namespace OMNIX.Core.Context
         /// TEXT ("10", "2") compares as text, exactly as Excel sorts it;
         /// comparing it numerically made a correct sort read back as a
         /// failure and the retry re-sorted already-sorted data.</summary>
+        /// <summary>True when a Value2 read-back is an Excel error
+        /// value: error cells come back as the CVErr int code, while a
+        /// text cell holding the literal string "#DIV/0!" stays a
+        /// string — only the typed code is an error. A formula whose
+        /// result is an error must never verify as success.</summary>
+        public static bool IsExcelErrorValue(object value)
+        {
+            if (!(value is int)) return false;
+            switch ((int)value)
+            {
+                case -2146826288: // #NULL!
+                case -2146826281: // #DIV/0!
+                case -2146826259: // #VALUE!
+                case -2146826265: // #REF!
+                case -2146826252: // #NAME?
+                case -2146826246: // #NUM!
+                case -2146826238: // #N/A
+                case -2146826237: // #GETTING_DATA
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
         public static bool SortOrderOk(object[] values, bool descending)
         {
             if (values == null) return true;
@@ -796,10 +2282,13 @@ namespace OMNIX.Core.Context
                         throw new ArgumentException("Invalid worksheet name (1-31 characters, none of \\ / ? * : [ ], no leading/trailing apostrophe, not \"History\").");
                     return true;
                 case "worksheet.move":
-                    I(a, "index", 1, 1, 10000);
+                    // Empty used to move the sheet to the front.
+                    RequireInt(a, "index", 1, 10000);
                     return true;
                 case "worksheet.visibility":
-                    Choice(a, "state", "visible", "visible", "hidden", "veryHidden");
+                    // Empty used to unhide the sheet.
+                    RequireChoice(a, "state", "visible", "hidden",
+                        "veryHidden");
                     return true;
                 case "worksheet.tab_color":
                     Color(a, "color", "");
@@ -846,15 +2335,16 @@ namespace OMNIX.Core.Context
                     // COM at Apply. Same bounded-address rule as
                     // every other range capability.
                     RequireAddress(a);
-                    B(a, "hidden", true);
+                    // Empty used to hide the rows/columns.
+                    RequireBool(a, "hidden");
                     return true;
                 case "validation.whole_number":
                 case "validation.decimal":
                 {
                     RequireAddress(a);
                     B(a, "ignoreBlank", true);
-                    double min = D(a, "min", 0, -1e15, 1e15);
-                    double max = D(a, "max", 100, -1e15, 1e15);
+                    double min = CfBound(a, "min", 0);
+                    double max = CfBound(a, "max", 100);
                     if (min > max) throw new ArgumentException("min must not exceed max.");
                     if (id == "validation.whole_number" &&
                         (min != Math.Truncate(min) || max != Math.Truncate(max)))
@@ -897,12 +2387,14 @@ namespace OMNIX.Core.Context
                     RequireAddress(a);
                     return true;
                 case "window.unfreeze_panes":
+                    return true;
                 case "view.gridlines":
                 case "view.headings":
-                    if (id != "window.unfreeze_panes") B(a, "visible", true);
+                    RequireBool(a, "visible");
                     return true;
                 case "view.zoom":
-                    I(a, "percent", 100, 10, 400);
+                    // Empty used to reset zoom to 100%.
+                    RequireInt(a, "percent", 10, 400);
                     return true;
                 case "name.define":
                     if (!HostGuards.IsValidDefinedName(S(a, "name", "").Trim()))
@@ -949,7 +2441,7 @@ namespace OMNIX.Core.Context
                     return true;
                 case "table.totals":
                     RequireName(a, "name");
-                    B(a, "visible", true);
+                    RequireBool(a, "visible");
                     return true;
                 case "chart.create":
                 {
@@ -1010,7 +2502,8 @@ namespace OMNIX.Core.Context
                     return true;
                 case "chart.legend":
                     RequireName(a, "name");
-                    B(a, "visible", true);
+                    // Position-only used to also show the legend.
+                    RequireBool(a, "visible");
                     if (S(a, "position", "").Trim().Length > 0)
                         Choice(a, "position", "right", "right", "left", "top", "bottom");
                     return true;
@@ -1024,11 +2517,13 @@ namespace OMNIX.Core.Context
                     return true;
                 case "chart.data_labels":
                     RequireName(a, "name");
-                    B(a, "visible", true);
+                    RequireBool(a, "visible");
                     return true;
                 case "chart.type":
                     RequireName(a, "name");
-                    Choice(a, "type", "column", "column", "bar", "line", "pie", "area", "scatter");
+                    // Empty used to reset the chart to column.
+                    RequireChoice(a, "type", "column", "bar",
+                        "line", "pie", "area", "scatter");
                     return true;
                 case "chart.source":
                     RequireName(a, "name");
@@ -1040,43 +2535,78 @@ namespace OMNIX.Core.Context
                 case "conditional.cell_value":
                     RequireAddress(a);
                     Choice(a, "operator", "greaterThan", "greaterThan", "lessThan", "equal");
-                    D(a, "minOrValue", 0, -1e15, 1e15);
+                    CfBound(a, "minOrValue", 0);
                     Color(a, "fillColor", "#FFF2CC");
                     return true;
                 case "conditional.formula":
                     RequireAddress(a);
-                    OfficeWriteSafety.ValidateExcelFormula(S(a, "formula", ""));
+                    OfficeWriteSafety.ValidateConditionalFormula(S(a, "formula", ""));
                     Color(a, "fillColor", "#FFF2CC");
                     return true;
                 case "page.orientation":
+                    // Empty used to reset a landscape sheet to
+                    // portrait: a forgotten argument is not a
+                    // portrait request.
+                    if (!Has(a, "orientation"))
+                        throw new ArgumentException(
+                            "orientation is required (portrait or landscape).");
                     Choice(a, "orientation", "portrait", "portrait", "landscape");
                     return true;
                 case "page.fit":
-                    I(a, "pagesWide", 1, 1, 100);
-                    I(a, "pagesTall", 0, 0, 100);
+                    // Partial fit sets only the named axis (the
+                    // applier mirrors this); empty reset fit to
+                    // 1 wide x 0 tall.
+                    if (!Has(a, "pagesWide") && !Has(a, "pagesTall"))
+                        throw new ArgumentException(
+                            "set at least one of pagesWide, pagesTall.");
+                    if (Has(a, "pagesWide")) I(a, "pagesWide", 1, 1, 100);
+                    if (Has(a, "pagesTall")) I(a, "pagesTall", 0, 0, 100);
                     return true;
                 case "page.margins":
+                    // Partial args set only what they name (the
+                    // applier mirrors this): an empty call used to
+                    // reset every margin to the 54pt default, and
+                    // a top-only call reset the other three.
+                    if (!Has(a, "top") && !Has(a, "bottom") &&
+                        !Has(a, "left") && !Has(a, "right"))
+                        throw new ArgumentException(
+                            "set at least one of top, bottom, left, right.");
                     D(a, "top", 54, 0, 1000); D(a, "bottom", 54, 0, 1000);
                     D(a, "left", 54, 0, 1000); D(a, "right", 54, 0, 1000);
                     return true;
                 case "page.header_footer":
-                    OfficeWriteSafety.ValidateExcelHeaderFooterText(S(a, "header", ""));
-                    OfficeWriteSafety.ValidateExcelHeaderFooterText(S(a, "footer", ""));
+                    // Header-only used to clear the existing
+                    // footer (and an empty call cleared both),
+                    // unlike page.header_footer_sides.
+                    if (!Has(a, "header") && !Has(a, "footer"))
+                        throw new ArgumentException(
+                            "set at least one of header, footer (use \"\" to clear one).");
+                    if (Has(a, "header"))
+                        OfficeWriteSafety.ValidateExcelHeaderFooterText(S(a, "header", ""));
+                    if (Has(a, "footer"))
+                        OfficeWriteSafety.ValidateExcelHeaderFooterText(S(a, "footer", ""));
                     return true;
                 case "page.center":
+                    if (!Has(a, "horizontal") && !Has(a, "vertical"))
+                        throw new ArgumentException(
+                            "set at least one of horizontal, vertical.");
                     B(a, "horizontal", false); B(a, "vertical", false);
                     return true;
                 case "print_area.set":
-                    RequireAddress(a);
+                    PrintAreaAddress(a);
                     return true;
                 case "print_area.clear":
                     return true;
                 case "print_titles.rows":
+                    PrintTitlesAddress(a, true);
+                    return true;
                 case "print_titles.columns":
-                    RequireAddress(a);
+                    PrintTitlesAddress(a, false);
                     return true;
                 case "shape.add":
-                    Choice(a, "type", "rectangle", "rectangle", "ellipse", "roundedRectangle", "arrow");
+                    // Forgotten type drew a default rectangle.
+                    RequireChoice(a, "type", "rectangle", "ellipse",
+                        "roundedRectangle", "arrow");
                     D(a, "left", 50, 0, 10000); D(a, "top", 50, 0, 10000);
                     D(a, "width", 150, 1, 10000); D(a, "height", 80, 1, 10000);
                     if (Has(a, "name")) BoundedText(a, "name", 255, true);
@@ -1190,10 +2720,14 @@ namespace OMNIX.Core.Context
                     string delimiter = Choice(a, "delimiter", "comma",
                         "comma", "semicolon", "tab", "space", "pipe");
                     B(a, "consecutiveDelimiters", false);
+                    string fieldFormat = Choice(a, "fieldFormat", "text",
+                        "text", "general");
                     detailEn = "Split " + SheetLabel(a) + "!" + r.Text + " on " + delimiter +
-                        " into columns to the right (overwrites neighbouring cells).";
+                        " into columns to the right (refuses if neighbouring cells are not empty; fields " +
+                        (fieldFormat == "text" ? "stay text" : "convert like typed input") + ").";
                     detailFa = "تقسیم " + SheetLabel(a) + "!" + r.Text + " با جداکنندهٔ " + delimiter +
-                        " به ستون‌های سمت راست (خانه‌های همسایه بازنویسی می‌شوند).";
+                        " به ستون‌های سمت راست (اگر خانه‌های همسایه خالی نباشند رد می‌شود؛ فیلدها " +
+                        (fieldFormat == "text" ? "متن می‌مانند" : "مثل ورودی تایپ‌شده تبدیل می‌شوند") + ").";
                     break;
                 }
                 case "range.fill_up":
@@ -1469,8 +3003,8 @@ namespace OMNIX.Core.Context
                 case "conditional.between":
                 {
                     var r = RangeArg(a);
-                    double min = D(a, "min", 0, -1e15, 1e15);
-                    double max = D(a, "max", 100, -1e15, 1e15);
+                    double min = CfBound(a, "min", 0);
+                    double max = CfBound(a, "max", 100);
                     if (min > max) throw new ArgumentException("min must not exceed max.");
                     string fill = Color(a, "fillColor", "#FFF2CC");
                     detailEn = "Highlight values between " + min.ToString(CultureInfo.InvariantCulture) +
@@ -1484,9 +3018,15 @@ namespace OMNIX.Core.Context
                 case "conditional.color_scale":
                 {
                     var r = RangeArg(a);
+                    if (r.Cells < 2)
+                        throw new ArgumentException(
+                            "a colour scale needs at least two cells to show a scale.");
                     string min = Color(a, "minColor", "#F8696B");
                     string max = Color(a, "maxColor", "#63BE7B");
                     string mid = !Has(a, "midColor") ? "" : Color(a, "midColor", "#FFEB84");
+                    if (min == max && (mid.Length == 0 || mid == min))
+                        throw new ArgumentException(
+                            "color scale stops must not all be the same colour.");
                     detailEn = "Apply " + (mid.Length > 0 ? "three" : "two") + "-color scale " +
                         min + (mid.Length > 0 ? " → " + mid : "") + " → " + max + " to " +
                         SheetLabel(a) + "!" + r.Text + ".";
@@ -1498,7 +3038,25 @@ namespace OMNIX.Core.Context
                 case "conditional.data_bar":
                 {
                     var r = RangeArg(a);
+                    if (r.Cells < 2)
+                        throw new ArgumentException(
+                            "data bars need at least two cells to compare.");
                     string color = Color(a, "color", "#638EC6");
+                    // A white/near-white bar on white cells is
+                    // invisible: success that shows nothing.
+                    int barR = int.Parse(color.Substring(1, 2),
+                        NumberStyles.HexNumber,
+                        CultureInfo.InvariantCulture);
+                    int barG = int.Parse(color.Substring(3, 2),
+                        NumberStyles.HexNumber,
+                        CultureInfo.InvariantCulture);
+                    int barB = int.Parse(color.Substring(5, 2),
+                        NumberStyles.HexNumber,
+                        CultureInfo.InvariantCulture);
+                    if (barR >= 240 && barG >= 240 && barB >= 240)
+                        throw new ArgumentException(
+                            "data bar colour " + color +
+                            " is white/near-white and would be invisible on white cells; choose a visible colour.");
                     detailEn = "Apply " + color + " data bars to " + SheetLabel(a) + "!" + r.Text + ".";
                     detailFa = "اعمال نوارهای دادهٔ " + color + " روی " + SheetLabel(a) + "!" + r.Text + ".";
                     break;
@@ -1506,6 +3064,12 @@ namespace OMNIX.Core.Context
                 case "conditional.icon_set":
                 {
                     var r = RangeArg(a);
+                    // Three icons on fewer than three cells can
+                    // never show the set (sibling of the top10
+                    // rank-past-range refusal).
+                    if (r.Cells < 3)
+                        throw new ArgumentException(
+                            "a three-icon set needs at least three cells.");
                     string set = Choice(a, "set", "arrows", "arrows", "traffic", "symbols", "flags");
                     detailEn = "Apply " + set + " icon set to " + SheetLabel(a) + "!" + r.Text + ".";
                     detailFa = "اعمال مجموعه‌نشانهٔ " + set + " روی " + SheetLabel(a) + "!" + r.Text + ".";
@@ -1517,6 +3081,10 @@ namespace OMNIX.Core.Context
                     bool percent = B(a, "percent", false);
                     bool bottom = B(a, "bottom", false);
                     int rank = I(a, "rank", 10, 1, percent ? 100 : 1000);
+                    if (!percent && rank > r.Cells)
+                        throw new ArgumentException(
+                            "rank exceeds the " + r.Cells +
+                            " cells in the range; it would highlight everything.");
                     string fill = Color(a, "fillColor", "#FFF2CC");
                     detailEn = "Highlight " + (bottom ? "bottom" : "top") + " " + rank +
                         (percent ? "%" : "") + " values in " + SheetLabel(a) + "!" + r.Text +
@@ -1727,6 +3295,9 @@ namespace OMNIX.Core.Context
                 }
                 case "page.scale":
                 {
+                    if (!Has(a, "percent"))
+                        throw new ArgumentException(
+                            "percent is required (10-400).");
                     int percent = I(a, "percent", 100, 10, 400);
                     detailEn = "Scale " + SheetLabel(a) + " printout to " + percent + "% (clears fit-to-pages).";
                     detailFa = "مقیاس چاپ " + SheetLabel(a) + " به " + percent + "٪ (برازش به صفحه‌ها پاک می‌شود).";
@@ -1749,6 +3320,9 @@ namespace OMNIX.Core.Context
                 }
                 case "page.order":
                 {
+                    if (!Has(a, "order"))
+                        throw new ArgumentException(
+                            "order is required (downThenOver or overThenDown).");
                     string order = Choice(a, "order", "downThenOver", "downThenOver", "overThenDown");
                     detailEn = "Print " + SheetLabel(a) + " pages " + order + ".";
                     detailFa = "چاپ صفحه‌های " + SheetLabel(a) + " به ترتیب " + order + ".";
@@ -1888,6 +3462,9 @@ namespace OMNIX.Core.Context
                 case "shape.zorder":
                 {
                     RequireName(a, "shape");
+                    // Empty used to bring the shape to the front.
+                    RequireChoice(a, "position", "front", "back",
+                        "forward", "backward");
                     string position = Choice(a, "position", "front",
                         "front", "back", "forward", "backward");
                     detailEn = "Move shape '" + S(a, "shape", "") + "' " + position + " on " + SheetLabel(a) + ".";
@@ -1897,6 +3474,8 @@ namespace OMNIX.Core.Context
                 case "shape.rotate":
                 {
                     RequireName(a, "shape");
+                    // Empty used to reset rotation to 0 degrees.
+                    RequireNum(a, "degrees", -360, 360);
                     double degrees = D(a, "degrees", 0, -360, 360);
                     detailEn = "Rotate shape '" + S(a, "shape", "") + "' to " +
                         degrees.ToString(CultureInfo.InvariantCulture) + " degrees.";
@@ -1955,6 +3534,8 @@ namespace OMNIX.Core.Context
                 case "pivot.layout":
                 {
                     RequireName(a, "name");
+                    RequireChoice(a, "layout", "compact",
+                        "outline", "tabular");
                     string layout = Choice(a, "layout", "compact", "compact", "outline", "tabular");
                     detailEn = "Set pivot '" + S(a, "name", "") + "' layout to " + layout + " form.";
                     detailFa = "تنظیم چیدمان جدول محوری «" + S(a, "name", "") + "» به شکل " + layout + ".";

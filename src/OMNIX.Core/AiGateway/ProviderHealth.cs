@@ -56,6 +56,10 @@ namespace OMNIX.Core.AiGateway
             public DateTime? LastSuccessUtc;
             public DateTime? LastFailureUtc;
             public DateTime? CircuitOpenUntilUtc;
+            // Opened by an immediate quota/payment cooldown
+            // (402/long-429), not the failure threshold: a stale
+            // in-flight success must not clear it (below).
+            public bool CircuitIsImmediate;
             public ErrorCode LastErrorCode;
         }
 
@@ -65,6 +69,12 @@ namespace OMNIX.Core.AiGateway
         // quotas); Key() folds only the provider id's case.
         private readonly Dictionary<string, State> _states =
             new Dictionary<string, State>(StringComparer.Ordinal);
+        // Latency EWMA input clamp: a hostile/huge latency value
+        // wrapped (avg*3+latency) negative and poisoned ranking.
+        private const long MaxLatencyMs = 600000;
+        // State cap: catalog-sized model floods must not grow the
+        // map without bound for the life of the process.
+        private const int MaxStates = 512;
         private readonly int _failureThreshold;
         private readonly TimeSpan _baseCooldown;
         private readonly TimeSpan _maxCooldown;
@@ -96,16 +106,35 @@ namespace OMNIX.Core.AiGateway
             {
                 var state = GetOrCreate(providerId, model);
                 state.SuccessCount++;
-                state.ConsecutiveAvailabilityFailures = 0;
                 state.LastSuccessUtc = DateTime.UtcNow;
-                state.LastErrorCode = ErrorCode.None;
-                state.CircuitOpenUntilUtc = null;
-                if (state.CircuitOpenCount > 0) state.CircuitOpenCount--;
+                // Sends are blocked while an immediate quota/
+                // payment cooldown is open, so a success recorded
+                // then is a stale in-flight request sent before
+                // the 402/long-429 landed: it cannot prove quota
+                // was restored and must not reopen the circuit
+                // for another counted attempt. A threshold
+                // circuit (outage) success is real probe evidence
+                // and still clears, as does any success after
+                // the cooldown expires.
+                bool preserveImmediate =
+                    state.CircuitIsImmediate &&
+                    state.CircuitOpenUntilUtc.HasValue &&
+                    state.CircuitOpenUntilUtc.Value > DateTime.UtcNow;
+                if (!preserveImmediate)
+                {
+                    state.ConsecutiveAvailabilityFailures = 0;
+                    state.LastErrorCode = ErrorCode.None;
+                    state.CircuitOpenUntilUtc = null;
+                    state.CircuitIsImmediate = false;
+                    if (state.CircuitOpenCount > 0)
+                        state.CircuitOpenCount--;
+                }
 
                 if (latencyMs > 0)
                 {
-                    if (state.AverageLatencyMs <= 0) state.AverageLatencyMs = latencyMs;
-                    else state.AverageLatencyMs = ((state.AverageLatencyMs * 3L) + latencyMs) / 4L;
+                    long clamped = Math.Min(latencyMs, MaxLatencyMs);
+                    if (state.AverageLatencyMs <= 0) state.AverageLatencyMs = clamped;
+                    else state.AverageLatencyMs = ((state.AverageLatencyMs * 3L) + clamped) / 4L;
                 }
             }
         }
@@ -122,6 +151,17 @@ namespace OMNIX.Core.AiGateway
         public void RecordFailure(string providerId, string model, ErrorCode code)
         {
             RecordFailureCore(providerId, model, code, IsAvailabilityFailure(code), 0);
+        }
+
+        /// <summary>Failure with an explicit immediate cooldown
+        /// (402 empty credit / long-Retry-After quota): opens the
+        /// per-model circuit at once for the given seconds.</summary>
+        public void RecordFailure(string providerId, string model,
+            ErrorCode code, int immediateCooldownSeconds)
+        {
+            RecordFailureCore(providerId, model, code,
+                IsAvailabilityFailure(code) || immediateCooldownSeconds > 0,
+                immediateCooldownSeconds);
         }
 
         /// <summary>
@@ -142,6 +182,15 @@ namespace OMNIX.Core.AiGateway
             }
             RecordFailureCore(providerId, model, error.Code, ShouldOpenCircuit(error),
                 Http.ProviderProtocol.ImmediateCooldownSeconds(error.TechnicalDetails));
+        }
+
+        /// <summary>Forget every circuit/cooldown. Called when the
+        /// stored API keys change: a fresh key/account or topped-up
+        /// credit must not stay blocked by the old key's 402/long-429
+        /// circuit for up to an hour (selected model stays selected).</summary>
+        public void ResetAll()
+        {
+            lock (_gate) _states.Clear();
         }
 
         public bool IsCircuitOpen(string providerId)
@@ -376,14 +425,25 @@ namespace OMNIX.Core.AiGateway
 
                 if (immediateCooldownSeconds > 0)
                 {
+                    state.CircuitIsImmediate = true;
                     state.ConsecutiveAvailabilityFailures = 0;
-                    DateTime until = DateTime.UtcNow.AddSeconds(immediateCooldownSeconds);
+                    // Clamp: an absurd value overflowed
+                    // DateTime.AddSeconds and crashed the
+                    // failure path instead of opening a circuit.
+                    DateTime until = DateTime.UtcNow.AddSeconds(
+                        Math.Min(immediateCooldownSeconds, 86400));
                     if (!state.CircuitOpenUntilUtc.HasValue ||
                         state.CircuitOpenUntilUtc.Value < until)
                         state.CircuitOpenUntilUtc = until;
                     return;
                 }
 
+                // Circuit already open: sends are blocked, so this
+                // failure is stale/in-flight and must not escalate
+                // or extend the cooldown it cannot have tested.
+                if (state.CircuitOpenUntilUtc.HasValue &&
+                    state.CircuitOpenUntilUtc.Value > DateTime.UtcNow)
+                    return;
                 state.ConsecutiveAvailabilityFailures++;
                 if (state.ConsecutiveAvailabilityFailures < _failureThreshold) return;
 
@@ -391,14 +451,16 @@ namespace OMNIX.Core.AiGateway
                 state.CircuitOpenCount++;
                 double multiplier = Math.Pow(2.0, Math.Min(6, state.CircuitOpenCount - 1));
                 long ticks = (long)Math.Min(_maxCooldown.Ticks, _baseCooldown.Ticks * multiplier);
-                // Never shorten an existing longer cooldown: two
-                // in-flight failures after a daily-quota 429 reset
-                // a 1-hour immediate cooldown to ~30s and the next
-                // send burned another counted attempt.
+                // Never shorten an existing longer immediate cooldown
+                // (402/long-429): a probe failure streak must not
+                // reopen the circuit early and burn counted attempts.
                 DateTime thresholdUntil = DateTime.UtcNow.AddTicks(ticks);
                 if (!state.CircuitOpenUntilUtc.HasValue ||
                     state.CircuitOpenUntilUtc.Value < thresholdUntil)
+                {
                     state.CircuitOpenUntilUtc = thresholdUntil;
+                    state.CircuitIsImmediate = false;
+                }
             }
         }
 
@@ -461,48 +523,48 @@ namespace OMNIX.Core.AiGateway
             State state;
             if (!_states.TryGetValue(key, out state))
             {
-                // Bounded: model ids are user/catalog supplied, so an
-                // unbounded map grows for the whole Office session.
-                // Evict the stalest entry (no open circuit first).
-                if (_states.Count >= 512)
-                {
-                    string evictKey = null;
-                    DateTime evictAt = DateTime.MaxValue;
-                    string soonestKey = null;
-                    DateTime soonestAt = DateTime.MaxValue;
-                    foreach (var kv in _states)
-                    {
-                        if (kv.Value.CircuitOpenUntilUtc.HasValue &&
-                            kv.Value.CircuitOpenUntilUtc.Value >
-                                DateTime.UtcNow)
-                        {
-                            if (kv.Value.CircuitOpenUntilUtc.Value <
-                                soonestAt)
-                            {
-                                soonestAt =
-                                    kv.Value.CircuitOpenUntilUtc.Value;
-                                soonestKey = kv.Key;
-                            }
-                            continue;
-                        }
-                        DateTime at = kv.Value.LastFailureUtc ??
-                            kv.Value.LastSuccessUtc ?? DateTime.MinValue;
-                        if (at < evictAt)
-                        {
-                            evictAt = at;
-                            evictKey = kv.Key;
-                        }
-                    }
-                    // All 512 in cooldown (mass immediate-cooldown
-                    // catalog): evict the soonest-expiring circuit
-                    // instead of growing without bound.
-                    if (evictKey == null) evictKey = soonestKey;
-                    if (evictKey != null) _states.Remove(evictKey);
-                }
+                if (_states.Count >= 512) EvictOldestState(); // MaxStates
                 state = new State();
                 _states[key] = state;
             }
             return state;
+        }
+
+        // Evict the least-recently-active state, preferring one
+        // whose circuit is not open: evicting an open circuit
+        // would silently reopen a quota/payment cooldown and
+        // burn counted attempts.
+        private void EvictOldestState()
+        {
+            string victim = null;
+            DateTime victimAt = DateTime.MaxValue;
+            string soonestKey = null;
+            DateTime soonestAt = DateTime.MaxValue;
+            DateTime now = DateTime.UtcNow;
+            foreach (var kv in _states)
+            {
+                DateTime at = kv.Value.LastSuccessUtc ??
+                    kv.Value.LastFailureUtc ?? DateTime.MinValue;
+                if (kv.Value.LastFailureUtc.HasValue &&
+                    kv.Value.LastFailureUtc.Value > at)
+                    at = kv.Value.LastFailureUtc.Value;
+                bool open = kv.Value.CircuitOpenUntilUtc.HasValue &&
+                    kv.Value.CircuitOpenUntilUtc.Value > now;
+                if (open)
+                {
+                    // All-open bound: evict the circuit expiring
+                    // soonest (least remaining cooldown lost),
+                    // not the least-recently-active long cooldown.
+                    if (kv.Value.CircuitOpenUntilUtc.Value < soonestAt)
+                    { soonestKey = kv.Key; soonestAt = kv.Value.CircuitOpenUntilUtc.Value; }
+                }
+                else if (at < victimAt)
+                { victim = kv.Key; victimAt = at; }
+            }
+            string evictKey = victim;
+            if (evictKey == null) evictKey = soonestKey;
+            string remove = evictKey;
+            if (remove != null) _states.Remove(remove);
         }
     }
 }

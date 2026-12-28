@@ -4,8 +4,10 @@ using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using OMNIX.Core.AiGateway.Http;
 using OMNIX.Core.Errors;
 using OMNIX.Core.Logging;
+using OMNIX.Core.Security;
 using OMNIX.Core.Settings;
 
 namespace OMNIX.Core.AiGateway
@@ -19,13 +21,7 @@ namespace OMNIX.Core.AiGateway
     {
         public Func<string, CancellationToken, Task<Tuple<bool, bool>>> CloudConfirmationCallback { get; set; }
         private readonly HashSet<string> _sessionApproved = new HashSet<string>(StringComparer.Ordinal);
-        // Single-flight: concurrent sends to the same identity share
-        // ONE confirmation dialog instead of stacking prompts (and
-        // racing the remember-session write).
-        private readonly Dictionary<string, Task<Tuple<bool, bool>>> _inFlight =
-            new Dictionary<string, Task<Tuple<bool, bool>>>(StringComparer.Ordinal);
-
-        private int _sessionEpoch;
+        private int _sessionGeneration;
 
         /// <summary>Consent epoch: incremented on every session reset
         /// (privacy change, document change). The gateway's per-request
@@ -34,18 +30,250 @@ namespace OMNIX.Core.AiGateway
         /// whose session consent was revoked in between.</summary>
         public int SessionEpoch
         {
-            get { return System.Threading.Volatile.Read(ref _sessionEpoch); }
+            get { return System.Threading.Volatile.Read(ref _sessionGeneration); }
         }
 
         public void ResetSession()
         {
-            lock (_sessionApproved) _sessionApproved.Clear();
-            System.Threading.Interlocked.Increment(ref _sessionEpoch);
+            lock (_sessionApproved)
+            {
+                _sessionApproved.Clear();
+                // A confirmation dialog already open belongs to the
+                // pre-reset session: its remember must not resurrect
+                // an approval the reset (document/privacy change in
+                // another pane) just revoked.
+                _sessionGeneration++;
+            }
         }
 
-        public Task<bool> EnsureAllowedAsync(IProviderAdapter provider)
+        // Kind is mutable adapter state for endpoint-configured
+        // providers (derived at last Configure): a stale Local after
+        // the endpoint was changed to a cloud host must not skip
+        // confirmation/LocalOnly. Re-verify the destination that
+        // will actually be sent to is loopback NOW.
+        private static bool IsVerifiedLocal(IProviderAdapter provider,
+            string pinnedBaseUrl)
         {
-            return EnsureAllowedAsync(provider, null, CancellationToken.None);
+            if (provider.Info.Kind != ProviderKind.Local) return false;
+            string id = provider.Info.Id;
+            if (!string.Equals(id, "custom", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(id, "agentrouter", StringComparison.OrdinalIgnoreCase))
+                return true;
+            string baseUrl = pinnedBaseUrl;
+            if (baseUrl == null)
+            {
+                var endpoint = SettingsManager.Instance.Settings
+                    .EndpointConfig(id);
+                baseUrl = endpoint != null ? endpoint.BaseUrl : null;
+            }
+            Uri uri;
+            return baseUrl != null &&
+                   Uri.TryCreate(baseUrl, UriKind.Absolute, out uri) &&
+                   EndpointPolicy.Classify(uri.Host) ==
+                       EndpointClass.Loopback;
+        }
+
+        // pinnedBaseUrl: the destination this request will actually
+        // send to (credentials pinned at request start). Consent
+        // identity/label must describe THAT destination, not live
+        // Settings, which another pane/host may have changed since
+        // pinning — otherwise the prompt names one host while the
+        // document goes to another.
+        private static string IdentityFor(IProviderAdapter provider,
+            string pinnedBaseUrl = null)
+        {
+            string identity = provider.Info.Id;
+            if (identity == "custom" || identity == "agentrouter" ||
+                identity == "cloudflare")
+            {
+                if (pinnedBaseUrl != null)
+                {
+                    identity += "|" + pinnedBaseUrl;
+                    return identity;
+                }
+                if (identity == "cloudflare")
+                {
+                    // Cloudflare destination is per-account (account
+                    // id in the URL path): a remembered approval must
+                    // not carry over to a different account typed
+                    // later in Settings.
+                    identity += "|" + (SettingsManager.Instance.Settings
+                        .CloudflareAccountId ?? "");
+                    return identity;
+                }
+                var endpoint = SettingsManager.Instance.Settings.EndpointConfig(provider.Info.Id);
+                identity += "|" + (endpoint != null ? endpoint.BaseUrl : "");
+            }
+            return identity;
+        }
+
+        /// <summary>True only when this exact provider identity was
+        /// approved for the session (AskBeforeSending + remember).
+        /// Used by the image-send probe so captures follow the same
+        /// approval as the request itself.</summary>
+        /// <summary>What the user actually approves: provider name plus,
+        /// for endpoint-configured providers, the destination host (a
+        /// bare "Custom Provider" label is identical for any host, so
+        /// consent was uninformed after an endpoint change).</summary>
+        private static string DestinationLabel(IProviderAdapter provider,
+            string pinnedBaseUrl = null)
+        {
+            string label = provider.Info.DisplayName ?? provider.Info.Id;
+            if (provider.Info.Id == "custom" ||
+                provider.Info.Id == "agentrouter")
+            {
+                var endpoint = SettingsManager.Instance.Settings
+                    .EndpointConfig(provider.Info.Id);
+                string baseUrl = pinnedBaseUrl ??
+                    (endpoint != null ? endpoint.BaseUrl : null);
+                Uri uri;
+                if (baseUrl != null &&
+                    Uri.TryCreate(baseUrl, UriKind.Absolute, out uri) &&
+                    !string.IsNullOrEmpty(uri.Host))
+                    // Scheme+port too: http://host:1234 and
+                    // https://host:9999 are different destinations
+                    // (identity re-asks) and the prompt must say so.
+                    // Path too: two tenants/paths on one host are
+                    // different destinations (identity re-asks) and
+                    // scheme://host:port alone made consent blind
+                    // to which one. Query/opaque segments masked.
+                    label += " (" + uri.Scheme + "://" + uri.Host +
+                             ":" + uri.Port +
+                             ProviderProtocol.DestinationPathLabel(baseUrl) +
+                             ")";
+            }
+            if (provider.Info.Id == "cloudflare")
+            {
+                // Per-account destination: show which account (last 4
+                // only) so a changed account is visible in the prompt.
+                // Pinned URL carries the account actually sent to.
+                string account = (SettingsManager.Instance.Settings
+                    .CloudflareAccountId ?? "").Trim();
+                if (pinnedBaseUrl != null)
+                {
+                    int at = pinnedBaseUrl.IndexOf("/accounts/",
+                        StringComparison.OrdinalIgnoreCase);
+                    if (at >= 0)
+                    {
+                        string rest = pinnedBaseUrl.Substring(at + 10);
+                        int slash = rest.IndexOf('/');
+                        account = slash >= 0
+                            ? rest.Substring(0, slash) : rest;
+                    }
+                }
+                if (account.Length >= 4)
+                    label += " (account …" +
+                             account.Substring(account.Length - 4) + ")";
+            }
+            return label;
+        }
+
+        public bool IsSessionApproved(IProviderAdapter provider,
+            string pinnedBaseUrl = null)
+        {
+            if (provider == null || provider.Info == null) return false;
+            if (IsVerifiedLocal(provider, pinnedBaseUrl)) return true;
+            lock (_sessionApproved)
+                return _sessionApproved.Contains(
+                    IdentityFor(provider, pinnedBaseUrl));
+        }
+
+        /// <returns>True when the approval may be cached for the
+        /// rest of the request (local, CloudAllowed, session-
+        /// remembered). False for Allow-once: that approval covers
+        /// THIS send only — the next agent round carries new tool
+        /// results/document data and must ask again.</returns>
+        public async Task<bool> EnsureAllowedAsync(IProviderAdapter provider,
+            string pinnedBaseUrl = null,
+            CancellationToken ct = default(CancellationToken),
+            string approvalIdentity = null)
+        {
+            // Fail closed: no provider identity means no privacy
+            // verdict is possible, so nothing may be sent.
+            if (provider == null || provider.Info == null)
+                throw new OmnixException(ErrorCode.PRIVACY_BLOCKED,
+                    "No provider is selected, so this request was not sent.",
+                    "PrivacyGate: provider or provider info is null.",
+                    "Check the selected provider in Settings, then try again.");
+            if (IsVerifiedLocal(provider, pinnedBaseUrl)) return true;
+
+            PrivacyMode mode = SettingsManager.Instance.Settings.Privacy;
+            if (mode == PrivacyMode.CloudAllowed) return true;
+
+            if (mode == PrivacyMode.LocalOnly)
+            {
+                throw new OmnixException(ErrorCode.PRIVACY_BLOCKED,
+                    Localization.Strings.T("S.Privacy.LocalOnlyBlocked").Replace("{0}", provider.Info.DisplayName),
+                    "PrivacyMode=LocalOnly; requested provider=" + provider.Info.Id,
+                    "The selected provider stays selected and nothing was sent. Check Privacy Mode in Settings.");
+            }
+
+            string computedIdentity = IdentityFor(provider, pinnedBaseUrl);
+            string identity = string.IsNullOrEmpty(approvalIdentity)
+                ? computedIdentity : approvalIdentity;
+            lock (_sessionApproved)
+            {
+                if (_sessionApproved.Contains(identity) ||
+                    _sessionApproved.Contains(computedIdentity))
+                    return true;
+            }
+
+            if (CloudConfirmationCallback == null)
+            {
+                throw new OmnixException(ErrorCode.PRIVACY_BLOCKED,
+                    "Cloud send requires confirmation but no confirmation handler is wired.",
+                    "PrivacyGate", "Select Privacy Mode 'Cloud Allowed' or restart the panel.");
+            }
+
+            int epochAtDialog;
+            lock (_sessionApproved)
+                epochAtDialog = _sessionGeneration;
+            var outcome = await CloudConfirmationCallback(
+                DestinationLabel(provider, pinnedBaseUrl), ct).ConfigureAwait(true);
+            // recheck after confirmation: the dialog may have stayed
+            // open while another host/pane tightened privacy or
+            // changed the destination: approval of the OLD state
+            // must not send under the new one.
+            PrivacyMode privacyAfterCallback =
+                SettingsManager.Instance.Settings.Privacy;
+            if (privacyAfterCallback == PrivacyMode.LocalOnly ||
+                (mode == PrivacyMode.CloudAllowed &&
+                 privacyAfterCallback != PrivacyMode.CloudAllowed) ||
+                IdentityFor(provider, pinnedBaseUrl) != computedIdentity)
+            {
+                throw new OmnixException(ErrorCode.PRIVACY_BLOCKED,
+                    "Privacy settings changed while confirmation was open, so this request was not sent.",
+                    "PrivacyGate: settings changed during confirmation.",
+                    "Nothing was sent. Send again to review the current destination.");
+            }
+            bool allowed = outcome != null && outcome.Item1;
+            bool remember = outcome != null && outcome.Item2;
+            if (!allowed)
+            {
+                throw new OmnixException(ErrorCode.PRIVACY_BLOCKED,
+                    "You declined sending this request to " + provider.Info.DisplayName + ".",
+                    "PrivacyMode=AskBeforeSending; user declined.",
+                    "Nothing was sent. Check Privacy Mode in Settings if this was not intended.");
+            }
+            if (remember)
+            {
+                lock (_sessionApproved)
+                {
+                    // Reset during the dialog revoked session
+                    // approvals; this one send was just approved by
+                    // the user, but remembering it would undo the
+                    // reset for every later send.
+                    if (_sessionGeneration == epochAtDialog)
+                    {
+                        _sessionApproved.Add(identity);
+                        _sessionApproved.Add(computedIdentity);
+                    }
+                }
+            }
+            Logger.Gateway("PrivacyGate: cloud send approved (rememberSession=" + remember + ")");
+            // Allow-once (Item2 false) is not cacheable for
+            // later rounds of this request.
+            return outcome.Item2;
         }
 
         /// <summary>Destination identity a remember-for-session
@@ -78,124 +306,6 @@ namespace OMNIX.Core.AiGateway
             }
             return identity;
         }
-
-        /// <param name="pinnedEndpoint">Base URL pinned at request
-        /// start: a Settings endpoint change mid-request must not
-        /// re-identify (or session-approve) a different endpoint
-        /// than the one actually being sent to.</param>
-        /// <param name="approvalIdentity">Full gateway approval
-        /// identity (provider+model+endpoint+dialect+key
-        /// fingerprint+privacy mode) when the caller computed one;
-        /// the session cache binds to it, so a model/key switch
-        /// cannot ride a remember-for-session approval.</param>
-        /// <returns>True when the approval may be cached for the
-        /// rest of the request (local, CloudAllowed, session-
-        /// remembered). False for Allow-once: that approval covers
-        /// THIS send only — the next agent round carries new tool
-        /// results/document data and must ask again.</returns>
-        public Task<bool> EnsureAllowedAsync(IProviderAdapter provider,
-            string pinnedEndpoint, CancellationToken ct)
-        {
-            return EnsureAllowedAsync(provider, pinnedEndpoint, ct, null);
-        }
-
-        public async Task<bool> EnsureAllowedAsync(IProviderAdapter provider,
-            string pinnedEndpoint, CancellationToken ct,
-            string approvalIdentity)
-        {
-            if (provider == null || provider.Info.Kind == ProviderKind.Local) return true;
-
-            PrivacyMode mode = SettingsManager.Instance.Settings.Privacy;
-            if (mode == PrivacyMode.CloudAllowed) return true;
-
-            if (mode == PrivacyMode.LocalOnly)
-            {
-                throw new OmnixException(ErrorCode.PRIVACY_BLOCKED,
-                    Localization.Strings.T("S.Privacy.LocalOnlyBlocked").Replace("{0}", provider.Info.DisplayName),
-                    "PrivacyMode=LocalOnly; requested provider=" + provider.Info.Id,
-                    "Switch to a local AI provider (Ollama / LM Studio / loopback Custom) or change Privacy Mode in Settings.");
-            }
-
-            string computedIdentity = ApprovalIdentity(provider.Info.Id,
-                SettingsManager.Instance.Settings, pinnedEndpoint);
-            string identity = string.IsNullOrEmpty(approvalIdentity)
-                ? computedIdentity : approvalIdentity;
-            int epochAtDialog = SessionEpoch;
-            lock (_sessionApproved) { if (_sessionApproved.Contains(identity)) return true; }
-
-            if (CloudConfirmationCallback == null)
-            {
-                throw new OmnixException(ErrorCode.PRIVACY_BLOCKED,
-                    "Cloud send requires confirmation but no confirmation handler is wired.",
-                    "PrivacyGate", "Select Privacy Mode 'Cloud Allowed' or restart the panel.");
-            }
-
-            Task<Tuple<bool, bool>> pending;
-            lock (_inFlight)
-            {
-                if (!_inFlight.TryGetValue(identity, out pending))
-                {
-                    pending = ConfirmOnceAsync(provider, identity, ct);
-                    _inFlight[identity] = pending;
-                }
-            }
-            Tuple<bool, bool> outcome;
-            try { outcome = await pending.ConfigureAwait(true); }
-            finally
-            {
-                lock (_inFlight)
-                {
-                    Task<Tuple<bool, bool>> current;
-                    if (_inFlight.TryGetValue(identity, out current) &&
-                        ReferenceEquals(current, pending) && pending.IsCompleted)
-                        _inFlight.Remove(identity);
-                }
-            }
-            // recheck after confirmation: tightening to LocalOnly or
-            // replacing the custom endpoint in another host while the
-            // dialog was open must win over the click, and a remember
-            // approval must not resurrect one the tightening revoked.
-            PrivacyMode modeAfter = SettingsManager.Instance.Settings.Privacy;
-            string identityAfter = ApprovalIdentity(provider.Info.Id,
-                SettingsManager.Instance.Settings, pinnedEndpoint);
-            if (modeAfter == PrivacyMode.LocalOnly ||
-                SessionEpoch != epochAtDialog ||
-                !string.Equals(identityAfter, computedIdentity,
-                    StringComparison.Ordinal))
-            {
-                throw new OmnixException(ErrorCode.PRIVACY_BLOCKED,
-                    Localization.Strings.T("S.Privacy.LocalOnlyBlocked").Replace("{0}", provider.Info.DisplayName),
-                    "PrivacyMode=LocalOnly after confirmation; requested provider=" + provider.Info.Id,
-                    "Switch to a local AI provider (Ollama / LM Studio / loopback Custom) or change Privacy Mode in Settings.");
-            }
-            if (outcome == null || !outcome.Item1)
-            {
-                throw new OmnixException(ErrorCode.PRIVACY_BLOCKED,
-                    "You declined sending this request to " + provider.Info.DisplayName + ".",
-                    "PrivacyMode=AskBeforeSending; user declined.",
-                    "Use a local AI provider, or change Privacy Mode in Settings.");
-            }
-            return outcome.Item2;
-        }
-
-        private async Task<Tuple<bool, bool>> ConfirmOnceAsync(
-            IProviderAdapter provider, string identity,
-            CancellationToken ct)
-        {
-            Tuple<bool, bool> result;
-            using (UserWaitClock.Measure())
-                result = await CloudConfirmationCallback(provider.Info.DisplayName, ct).ConfigureAwait(true);
-            bool allowed = result != null && result.Item1;
-            bool remember = result != null && result.Item2;
-            if (allowed && remember)
-            {
-                lock (_sessionApproved) _sessionApproved.Add(identity);
-            }
-            if (allowed)
-                Logger.Gateway("PrivacyGate: cloud send approved (rememberSession=" + remember + ")");
-            return Tuple.Create(allowed, allowed && remember);
-        }
-
         // Approval identity: provider + model + normalized endpoint +
         // dialect + account (key fingerprint, never the key). The old
         // provider-only identity carried a session approval across a
@@ -290,240 +400,60 @@ namespace OMNIX.Core.AiGateway
                 .ConfigureAwait(false);
         }
 
-        // Fresh adapter for probe/vision checks: Configure mutates
+        // Probes use CreateRequestInstance (below): Configure mutates
         // adapter state, and the registry instance may be the pinned
         // adapter of a running chat request — reconfiguring it from
-        // a background probe swapped model/endpoint mid-request.
-        private static IProviderAdapter FreshAdapter(string providerId)
-        {
-            try { return new ProviderRegistry().Get(providerId); }
-            catch { return null; }
-        }
+        // a background probe swapped model/endpoint mid-request,
+        // while a brand-new registry lost the composed adapter.
 
-        private async Task ProbeLocalProviderAsync(IProviderAdapter p)
+        private async Task ProbeLocalProviderAsync(IProviderAdapter provider)
         {
-            // One catalog request serves hint + availability.
             var sw = Stopwatch.StartNew();
             RuntimeDiagnosticJournal.Event("local_probe", null, "start",
-                null, null, "provider=" + p.Info.Id);
+                null, null, "provider=" + provider.Info.Id);
             bool ok = false;
             try
             {
-                    var creds = BuildCredentials(p.Info.Id);
-                    p = FreshAdapter(p.Info.Id) ?? p;
+                    // One catalog request on a fresh instance serves
+                    // hint + availability inside the 2s budget.
+                    var p = _registry.CreateRequestInstance(provider.Info.Id) ?? provider;
+                    var creds = BuildCredentials(provider.Info.Id);
                     p.Configure(creds);
                     using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2)))
                     {
-                        // ONE catalog request in the 2s deadline, on
-                        // the fresh adapter; hint from same reply.
                         var models = await p.ListModelsAsync(cts.Token).ConfigureAwait(false);
-                        _registry.SetLocalModelHint(p.Info.Id,
-                            models != null && models.Count > 0 ? models[0] : null);
                         ok = models != null && models.Count > 0;
-                        _registry.SetLocalAvailability(p.Info.Id, ok);
+                        if (ok) _registry.SetLocalModelHint(p.Info.Id, models[0]);
+                        else _registry.SetLocalModelHint(p.Info.Id, null);
+                        _registry.SetLocalAvailability(provider.Info.Id, ok);
                         if (_health != null)
                         {
-                            // Record under the selected local model
-                            // key routing checks; provider-only state
-                            // never gated the selected model.
-                            string localModel = LocalModel(p.Info.Id);
-                            if (ok) _health.RecordSuccess(p.Info.Id, localModel, sw.ElapsedMilliseconds);
-                            else _health.RecordFailure(p.Info.Id, localModel, ErrorCode.PROVIDER_ERROR);
+                            // Model-keyed, matching the state the
+                            // gateway consults: model-less probe state
+                            // never opened/cleared the real circuit.
+                            if (ok) _health.RecordSuccess(p.Info.Id, LocalModel(p.Info.Id), sw.ElapsedMilliseconds);
+                            else _health.RecordFailure(p.Info.Id, LocalModel(p.Info.Id), ErrorCode.PROVIDER_ERROR);
                         }
                     }
                     RuntimeDiagnosticJournal.Event("local_probe", null,
                         ok ? "available" : "no_models",
                         sw.ElapsedMilliseconds, null,
-                        "provider=" + p.Info.Id +
+                        "provider=" + provider.Info.Id +
                         "; models=" + (ok ? 1 : 0));
                 }
                 catch (OperationCanceledException)
                 {
                     // Failed refresh clears stale hint (net0137).
-                    _registry.SetLocalModelHint(p.Info.Id, null);
-                    _registry.SetLocalAvailability(p.Info.Id, false);
-                    if (_health != null) _health.RecordFailure(p.Info.Id, LocalModel(p.Info.Id), ErrorCode.TIMEOUT);
+                    _registry.SetLocalModelHint(provider.Info.Id, null);
+                    _registry.SetLocalAvailability(provider.Info.Id, false);
+                    if (_health != null) _health.RecordFailure(provider.Info.Id, LocalModel(provider.Info.Id), ErrorCode.TIMEOUT);
                 }
                 catch
                 {
-                    _registry.SetLocalModelHint(p.Info.Id, null);
-                    _registry.SetLocalAvailability(p.Info.Id, false);
-                    if (_health != null) _health.RecordFailure(p.Info.Id, LocalModel(p.Info.Id), ErrorCode.NETWORK_ERROR);
+                    _registry.SetLocalModelHint(provider.Info.Id, null);
+                    _registry.SetLocalAvailability(provider.Info.Id, false);
+                    if (_health != null) _health.RecordFailure(provider.Info.Id, LocalModel(provider.Info.Id), ErrorCode.NETWORK_ERROR);
                 }
-            }
-
-        public IProviderAdapter Resolve(string selectedProviderId, bool needsVision)
-        {
-            var settings = SettingsManager.Instance.Settings;
-
-            if (settings.Privacy == PrivacyMode.LocalOnly)
-            {
-                var selectedCustomLocal = ResolveSelectedLoopbackEndpoint(selectedProviderId, needsVision);
-                if (selectedCustomLocal != null) return selectedCustomLocal;
-
-                // No silent substitution: LocalOnly with a cloud (or
-                // unavailable local) selection must not quietly run a
-                // DIFFERENT local provider/model than the user picked
-                // (no automatic model switching). Only the selected
-                // local provider itself may serve the request.
-                var selectedLocal = _registry.Get(selectedProviderId);
-                if (selectedLocal != null &&
-                    selectedLocal.Info.Kind == ProviderKind.Local &&
-                    IsCompatibleAvailableLocal(selectedLocal, needsVision))
-                    return selectedLocal;
-
-                if (needsVision && AnyLocalAvailable())
-                {
-                    throw new OmnixException(ErrorCode.MODEL_ERROR,
-                        "Privacy Mode is Local Only, but no available local model is currently Vision-capable.",
-                        "ProviderRouter.Resolve: local providers are reachable, needsVision=true, none reports vision support.",
-                        "Load a multimodal local model in Ollama/LM Studio, test a Vision-capable loopback Custom endpoint, or use text-only context.");
-                }
-
-                throw new OmnixException(ErrorCode.PRIVACY_BLOCKED,
-                    Localization.Strings.T("S.Privacy.LocalOnlyBlocked").Replace("{0}",
-                        string.IsNullOrWhiteSpace(selectedProviderId)
-                            ? "cloud" : selectedProviderId),
-                    "PrivacyMode=LocalOnly and no compatible local AI is reachable.",
-                    "Start Ollama or LM Studio, configure a localhost Custom endpoint, or switch Privacy Mode in Settings.");
-            }
-
-            if (settings.PreferLocalWhenAvailable)
-            {
-                var local = ResolveAvailableLocal(settings.PreferredLocalProviderId, needsVision);
-                if (local != null)
-                {
-                    Logger.Gateway("ProviderRouter: using available local provider '" + local.Info.Id +
-                                   "' because PreferLocalWhenAvailable=true (needsVision=" + needsVision + ").");
-                    return local;
-                }
-            }
-
-            var chosen = _registry.Get(selectedProviderId);
-            if (chosen == null)
-                throw new OmnixException(ErrorCode.MODEL_ERROR,
-                    "Provider '" + selectedProviderId + "' is not registered.",
-                    "ProviderRouter.Resolve", "Pick a provider in Settings.");
-            return chosen;
-        }
-
-        private IProviderAdapter ResolveSelectedLoopbackEndpoint(string selectedProviderId, bool needsVision)
-        {
-            // Both endpoint-config providers: a loopback AgentRouter
-            // endpoint is Local after Configure exactly like Custom,
-            // but LocalOnly resolution only special-cased Custom, so
-            // the selected loopback AgentRouter was ignored in favour
-            // of another local provider or blocked outright.
-            string id = string.Equals(selectedProviderId, "custom",
-                    StringComparison.OrdinalIgnoreCase) ? "custom"
-                : string.Equals(selectedProviderId, "agentrouter",
-                    StringComparison.OrdinalIgnoreCase) ? "agentrouter"
-                : null;
-            if (id == null) return null;
-
-            var settings = SettingsManager.Instance.Settings;
-            var cp = settings.EndpointConfig(id);
-            if (cp == null || string.IsNullOrWhiteSpace(cp.BaseUrl)) return null;
-
-            Uri uri;
-            // Same loopback definition as EndpointPolicy.Classify
-            // (custom adapter/diagnostics already treat *.localhost
-            // and 127.0.0.2 as local): LocalOnly chat rejected a
-            // selected models.localhost endpoint Detect/Test had
-            // accepted as local, or silently fell back elsewhere.
-            if (!Uri.TryCreate(cp.BaseUrl, UriKind.Absolute, out uri) ||
-                Security.EndpointPolicy.Classify(uri.Host) !=
-                    Security.EndpointClass.Loopback)
-                return null;
-
-            // Gateway records endpoint-provider failures under
-            // HostKey(id, baseUrl)+model; the bare provider bucket
-            // is never written, so this gate was dead code.
-            string loopbackModel = LocalModel(id) ??
-                (cp != null ? cp.Model : null);
-            if (_health != null && _health.IsCircuitOpen(
-                    ProviderHealthTracker.HostKey(id, cp.BaseUrl),
-                    loopbackModel))
-                return null;
-
-            var custom = _registry.Get(id);
-            if (custom == null) return null;
-            custom.Configure(BuildCredentials(id));
-
-            if (needsVision && !custom.SupportsVisionNow())
-                throw new OmnixException(ErrorCode.MODEL_ERROR,
-                    "The selected localhost Custom provider has not been verified as Vision-capable.",
-                    "ProviderRouter.Resolve: loopback endpoint selected; needsVision=true; SupportsVisionNow=false.",
-                    "Choose a multimodal local model in Settings (Detect models, then Test model(s)), or send text-only context.");
-
-            Logger.Gateway("ProviderRouter: LocalOnly accepted selected loopback endpoint.");
-            return custom;
-        }
-
-        private IProviderAdapter ResolveAvailableLocal(string preferredId, bool needsVision)
-        {
-            var candidates = _registry.All
-                .Where(x => x.Info.Kind == ProviderKind.Local)
-                .Where(x => IsCompatibleAvailableLocal(x, needsVision))
-                .OrderBy(x => string.Equals(x.Info.Id, preferredId, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
-                .ThenBy(x => _health != null
-                    ? Math.Max(_health.GetRoutingPenalty(x.Info.Id, LocalModel(x.Info.Id)),
-                               _health.GetRoutingPenalty(x.Info.Id))
-                    : 0)
-                .ThenBy(x => x.Info.DisplayName ?? x.Info.Id, StringComparer.OrdinalIgnoreCase)
-                .ToList();
-
-            return candidates.FirstOrDefault();
-        }
-
-        private bool IsCompatibleAvailableLocal(IProviderAdapter provider, bool needsVision)
-        {
-            if (provider == null || provider.Info.Kind != ProviderKind.Local) return false;
-            if (!_registry.IsLocalAvailable(provider.Info.Id)) return false;
-            // A running local server with no model selected in
-            // OMNIX is not a usable route: resolving to it hijacked
-            // a valid selected cloud request (PreferLocal) or
-            // failed naming a provider the user never selected
-            // (LocalOnly), instead of falling through / privacy
-            // block. The detected hint is display-only.
-            if (string.IsNullOrWhiteSpace(LocalModel(provider.Info.Id)))
-                return false;
-            if (_health != null &&
-                (_health.IsCircuitOpen(provider.Info.Id, LocalModel(provider.Info.Id)) ||
-                 _health.IsCircuitOpen(provider.Info.Id))) return false;
-            if (!needsVision) return true;
-
-            try
-            {
-                var fresh = FreshAdapter(provider.Info.Id) ?? provider;
-                fresh.Configure(BuildCredentials(provider.Info.Id));
-                return fresh.SupportsVisionNow();
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        private string LocalModel(string providerId)
-        {
-            try
-            {
-                string model;
-                var models = SettingsManager.Instance.Settings.Models;
-                if (models != null && models.TryGetValue(providerId, out model) &&
-                    !string.IsNullOrWhiteSpace(model))
-                    return model;
-            }
-            catch { }
-            return null; // detected hint is display-only, never a selection
-        }
-
-        private bool AnyLocalAvailable()
-        {
-            foreach (var p in _registry.All.Where(x => x.Info.Kind == ProviderKind.Local))
-                if (_registry.IsLocalAvailable(p.Info.Id)) return true;
-            return false;
         }
 
         /// <summary>Fresh adapter instance for one request: registry
@@ -545,6 +475,140 @@ namespace OMNIX.Core.AiGateway
                 registered.GetType() != fresh.GetType())
                 return registered;
             return fresh ?? registered;
+        }
+
+        public IProviderAdapter Resolve(string selectedProviderId, bool needsVision)
+        {
+            var settings = SettingsManager.Instance.Settings;
+
+            if (settings.Privacy == PrivacyMode.LocalOnly)
+            {
+                // The selected provider stays selected: LocalOnly
+                // blocks a cloud selection, it never silently
+                // substitutes a different (local) provider/model.
+                var selectedCustomLocal = ResolveSelectedLoopbackEndpoint(selectedProviderId, needsVision);
+                if (selectedCustomLocal != null) return selectedCustomLocal;
+
+                var selected = _registry.Get(selectedProviderId);
+                // Endpoint-configured providers resolve as local ONLY
+                // via the loopback-verified path above: their Kind is
+                // derived from the last Configure, so a stale Local
+                // (previous loopback endpoint, now changed to cloud
+                // in Settings) must not pass this generic branch.
+                if (selected != null &&
+                    !IsEndpointConfigured(selected.Info.Id) &&
+                    selected.Info.Kind == ProviderKind.Local)
+                {
+                    if (needsVision)
+                    {
+                        selected.Configure(BuildCredentials(selected.Info.Id));
+                        if (!selected.SupportsVisionNow())
+                            throw new OmnixException(ErrorCode.MODEL_ERROR,
+                                "Privacy Mode is Local Only and the selected local model is not Vision-capable.",
+                                "ProviderRouter.Resolve: selected local provider, needsVision=true, SupportsVisionNow=false.",
+                                "Send text-only context, or load a multimodal model in the selected local provider and test it in Settings.");
+                    }
+                    return selected;
+                }
+
+                throw new OmnixException(ErrorCode.PRIVACY_BLOCKED,
+                    Localization.Strings.T("S.Privacy.LocalOnlyBlocked").Replace("{0}",
+                        string.IsNullOrWhiteSpace(selectedProviderId)
+                            ? "cloud" : selectedProviderId),
+                    "PrivacyMode=LocalOnly; selected provider is not local; nothing was sent and no substitute was used.",
+                    "The selected provider stays selected. Check Privacy Mode in Settings.");
+            }
+
+            // PreferLocalWhenAvailable must never substitute a different
+            // provider/model for the selected one (selected stays, no
+            // silent fallback): it only confirms an already-selected
+            // local provider. A cloud selection is honoured as-is.
+            if (settings.PreferLocalWhenAvailable)
+            {
+                var provider = _registry.Get(selectedProviderId);
+                if (provider != null &&
+                    provider.Info.Kind == ProviderKind.Local &&
+                    !string.IsNullOrWhiteSpace(LocalModel(provider.Info.Id)))
+                {
+                    var selectedLocal = provider;
+                    return selectedLocal;
+                }
+            }
+
+            var chosen = _registry.Get(selectedProviderId);
+            if (chosen == null)
+                throw new OmnixException(ErrorCode.MODEL_ERROR,
+                    "Provider '" + selectedProviderId + "' is not registered.",
+                    "ProviderRouter.Resolve", "Pick a provider in Settings.");
+            return chosen;
+        }
+
+        private static bool IsEndpointConfigured(string providerId)
+        {
+            return string.Equals(providerId, "custom",
+                       StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(providerId, "agentrouter",
+                       StringComparison.OrdinalIgnoreCase);
+        }
+
+        private IProviderAdapter ResolveSelectedLoopbackEndpoint(string selectedProviderId, bool needsVision)
+        {
+            // Both endpoint-configured providers: a loopback
+            // AgentRouter is as local as a loopback Custom, and the
+            // verdict comes from classifying the configured endpoint
+            // NOW, never from the adapter's mutable Kind (stale after
+            // an endpoint change, unset before first Configure).
+            string id = string.Equals(selectedProviderId, "custom",
+                    StringComparison.OrdinalIgnoreCase) ? "custom"
+                : string.Equals(selectedProviderId, "agentrouter",
+                    StringComparison.OrdinalIgnoreCase) ? "agentrouter"
+                : null;
+            if (id == null) return null;
+
+            var settings = SettingsManager.Instance.Settings;
+            var cp = settings.EndpointConfig(id);
+            if (cp == null || string.IsNullOrWhiteSpace(cp.BaseUrl)) return null;
+
+            Uri uri;
+            // Same loopback definition as EndpointPolicy.Classify
+            // (custom adapter/diagnostics already treat *.localhost
+            // and 127.0.0.2 as local): LocalOnly chat rejected a
+            // selected models.localhost endpoint Detect/Test had
+            // accepted as local, or silently fell back elsewhere.
+            if (!Uri.TryCreate(cp.BaseUrl, UriKind.Absolute, out uri) ||
+                EndpointPolicy.Classify(uri.Host) != EndpointClass.Loopback)
+                return null;
+
+            if (_health != null &&
+                _health.IsCircuitOpen(ProviderHealthTracker.HostKey(id, cp.BaseUrl)))
+                return null;
+
+            var custom = _registry.Get(id);
+            if (custom == null) return null;
+            custom.Configure(BuildCredentials(id));
+
+            if (needsVision && !custom.SupportsVisionNow())
+                throw new OmnixException(ErrorCode.MODEL_ERROR,
+                    "The selected localhost endpoint provider has not been verified as Vision-capable.",
+                    "ProviderRouter.Resolve: loopback endpoint selected; needsVision=true; SupportsVisionNow=false.",
+                    "Send text-only context, or load a multimodal model for the selected endpoint and test it in Settings (Detect models, then Test model(s)).");
+
+            Logger.Gateway("ProviderRouter: LocalOnly accepted selected loopback endpoint provider.");
+            return custom;
+        }
+
+        private string LocalModel(string providerId)
+        {
+            try
+            {
+                string model;
+                var models = SettingsManager.Instance.Settings.Models;
+                if (models != null && models.TryGetValue(providerId, out model) &&
+                    !string.IsNullOrWhiteSpace(model))
+                    return model;
+            }
+            catch { }
+            return null; // detected hint is display-only, never a selection
         }
 
         public ProviderCredentials BuildCredentials(string providerId)
@@ -597,6 +661,12 @@ namespace OMNIX.Core.AiGateway
                         creds.Model = cp != null ? cp.Model : null;
                     creds.ApiKey = SettingsManager.Instance.GetApiKey(providerId);
                     break;
+                default:
+                    // Never hand back empty credentials silently: an
+                    // unknown id is a settings/registry error and the
+                    // caller must hear about it, not send keyless.
+                    throw OmnixException.Model(
+                        "Provider '" + providerId + "' is not a known provider. Check the selected provider in Settings.");
             }
             return creds;
         }

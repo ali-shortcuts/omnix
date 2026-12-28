@@ -27,7 +27,30 @@ namespace OMNIX.Core.Localization
                     ? BuiltIn(key, fa) : value;
             };
             string text = label;
+            // An emitter with an empty middle segment
+            // ("repairing tool call ·  · at=...") rendered
+            // a doubled separator in the pane; an empty
+            // canonical segment is never exact target text.
+            while (text.Contains(" ·  · "))
+                text = text.Replace(" ·  · ", " · ");
 
+            // Canonical value segments right after their
+            // emitter prefix (load_skill auto/none/
+            // composition, context none): scoped to the
+            // prefix so a sheet/target named "none" or
+            // "auto" elsewhere stays exact.
+            text = ReplaceSegment(text, "load_skill · auto",
+                T("S.Activity.Skill") + " · " +
+                T("S.Activity.Auto"));
+            text = ReplaceSegment(text, "load_skill · none",
+                T("S.Activity.Skill") + " · " +
+                T("S.Activity.None"));
+            text = ReplaceSegment(text, "load_skill · composition",
+                T("S.Activity.Skill") + " · " +
+                T("S.Activity.Composition"));
+            text = ReplaceSegment(text, "context · none",
+                T("S.Activity.Context") + " · " +
+                T("S.Activity.None"));
             text = ReplacePrefix(text, "waiting for model",
                 T("S.Execution.Phase.Waiting"));
             text = ReplacePrefix(text, "context",
@@ -54,7 +77,7 @@ namespace OMNIX.Core.Localization
             text = ReplacePrefix(text, "retrying",
                 T("S.Activity.Retrying"));
             text = ReplacePrefix(text,
-                "alignment · execute now, no more listing",
+                "alignment \u00b7 execute now, no more listing",
                 T("S.Activity.AlignmentExecute"));
             text = ReplacePrefix(text, "repairing tool call",
                 T("S.Activity.RepairingToolCall"));
@@ -64,32 +87,82 @@ namespace OMNIX.Core.Localization
                 T("S.Activity.PlanRequired"));
             text = ReplacePrefix(text, "alignment",
                 T("S.Activity.Alignment"));
-            text = text.Replace(" · attempt ",
-                " · " + T("S.Activity.Attempt") + " ");
-            text = text.Replace(" · execute now, no more listing",
-                " · " + T("S.Activity.ExecuteNow"));
+            text = text.Replace(" \u00b7 attempt ",
+                " \u00b7 " + T("S.Activity.Attempt") + " ");
+            text = ReplaceSegment(text,
+                "execute now, no more listing",
+                T("S.Activity.ExecuteNow"));
+            text = ReplaceSegment(text, "raw XML",
+                T("S.Activity.RawXml"));
+            // Before the generic " · next " rule below,
+            // which left the exact tool name behind.
+            text = ReplaceSegment(text, "next build_database",
+                T("S.Activity.NextBuild"));
+            // Confirmation label puts the template fallback
+            // BEFORE the stages segment ("build_database ·
+            // custom · 5 stages · sheets"); the trailing
+            // custom rule below never saw it. Scoped to the
+            // canonical prefix + stages so a sheet named
+            // "custom" elsewhere stays exact.
+            text = System.Text.RegularExpressions.Regex.Replace(text,
+                @"^build_database · custom(?= · \d+ stages(?: · |$))",
+                "build_database · " + T("S.Activity.Custom"));
+            // Canonical build label starts "build_database ·"
+            // <template> · at=database / <n> stages (template
+            // id stays exact); only the "building database"
+            // wording localized before. A bare tool-phase
+            // label ("build_database · preview") is the exact
+            // tool name and must not be rewritten.
+            if (text.StartsWith("build_database · ",
+                    StringComparison.Ordinal) &&
+                (text.Contains(" · at=database") ||
+                 System.Text.RegularExpressions.Regex.IsMatch(
+                     text, @" · \d+ stages( · |$)")))
+                text = T("S.Activity.BuildingDatabase") +
+                    text.Substring("build_database".Length);
 
             text = text.Replace(" · round ",
                 " · " + T("S.Activity.Round") + " ");
             text = text.Replace(" · next ",
                 " · " + T("S.Activity.Next") + " ");
-            text = text.Replace(" · building database",
-                " · " + T("S.Activity.BuildingDatabase"));
+            // Whole segment only: free-text stage/target
+            // segments ("building databases") were corrupted
+            // by the boundary-less replace, exactly the class
+            // the phase-suffix code below already fixed.
+            text = ReplaceSegment(text, "building database",
+                T("S.Activity.BuildingDatabase"));
             text = System.Text.RegularExpressions.Regex.Replace(text,
                 @"(?<=\d) stages(?=$| · )",
                 " " + T("S.Activity.Stages"));
+            // Plan label's trailing template fallback
+            // ("plan · 5 stages · custom") stayed English;
+            // scoped to the stages segment so a sheet or
+            // target named "custom" stays exact.
+            text = System.Text.RegularExpressions.Regex.Replace(text,
+                @"(?<=\d+ (?:stages|مرحله) · )custom$",
+                T("S.Activity.Custom"));
+            // Leading canonical segment: a label that STARTS
+            // with tool=/ribbon= stayed English in the fa pane
+            // (only the mid-label " \u00b7 tool=" form localized).
+            if (text.StartsWith("tool=", StringComparison.Ordinal))
+                text = T("S.Activity.Tool") + "=" +
+                    text.Substring("tool=".Length);
+            else if (text.StartsWith("ribbon=",
+                         StringComparison.Ordinal))
+                text = T("S.Activity.Ribbon") + "=" +
+                    text.Substring("ribbon=".Length);
             text = text.Replace(" · tool=",
                 " · " + T("S.Activity.Tool") + "=");
             text = text.Replace(" · ribbon=",
                 " · " + T("S.Activity.Ribbon") + "=");
-            text = text.Replace(" · action=apply",
-                " · " + T("S.Activity.Action") + "=" +
+            text = ReplaceSegment(text, "action=apply",
+                T("S.Activity.Action") + "=" +
                 T("S.Activity.Apply"));
-            text = text.Replace(" · action=verify",
-                " · " + T("S.Activity.Action") + "=" +
+            text = ReplaceSegment(text, "action=verify",
+                T("S.Activity.Action") + "=" +
                 T("S.Activity.Verify"));
-            text = text.Replace(" · action=repair",
-                " · " + T("S.Activity.Action") + "=" +
+            text = ReplaceSegment(text, "action=repair",
+                T("S.Activity.Action") + "=" +
                 T("S.Activity.Repair"));
             // Tool lifecycle phase suffix (ChatView appends it so
             // inspect/preview/complete of the same tool are distinct
@@ -145,7 +218,48 @@ namespace OMNIX.Core.Localization
                     {
                         string scoped = ScopeWord(seg.Substring(0, eq), fa);
                         if (scoped != null)
-                            segments[i] = scoped + seg.Substring(eq);
+                        {
+                            string rest = seg.Substring(eq);
+                            // evidence=provider=x / evidence=
+                            // error=CODE: the inner canonical
+                            // key stayed English in fa.
+                            if (seg.Substring(0, eq) == "evidence" &&
+                                rest.Length > 1)
+                            {
+                                int innerEq = rest.IndexOf('=', 1);
+                                if (innerEq > 1)
+                                {
+                                    string innerKey =
+                                        rest.Substring(1, innerEq - 1);
+                                    string inner = ScopeWord(
+                                        innerKey, fa);
+                                    if (inner != null)
+                                        // The inner VALUE too:
+                                        // evidence=finish=length
+                                        // localized only the key
+                                        // and left "length" (and
+                                        // model=none, images=True,
+                                        // detail=...) in English.
+                                        // ScopeValue passes exact
+                                        // tool/provider/error-code
+                                        // values through untouched.
+                                        rest = "=" + inner + "=" +
+                                            ScopeValue(innerKey,
+                                                rest.Substring(
+                                                    innerEq + 1), fa);
+                                }
+                            }
+                            // Canonical VALUES of detail=/
+                            // category=/finish=/images=/
+                            // model=none stayed English
+                            // tokens in the fa pane.
+                            string scopeKey = seg.Substring(0, eq);
+                            if (rest.Length > 1 &&
+                                scopeKey != "evidence")
+                                rest = "=" + ScopeValue(scopeKey,
+                                    rest.Substring(1), fa);
+                            segments[i] = scoped + rest;
+                        }
                     }
                 }
             }
@@ -228,7 +342,9 @@ namespace OMNIX.Core.Localization
                 if (fa) value = value.Replace('.', '٫');
                 return value + sec;
             }
-            int totalSeconds = (int)span.TotalSeconds;
+            // long, not int: a huge span overflowed the cast
+            // and rendered a negative minute label.
+            long totalSeconds = (long)span.TotalSeconds;
             if (totalSeconds >= 3600)
                 return (totalSeconds / 3600) + ":" +
                     ((totalSeconds % 3600) / 60).ToString("00",
@@ -334,11 +450,11 @@ namespace OMNIX.Core.Localization
                 case "text_protocol_call": return fa ? "فراخوان ابزار متنی" : "text tool call";
                 case "malformed_arguments": return fa ? "آرگومان ابزار خراب بود" : "malformed tool arguments";
                 case "show_tool": return fa ? "نمایش ابزار در روبان" : "show the ribbon tool";
-                case "user_decision": return fa ? "تصمیم کاربر" : "user decision";
-                case "transient_failure": return fa ? "خطای گذرای ارائه‌دهنده" : "transient provider failure";
-                case "no_model_selected": return fa ? "مدلی انتخاب نشده" : "no model selected";
-                case "raw_tool_xml_unparsed": return fa ? "فراخوان متنی ابزار خوانده نشد" : "text tool call could not be read";
-                case "discovery_loop": return fa ? "حلقه جستجو بدون پیشرفت" : "discovery loop without progress";
+                case "user_decision": return fa ? "\u062a\u0635\u0645\u06cc\u0645 \u06a9\u0627\u0631\u0628\u0631" : "user decision";
+                case "transient_failure": return fa ? "\u062e\u0637\u0627\u06cc \u06af\u0630\u0631\u0627\u06cc \u0627\u0631\u0627\u0626\u0647\u200c\u062f\u0647\u0646\u062f\u0647" : "transient provider failure";
+                case "no_model_selected": return fa ? "\u0645\u062f\u0644\u06cc \u0627\u0646\u062a\u062e\u0627\u0628 \u0646\u0634\u062f\u0647" : "no model selected";
+                case "raw_tool_xml_unparsed": return fa ? "\u0641\u0631\u0627\u062e\u0648\u0627\u0646 \u0645\u062a\u0646\u06cc \u0627\u0628\u0632\u0627\u0631 \u062e\u0648\u0627\u0646\u062f\u0647 \u0646\u0634\u062f" : "text tool call could not be read";
+                case "discovery_loop": return fa ? "\u062d\u0644\u0642\u0647 \u06a9\u0634\u0641 \u0628\u062f\u0648\u0646 \u0627\u062c\u0631\u0627" : "discovery loop, nothing executed";
                 default: return token.Replace('_', ' ');
             }
         }
@@ -361,7 +477,91 @@ namespace OMNIX.Core.Localization
                 case "repairTurns": return fa ? "دور اصلاح" : "repair rounds";
                 case "successfulWrites": return fa ? "نوشتن موفق" : "writes ok";
                 case "failedWrites": return fa ? "نوشتن ناموفق" : "writes failed";
+                case "model": return fa ? "مدل" : "model";
+                case "provider": return fa ? "ارائه‌دهنده" : "provider";
+                case "images": return fa ? "تصویر" : "images";
+                case "retry_after_seconds": return fa ? "تلاش دوباره پس از (ثانیه)" : "retry after (seconds)";
+                case "discovery": return fa ? "کشف" : "discovery";
+                case "tool": return fa ? "ابزار" : "tool";
+                case "category": return fa ? "دسته" : "category";
+                case "boundSeconds":
+                    return fa ? "سقف انتظار (ثانیه)" : "bound (seconds)";
+                case "stallSeconds":
+                    return fa ? "توقف جریان (ثانیه)" : "stall (seconds)";
                 default: return null;
+            }
+        }
+
+        // Canonical evidence values (detail/category/finish
+        // tokens, booleans, model=none): fa wording for the
+        // known tokens, readable spacing otherwise; exact
+        // ids/codes (provider, tool, error) never reach here.
+        private static string ScopeValue(string key, string value,
+            bool fa)
+        {
+            if (!fa) return value;
+            switch (key)
+            {
+                case "images":
+                case "nativeTools":
+                    if (value == "True") return "بله";
+                    if (value == "False") return "خیر";
+                    return value;
+                case "model":
+                    return value == "none" ? "هیچ‌کدام" : value;
+                case "detail":
+                    switch (value)
+                    {
+                        case "invalid_json":
+                            return "JSON نامعتبر";
+                        case "arguments_too_large":
+                            return "آرگومان‌ها خیلی بزرگ";
+                        case "arguments_not_json_object":
+                            return "آرگومان‌ها شیء JSON نیست";
+                        case "provider_native_arguments_malformed":
+                            return "آرگومان بومی ارائه‌دهنده خراب";
+                        default: return value.Replace('_', ' ');
+                    }
+                case "category":
+                    switch (value)
+                    {
+                        case "circuit_open":
+                            return "ارائه‌دهنده موقتاً بسته";
+                        case "provider_unavailable":
+                            return "ارائه‌دهنده در دسترس نیست";
+                        case "provider_timeout":
+                            return "مهلت ارائه‌دهنده تمام شد";
+                        case "transport_failure":
+                            return "خطای انتقال";
+                        case "invalid_response":
+                        case "embedded_error":
+                            return "پاسخ نامعتبر";
+                        case "empty_response":
+                            return "پاسخ خالی";
+                        case "stream_truncated":
+                            return "جریان بریده شد";
+                        case "unexpected_html_response":
+                            return "پاسخ HTML غیرمنتظره";
+                        case "invalid_api_key_format":
+                            return "قالب کلید API نامعتبر";
+                        case "native_tools_unsupported":
+                            return "ابزار بومی پشتیبانی نمی‌شود";
+                        default: return value.Replace('_', ' ');
+                    }
+                case "finish":
+                    switch (value)
+                    {
+                        case "length": return "بریده شد (طول)";
+                        case "stop": return "پایان عادی";
+                        case "content_filter":
+                            return "فیلتر محتوا";
+                        case "tool_calls": return "فراخوان ابزار";
+                        case "error": return "خطا";
+                        case "eof_unverified":
+                            return "پایان جریان تأیید نشد";
+                        default: return value.Replace('_', ' ');
+                    }
+                default: return value;
             }
         }
 
@@ -398,7 +598,7 @@ namespace OMNIX.Core.Localization
                 case "S.Activity.AlignmentExecute": return fa ? "هم‌راستایی · همین حالا اجرا کن، فهرست‌کردن بس است" : "alignment · execute now, no more listing";
                 case "S.Activity.RepairingToolCall": return fa ? "اصلاح فراخوان ابزار" : "repairing tool call";
                 case "S.Activity.ReadingModelReply": return fa ? "خواندن پاسخ مدل" : "reading model reply";
-                case "S.Activity.PlanRequired": return fa ? "برنامه لازم است" : "plan required";
+                case "S.Activity.PlanRequired": return fa ? "برنامه اجرا لازم است" : "plan required";
                 case "S.Activity.Settings": return fa ? "تنظیمات" : "Settings";
                 case "S.Activity.Retrying": return fa ? "تلاش دوباره" : "Retrying";
                 case "S.Activity.ReadingReply": return fa ? "خواندن پاسخ مدل" : "Reading model reply";
@@ -407,6 +607,19 @@ namespace OMNIX.Core.Localization
                 case "S.Activity.ExecuteNow": return fa ? "همین حالا اجرا کن، فهرست‌کردن بس است" : "execute now, no more listing";
                 case "S.Activity.At": return fa ? "در" : "at";
                 case "S.Activity.Why": return fa ? "برای" : "why";
+                case "S.Activity.RawXml":
+                    return fa ? "XML خام" : "raw XML";
+                case "S.Activity.NextBuild":
+                    return fa ? "بعدی: ساخت دیتابیس"
+                        : "next: building database";
+                case "S.Activity.Auto":
+                    return fa ? "خودکار" : "auto";
+                case "S.Activity.None":
+                    return fa ? "هیچ‌کدام" : "none";
+                case "S.Activity.Composition":
+                    return fa ? "ترکیبی" : "composition";
+                case "S.Activity.Custom":
+                    return fa ? "سفارشی" : "custom";
                 default: return key;
             }
         }
@@ -425,6 +638,14 @@ namespace OMNIX.Core.Localization
         private static string ReplaceSegment(string text, string token,
             string replacement)
         {
+            // Leading segment too: a label STARTING with
+            // "building database"/"action=apply" stayed
+            // English in the fa pane (only mid/last matched),
+            // same class as leading tool=/ribbon=.
+            if (text == token) return replacement;
+            if (text.StartsWith(token + " · ",
+                    StringComparison.Ordinal))
+                return replacement + text.Substring(token.Length);
             string needle = " · " + token;
             int at = 0;
             while ((at = text.IndexOf(needle, at, StringComparison.Ordinal)) >= 0)
