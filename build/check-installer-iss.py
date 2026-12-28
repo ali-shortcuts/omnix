@@ -1052,8 +1052,99 @@ def check_code(lines, label):
         fail("[%s] LogHelperOutput callback signature changed" % label)
 
 
+def log_suppression_problems(text):
+    """Post-sweep logging must not recreate LocalAppData\\OMNIX.
+
+    VerifyUninstallComplete runs AFTER the final LocalAppData sweep in
+    usPostUninstall, and its schtasks probe logs helper output via
+    RunBoundedTool -> LogHelperOutput -> InstallLog (whose
+    ForceDirectories + install-debug.log write, and InstallBugEvent's
+    omnix-bugs.json, recreate the swept tree as residue). The fix is a
+    one-way InstallLogSuppressed flag: declared global, guarded at the
+    entry of every log writer that can recreate the tree, set exactly
+    once immediately before the LocalAppData sweep, never cleared.
+    Returns a list of problems (empty = pin holds); factored out so
+    the caller can run negative controls on mutated text.
+    """
+    problems = []
+    if "InstallLogSuppressed: Boolean;" not in text:
+        problems.append("InstallLogSuppressed global not declared")
+    if "InstallLogSuppressed := False" in text:
+        problems.append("InstallLogSuppressed is cleared somewhere; "
+                        "suppression after the final sweep is one-way")
+    assign = "InstallLogSuppressed := True;"
+    sweep = ("if not RemoveTreeWithRetry("
+             "ExpandConstant('{localappdata}') + '\\OMNIX') then")
+    if text.count(assign) != 1:
+        problems.append("%r appears %d time(s), need exactly 1 (set "
+                        "immediately before the LocalAppData sweep)"
+                        % (assign, text.count(assign)))
+    elif sweep not in text:
+        problems.append("LocalAppData sweep %r not found" % sweep)
+    else:
+        assign_at = text.index(assign)
+        sweep_at = text.index(sweep)
+        if assign_at > sweep_at:
+            problems.append("InstallLogSuppressed is set AFTER the "
+                            "LocalAppData sweep; post-sweep logging "
+                            "(VerifyUninstallComplete schtasks probe) "
+                            "would recreate LocalAppData OMNIX logs")
+        elif text[assign_at + len(assign):sweep_at].strip():
+            problems.append("InstallLogSuppressed is not set "
+                            "immediately before the LocalAppData "
+                            "sweep (code between assignment and sweep "
+                            "could log into the swept tree)")
+        verify_at = text.rfind("VerifyUninstallComplete();")
+        if verify_at < sweep_at:
+            problems.append("VerifyUninstallComplete() call not found "
+                            "after the LocalAppData sweep")
+    guard = "if InstallLogSuppressed then exit;"
+    for proc in ("InstallBugEvent", "InstallLog", "InstallStage",
+                 "WritePreManagedEvidence"):
+        start = text.find("procedure %s(" % proc)
+        if start < 0:
+            problems.append("procedure %s not found" % proc)
+            continue
+        ends = [at for at in (text.find("\nprocedure ", start + 1),
+                              text.find("\nfunction ", start + 1))
+                if at >= 0]
+        body = text[start:min(ends) if ends else len(text)]
+        if guard not in body:
+            problems.append("%s lacks the %r entry guard; it can "
+                            "recreate LocalAppData OMNIX logs after "
+                            "the final sweep" % (proc, guard))
+            continue
+        for writer in ("ForceDirectories(", "InstallerLogDir()",
+                       "SaveStringToFile("):
+            if writer in body and body.index(guard) > body.index(writer):
+                problems.append("%s guard comes after %s; suppression "
+                                "must exit before any log write"
+                                % (proc, writer))
+    return problems
+
+
 def check_uninstall_completeness():
     text = INSTALLER.read_text(encoding="utf-8", errors="replace")
+    for problem in log_suppression_problems(text):
+        fail("uninstall log suppression: %s" % problem)
+    # Negative controls: each mutation reintroduces the post-sweep
+    # recreation bug, so the pin must report it; a pin that stays
+    # green on these is decoration.
+    assign = "InstallLogSuppressed := True;"
+    sweep = ("if not RemoveTreeWithRetry("
+             "ExpandConstant('{localappdata}') + '\\OMNIX') then")
+    mutations = [
+        ("assignment deleted", text.replace(assign, "", 1)),
+        ("entry guard deleted",
+         text.replace("if InstallLogSuppressed then exit;", "", 1)),
+        ("assignment moved after the sweep",
+         text.replace(assign, "", 1).replace(
+             sweep, sweep + "\n    " + assign, 1)),
+    ]
+    for label, mutated in mutations:
+        if mutated == text or not log_suppression_problems(mutated):
+            fail("uninstall log suppression: negative control %r was "
+                 "not detected" % label)
     required = [
         # [UninstallDelete] trees
         # usPostUninstall second-chance sweeps

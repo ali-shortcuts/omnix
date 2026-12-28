@@ -36,7 +36,15 @@ every tools/*.ps1 and build/*.ps1 for
     including the negative form `... == null`, which asserts the
     member/type must NOT exist;
   * PowerShell-direct [OMNIX.Core.X]::Method(args) / ::Member and
-    New-Object 'OMNIX.Core.X' -ArgumentList @(...) arity.
+    New-Object 'OMNIX.Core.X' -ArgumentList @(...) arity;
+  * casts of a member declared IReadOnlyList/IReadOnlyCollection/
+    IReadOnlyDictionary (or ReadOnly*) to a mutable collection type
+    (IList/List/IDictionary/...): that compiles, then throws
+    "Collection is read-only" at runtime when the product returns a
+    genuine read-only view -- ProviderRegistry.All (AsReadOnly) broke
+    tools/privacy-acceptance.ps1 exactly this way on CI while every
+    compile-only check stayed green. Compose through the private
+    backing field by reflection, or copy, instead.
 
 It deliberately does not type-check argument types: arity + existence
 + visibility is the drift class that broke CI, and it can be checked
@@ -238,6 +246,8 @@ class TypeInfo(object):
         self.methods = {}        # name -> [(visibility, (lo, hi))]
         self.ctors = []          # [(visibility, (lo, hi))]
         self.members = {}        # property/field/enum -> visibility
+        self.member_types = {}   # property/field -> declared type text
+        self.method_return_types = {}  # method -> {return type text}
         self.nested = {}         # name -> TypeInfo
 
     @property
@@ -310,6 +320,18 @@ class SourceIndex(object):
             if name in t.nested:
                 return t.nested[name].visibility
         return None
+
+    def member_type(self, info, name):
+        for t in [info] + self.bases_of(info):
+            if name in t.member_types:
+                return t.member_types[name]
+        return None
+
+    def method_return_types(self, info, name):
+        out = set()
+        for t in [info] + self.bases_of(info):
+            out |= t.method_return_types.get(name, set())
+        return out
 
     def bcl_member(self, info, name):
         """True if name is inherited from a BCL base of info (or of an
@@ -474,6 +496,9 @@ def index_members(index, info, text, start, end):
                     info.ctors.append((visibility, param_arity(params)))
                 elif before_name or info.kind == "interface":
                     info.add_method(name, visibility, param_arity(params))
+                    if before_name:
+                        info.method_return_types.setdefault(
+                            name, set()).add(before_name)
             # Skip body / ; / => ... ;
             i = skip_member_tail(text, close, end)
         elif tail in ("{", "=>"):
@@ -481,6 +506,7 @@ def index_members(index, info, text, start, end):
                 # Property (or indexer 'this[...]': name is the type).
                 if name != "this":
                     info.members.setdefault(name, visibility)
+                    info.member_types.setdefault(name, before_name)
             i = skip_member_tail(text, m.end() - len(tail), end)
         else:  # '=' or ';' -> field (possibly several declarators)
             semi = text.find(";", i, end)
@@ -791,6 +817,7 @@ class EmbeddedScan(object):
                               "in src/" % ns)
         self.collect_local_types()
         self.collect_var_types()
+        self.check_readonly_casts()
         self.check_reflection()
         self.check_constructions()
         self.check_calls_and_members()
@@ -889,6 +916,87 @@ class EmbeddedScan(object):
                 info, rest = self.resolve_dotted(value)
                 if info is not None and not rest:
                     self.type_vars[vm.group(1)] = info
+
+    def check_readonly_casts(self):
+        """Flag `x.Member as IList<...>` / `(List<...>)x.Member` (and
+        the method-call form) when Member is declared with a
+        read-only collection type in src/. It compiles -- the cast
+        target is an interface the runtime object may implement --
+        then Add/indexer-set throws "Collection is read-only" when
+        the product returns AsReadOnly()/a read-only wrapper, which
+        is exactly how ProviderRegistry.All broke the privacy
+        acceptance harness on CI. The fix is composing through the
+        private backing field by reflection (the workspace harness
+        pattern) or copying into a new list, never weakening the
+        product's read-only view."""
+        mutable = (r"(?:System\.Collections\.Generic\.)?"
+                   r"(?:IList|ICollection|IDictionary|ISet|List|"
+                   r"Dictionary|HashSet|SortedList|Queue|Stack)")
+        patterns = [
+            # expr.Member as IList<...>   /   expr.Method() as IList<...>
+            re.compile(r"\b(?P<lhs>%s(?:\.%s)+)(?P<call>\s*\(\s*\))?"
+                       r"\s+as\s+%s\s*<" % (IDENT, IDENT, mutable)),
+            # (List<...>)expr.Member   /   (IList<...>)expr.Method()
+            re.compile(r"\(\s*%s\s*<[^(){};]*>\s*\)\s*\(?\s*"
+                       r"(?P<lhs>%s(?:\.%s)+)(?P<call>\s*\(\s*\))?"
+                       % (mutable, IDENT, IDENT)),
+        ]
+        readonly = re.compile(
+            r"\b(?:IReadOnlyList|IReadOnlyCollection|"
+            r"IReadOnlyDictionary|IReadOnlySet|ReadOnlyCollection|"
+            r"ReadOnlyDictionary)\s*<")
+        for pat in patterns:
+            for m in pat.finditer(self.text):
+                parts = m.group("lhs").split(".")
+                info = self.var_types.get(parts[0])
+                if info is None:
+                    info = self.resolve_simple(parts[0])
+                if info is None:
+                    continue
+                # Walk intermediate members by their declared type.
+                ok = True
+                for member in parts[1:-1]:
+                    declared = self.index.member_type(info, member)
+                    if not declared:
+                        ok = False
+                        break
+                    base = re.search(r"(%s)\s*(?:<.*>)?$" % IDENT,
+                                     declared.strip())
+                    nxt = self.resolve_simple(base.group(1)) \
+                        if base else None
+                    if nxt is None:
+                        cands = self.index.by_name.get(
+                            base.group(1), []) if base else []
+                        nxt = cands[0] if len(cands) == 1 else None
+                    if nxt is None:
+                        ok = False
+                        break
+                    info = nxt
+                if not ok:
+                    continue
+                member = parts[-1]
+                if m.group("call"):
+                    declared_types = self.index.method_return_types(
+                        info, member)
+                else:
+                    declared = self.index.member_type(info, member)
+                    declared_types = {declared} if declared else set()
+                stats["checks"] += 1
+                self.checked_refs.append(
+                    "%s.%s (read-only cast)" % (info.name, member))
+                for declared in declared_types:
+                    if readonly.search(declared or ""):
+                        self.fail(
+                            m.start(),
+                            "%s.%s is declared %s in src/ but the "
+                            "script casts it to a mutable collection "
+                            "(%s); mutating the read-only view throws "
+                            "\"Collection is read-only\" at runtime "
+                            "-- compose through the private backing "
+                            "field by reflection or copy it instead"
+                            % (info.fq, member, declared.strip(),
+                               m.group(0).strip()))
+                        break
 
     def check_reflection(self):
         text = self.text
@@ -1425,6 +1533,27 @@ def self_test():
          "System.Reflection.BindingFlags.Static | "
          "System.Reflection.BindingFlags.NonPublic); } }",
          False, "ambiguous name-only GetMethod over overloads"),
+        ("using OMNIX.Core.AiGateway;\nclass H { void M() { "
+         "var registry = new ProviderRegistry(); "
+         "var mutable = registry.All as "
+         "System.Collections.Generic.IList<IProviderAdapter>; "
+         "mutable.Add(null); } }",
+         False, "read-only All cast to IList (the CI break)"),
+        ("using OMNIX.Core.AiGateway;\nclass H { void M() { "
+         "var registry = new ProviderRegistry(); "
+         "var mutable = (System.Collections.Generic.List"
+         "<IProviderAdapter>)registry.All; mutable.Add(null); } }",
+         False, "read-only All direct-cast to List"),
+        ("using OMNIX.Core.AiGateway;\nclass H { void M() { "
+         "var registry = new ProviderRegistry(); "
+         "var mutable = (System.Collections.Generic.List"
+         "<IProviderAdapter>)typeof(ProviderRegistry)"
+         ".GetField(\"_providers\", System.Reflection.BindingFlags"
+         ".NonPublic | System.Reflection.BindingFlags.Instance)"
+         ".GetValue(registry); mutable.Add(null); "
+         "var copy = new System.Collections.Generic.List"
+         "<IProviderAdapter>(registry.All); } }",
+         True, "backing-field composition + copy of read-only All"),
         ("using OMNIX.Core.AiGateway;\nusing System.Threading;\nclass H { void M() { "
          "var x = typeof(ProviderDiagnostics).GetMethod(\"DetectModelsCoreAsync\", "
          "System.Reflection.BindingFlags.Static | "

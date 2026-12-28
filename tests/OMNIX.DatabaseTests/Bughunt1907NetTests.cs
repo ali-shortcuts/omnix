@@ -179,6 +179,64 @@ public static class Bughunt1907NetTests
                   builtinRegistry.CreateRequestInstance("custom"),
                   builtinRegistry.Get("custom")),
             "v02: CreateRequestInstance preserves composed adapter, freshens built-in");
+        // ProviderRegistry.All is a deliberate read-only view: the
+        // privacy acceptance harness cast it to IList and Added its
+        // fakes, throwing "Collection is read-only" on CI. Pin the
+        // view read-only (harnesses compose via the backing list),
+        // and pin BuildCredentials for a composed adapter: it must
+        // hand over the selected model instead of rejecting the
+        // composed id as unknown (which silently turned every
+        // privacy-acceptance fake scenario into "no model
+        // selected"), while an id the registry does not hold still
+        // throws loudly.
+        var allView = builtinRegistry.All as IList<IProviderAdapter>;
+        bool allAddThrew = false;
+        try { if (allView != null) allView.Add(fixtureAdapter); }
+        catch (NotSupportedException) { allAddThrew = true; }
+        check(allView != null && allView.IsReadOnly && allAddThrew,
+            "v02: ProviderRegistry.All is a read-only view");
+        var composedRegistry = new ProviderRegistry();
+        var composedProviders = (List<IProviderAdapter>)typeof(ProviderRegistry)
+            .GetField("_providers",
+                System.Reflection.BindingFlags.NonPublic |
+                System.Reflection.BindingFlags.Instance)
+            .GetValue(composedRegistry);
+        composedProviders.Add(new FixtureCustomAdapter("composed-fixture"));
+        var liveSettings = SettingsManager.Instance.Settings;
+        string priorComposedModel = null;
+        bool hadComposedModel = liveSettings.Models != null &&
+            liveSettings.Models.TryGetValue("composed-fixture",
+                out priorComposedModel);
+        if (liveSettings.Models == null)
+            liveSettings.Models = new Dictionary<string, string>();
+        liveSettings.Models["composed-fixture"] = "fixture-model";
+        bool composedCredsOk = false;
+        bool unknownCredsThrew = false;
+        try
+        {
+            var composedCreds = new ProviderRouter(composedRegistry)
+                .BuildCredentials("composed-fixture");
+            composedCredsOk = composedCreds != null &&
+                composedCreds.Model == "fixture-model" &&
+                string.IsNullOrEmpty(composedCreds.ApiKey) &&
+                string.IsNullOrEmpty(composedCreds.BaseUrl);
+            try
+            {
+                new ProviderRouter(composedRegistry)
+                    .BuildCredentials("no-such-provider");
+            }
+            catch (Exception) { unknownCredsThrew = true; }
+        }
+        finally
+        {
+            if (hadComposedModel)
+                liveSettings.Models["composed-fixture"] =
+                    priorComposedModel;
+            else
+                liveSettings.Models.Remove("composed-fixture");
+        }
+        check(composedCredsOk && unknownCredsThrew,
+            "v02: BuildCredentials serves composed adapter, rejects unknown id");
 
         // ---- Pending provider/model leaks ----
         var settings = new OmnixSettings { SelectedProviderId = "groq" };
@@ -296,13 +354,16 @@ public static class Bughunt1907NetTests
 
     private sealed class FixtureCustomAdapter : IProviderAdapter
     {
+        private readonly string _id;
+        public FixtureCustomAdapter() : this("custom") { }
+        public FixtureCustomAdapter(string id) { _id = id; }
         public ProviderInfo Info
         {
             get
             {
                 return new ProviderInfo
                 {
-                    Id = "custom", DisplayName = "Fixture",
+                    Id = _id, DisplayName = "Fixture",
                     Kind = ProviderKind.Cloud, Vision = VisionSupport.No
                 };
             }

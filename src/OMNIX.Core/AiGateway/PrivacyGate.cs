@@ -662,6 +662,15 @@ namespace OMNIX.Core.AiGateway
                     creds.ApiKey = SettingsManager.Instance.GetApiKey(providerId);
                     break;
                 default:
+                    // A deliberately composed registry (fixture /
+                    // embedder adapter, the same composition
+                    // CreateRequestInstance and FreshInstance
+                    // preserve) carries its own endpoint/key
+                    // handling in the adapter: hand it the selected
+                    // model and no invented key/URL. Resolve already
+                    // refused ids the registry does not hold.
+                    if (_registry.Get(providerId) != null)
+                        break;
                     // Never hand back empty credentials silently: an
                     // unknown id is a settings/registry error and the
                     // caller must hear about it, not send keyless.

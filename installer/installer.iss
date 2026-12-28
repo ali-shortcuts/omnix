@@ -223,6 +223,14 @@ var
   OfficeReopenWarned: Boolean;
   InstallSessionId: String;
   InstallRotationCount: Integer;
+  { Set once, immediately before the final LocalAppData sweep in
+    usPostUninstall, and never cleared: after that sweep any log
+    write recreates LocalAppData OMNIX logs (install-debug.log /
+    omnix-bugs.json) as uninstall residue. VerifyUninstallComplete
+    runs after the sweep and its schtasks probe logs helper output
+    via RunBoundedTool -> LogHelperOutput -> InstallLog, so every
+    log writer must no-op once this is True. }
+  InstallLogSuppressed: Boolean;
   RegSnapshot: TStringList;
   ProbeImageName: String;
   ProbeFound: Boolean;
@@ -566,6 +574,7 @@ procedure InstallBugEvent(const Line: String);
 var LogDir, EventsFile, SafeLine: String; EventsSize: Int64;
   EventsRotationFailed: Boolean;
 begin
+  if InstallLogSuppressed then exit;
   try
     LogDir := InstallerLogDir();
     ForceDirectories(LogDir);
@@ -624,6 +633,7 @@ var
   LogDir, Full: String;
   LogSize: Int64;
 begin
+  if InstallLogSuppressed then exit;
   try
     LogDir := InstallerLogDir();
     ForceDirectories(LogDir);
@@ -650,6 +660,7 @@ end;
 procedure InstallStage(const Stage: String);
 var LogDir: String;
 begin
+  if InstallLogSuppressed then exit;
   { No timestamp prefix: workflow commands only parse at line start. }
   try
     LogDir := InstallerLogDir();
@@ -1318,6 +1329,7 @@ procedure WritePreManagedEvidence(const Outcome: String;
   const TrustExit, VerifyExit: Integer);
 var LogDir, HostsJson, Json: String; I: Integer;
 begin
+  if InstallLogSuppressed then exit;
   try
     LogDir := InstallerLogDir();
     ForceDirectories(LogDir);
@@ -6467,7 +6479,12 @@ begin
       Residue := Residue + ProfileDir +
         '\AppData OMNIX (unsafe USERPROFILE base, not swept)' + #13#10;
     { LocalAppData last: InstallLog writes there, so nothing may log
-      after this sweep or it recreates the folder. }
+      after this sweep or it recreates the folder. Suppress logging
+      first: VerifyUninstallComplete below probes the maintenance
+      task via RunBoundedTool, whose helper output (and launch-error
+      path) logs through InstallLog and would recreate
+      LocalAppData OMNIX logs as residue after a clean sweep. }
+    InstallLogSuppressed := True;
     if not RemoveTreeWithRetry(ExpandConstant('{localappdata}') + '\OMNIX') then
       Residue := Residue + ExpandConstant('{localappdata}') + '\OMNIX' + #13#10;
     if Residue <> '' then
