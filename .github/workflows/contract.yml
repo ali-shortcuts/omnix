@@ -48,6 +48,14 @@ jobs:
         if: matrix.half == 1
         shell: pwsh
         run: ./build/contract-gates.ps1
+      - name: Acceptance-script API gate (mutation-tested)
+        if: matrix.half == 1
+        shell: pwsh
+        run: |
+          python build/check-acceptance-scripts.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python build/check-acceptance-scripts.py --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Enforce real-evidence release contract
         if: matrix.half == 0
