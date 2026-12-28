@@ -166,6 +166,19 @@ public static class Bughunt1907NetTests
                       .FreshInstance("custom"),
                   new ProviderRegistry().Get("custom")),
             "round9: FreshInstance preserves composed adapter, freshens built-in");
+        // PinFreshInstance goes through CreateRequestInstance, not
+        // FreshInstance: switch-by-id there discarded the composed
+        // fixture and sent ResponsiveGatewayRegression to the real
+        // endpoint (CI head 56d8655). Same guard must hold, and a
+        // built-in adapter must still be freshened per request.
+        var builtinRegistry = new ProviderRegistry();
+        check(object.ReferenceEquals(
+                  fixtureRegistry.CreateRequestInstance("custom"),
+                  fixtureAdapter) &&
+              !object.ReferenceEquals(
+                  builtinRegistry.CreateRequestInstance("custom"),
+                  builtinRegistry.Get("custom")),
+            "v02: CreateRequestInstance preserves composed adapter, freshens built-in");
 
         // ---- Pending provider/model leaks ----
         var settings = new OmnixSettings { SelectedProviderId = "groq" };

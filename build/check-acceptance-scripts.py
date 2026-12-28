@@ -967,6 +967,20 @@ class EmbeddedScan(object):
                 self.fail(m.start(), "reflection %s(\"%s\") on %s -- no "
                           "such member in src/" %
                           (m.group("kind"), name, info.fq))
+            elif (not negative and m.group("kind") == "GetMethod" and
+                  len(self.index.method_ranges(
+                      info, name, public_only=False)) > 1 and
+                  "new[]" not in text[open_paren:close] and
+                  "Type[]" not in text[open_paren:close]):
+                # Name-only GetMethod over overloads throws
+                # AmbiguousMatchException at runtime (provider
+                # diagnostics DetectModelsCoreAsync 3/4-arg).
+                self.fail(m.start(), "reflection GetMethod(\"%s\") on %s "
+                          "is ambiguous (%d overloads) -- pin parameter "
+                          "types" % (name, info.fq,
+                                     len(self.index.method_ranges(
+                                         info, name,
+                                         public_only=False))))
 
     def check_constructions(self):
         text = self.text
@@ -1406,6 +1420,18 @@ def self_test():
          False, "removed namespace"),
         ("class H { void M() { var x = new OMNIX.Core.Agent.ExecutionPlan(1, 2); } }",
          False, "constructor arity drift"),
+        ("using OMNIX.Core.AiGateway;\nclass H { void M() { "
+         "var x = typeof(ProviderDiagnostics).GetMethod(\"DetectModelsCoreAsync\", "
+         "System.Reflection.BindingFlags.Static | "
+         "System.Reflection.BindingFlags.NonPublic); } }",
+         False, "ambiguous name-only GetMethod over overloads"),
+        ("using OMNIX.Core.AiGateway;\nusing System.Threading;\nclass H { void M() { "
+         "var x = typeof(ProviderDiagnostics).GetMethod(\"DetectModelsCoreAsync\", "
+         "System.Reflection.BindingFlags.Static | "
+         "System.Reflection.BindingFlags.NonPublic, null, "
+         "new[] { typeof(IProviderAdapter), typeof(ProviderCredentials), "
+         "typeof(CancellationToken) }, null); } }",
+         True, "parameter-type-pinned GetMethod"),
     ]
     failures = 0
     for code, should_pass, label in cases:

@@ -5290,7 +5290,7 @@ begin
     if FileExists(ExpandConstant('{app}') + '\payload-manifest.txt') then
       RunSetupPowerShell('-NoProfile -NonInteractive -Command "$keep = @(Get-Content -LiteralPath ''' +
         ExpandConstant('{app}') + '\payload-manifest.txt''); Get-ChildItem -LiteralPath ''' +
-        ExpandConstant('{app}') + ''' -File | Where-Object { $keep -notcontains $_.Name -and $_.Name -notlike ''unins*'' -and $_.Name -ne ''payload-manifest.txt'' } | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force; Write-Output (''STALE_PAYLOAD_REMOVED: '' + $_.Name) }"',
+        ExpandConstant('{app}') + ''' -File | Where-Object { $keep -notcontains $_.Name -and $_.Name -notlike ''unins*'' -and $_.Name -ne ''payload-manifest.txt'' -and $_.Name -notlike ''*.pending.txt*'' } | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force; Write-Output (''STALE_PAYLOAD_REMOVED: '' + $_.Name) }"',
         ResultCode);
 
     if not AllOk then RestoreRegistrations();

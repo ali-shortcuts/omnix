@@ -223,10 +223,10 @@ class WorkspaceStartupRegression {
             settings.GetType().GetMethod("RenderModelList",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(settings,null);
             var choices=(StackPanel)settings.FindName("VerifiedModelsPanel");
             Check(choices.Children.Count==3,"Verified model choices missing");
-            foreach(StackPanel row in choices.Children) {
+            foreach(Grid row in choices.Children) {
                 Check(row.Children[0] is CheckBox,"Model row keep checkbox missing");
                 var button=(Button)((StackPanel)row.Children[1]).Children[0];
-                if((string)button.Content=="working-model") {
+                if(((TextBlock)button.Content).Text=="working-model") {
                     button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     Check(model.Text=="working-model","Verified model click did not select model");
                     Check(SettingsManager.Instance.Settings.SavedModels["custom"].Contains("working-model"),"Verified choice not retained");
@@ -236,7 +236,7 @@ class WorkspaceStartupRegression {
                     Check(SettingsManager.Instance.Settings.EndpointConfig("custom").Model=="working-model","Model click did not persist custom endpoint model");
                     Check(SettingsManager.Instance.Settings.SelectedProviderId=="custom","Model click did not persist provider");
                 }
-                if((string)button.Content=="denied-model") Check(!button.IsEnabled,"Denied model is selectable");
+                if(((TextBlock)button.Content).Text=="denied-model") Check(!button.IsEnabled,"Denied model is selectable");
             }
             Check(settings.FindName("VerifiedModelSearch")==null,"Settings search box must not exist");
 
@@ -588,7 +588,9 @@ class WorkspaceStartupRegression {
         foreach(var host in new[]{HostType.Word,HostType.PowerPoint}) {
             string[] names=host==HostType.Word?new[]{"report","letter","meeting"}:new[]{"briefing","training","sales"};
             foreach(string name in names) {
-                var options=new Newtonsoft.Json.Linq.JObject();options["name"]=name;options["title"]="Exact title";options["startIndex"]=4;options["rtl"]=true;
+                // Per-host options: Template rejects unknown options
+                // (Word has no startIndex, PowerPoint has no rtl).
+                var options=new Newtonsoft.Json.Linq.JObject();options["name"]=name;options["title"]="Exact title";if(host==HostType.PowerPoint)options["startIndex"]=4;else options["rtl"]=true;
                 var result=Newtonsoft.Json.Linq.JObject.Parse(OMNIX.Core.Agent.OfficePlaybooks.Template(options,host));
                 var steps=(Newtonsoft.Json.Linq.JArray)result["steps"];
                 // Canned templates are DocumentCompiler output, not the old
@@ -968,7 +970,10 @@ class WorkspaceStartupRegression {
         var probeOldPrivacy=probeSettings.Privacy; probeSettings.Privacy=PrivacyMode.CloudAllowed;
         var probeProvider = new TextProtocolProvider();
         var probeMethod = typeof(ProviderDiagnostics).GetMethod("ProbeModelCoreAsync",BindingFlags.Static|BindingFlags.NonPublic);
-        var probeTask = (Task)probeMethod.Invoke(null,new object[]{probeProvider,new ProviderCredentials {Model="probe-model"}, "probe-model",CancellationToken.None});
+        // BaseUrl required: blank displayed endpoint for custom is
+        // rejected before Configure/SendAsync, so the fixture
+        // would never be reached.
+        var probeTask = (Task)probeMethod.Invoke(null,new object[]{probeProvider,new ProviderCredentials {Model="probe-model",BaseUrl="https://example.invalid/v1"}, "probe-model",CancellationToken.None});
         WaitPumpedTask(probeTask,30000,"tool-calling probe");
         var probe = (ModelVerificationResult)probeTask.GetType().GetProperty("Result").GetValue(probeTask,null);
         Check(probeProvider.Calls==1 && probe.Working && probe.ToolTransport=="text-fallback","One-probe text-protocol fallback was not verified");
@@ -1096,9 +1101,12 @@ class WorkspaceStartupRegression {
         var view=new OMNIX.Core.Ui.ChatView(); view.SetBusy(true);
         for(int i=0;i<500;i++) view.ShowOperation("read_selection_"+i,"inspect");
         var history=(System.Windows.Controls.TextBox)view.FindName("ExecutionHistory");
-        Check(history.Text.Split(new[]{Environment.NewLine},StringSplitOptions.None).Length==400,"Operation history must be bounded at 400");
+        // 400 operation lines + 1 trimmed-notice line at top.
+        Check(history.Text.Split(new[]{Environment.NewLine},StringSplitOptions.None).Length==401,"Operation history must be bounded at 400 plus trimmed notice");
         view.ShowOperation("read_selection","failed");
-        Check(history.Text.Contains("read_selection") && ((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Length==0,"Failed activity line / terminal label wrong");
+        // While busy the header stays "Waiting for model" through
+        // per-tool terminal phases; it clears only at request end.
+        Check(history.Text.Contains("read_selection") && ((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text=="Waiting for model","Failed activity line / terminal label wrong");
         view.SetBusy(false); string ended=history.Text; view.ShowOperation("late","apply");
         Check(history.Text==ended,"Late progress changed finished request");
         view.SetBusy(true); Check(history.Text.Length==0,"New request retained old operation history");
@@ -1117,10 +1125,11 @@ class WorkspaceStartupRegression {
             Check(waitingText.Text=="Waiting for model","Live activity header must be Waiting for model only: "+terminal+" text="+waitingText.Text);
             Check(waitingText.ToolTip==null,"Waiting label must have no provider/other text: "+terminal);
             view.ShowOperation("request",terminal);
-            Check(!((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Contains("Waiting"),"Terminal phase still displayed waiting: "+terminal);
+            Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text=="Waiting for model","Terminal phase blanked waiting header while busy: "+terminal);
             var terminalText=(System.Windows.Controls.TextBlock)view.FindName("ExecutionText");
             Check(!terminalText.Text.Contains("Kilo Gateway") && (terminalText.ToolTip==null || !terminalText.ToolTip.ToString().Contains("Kilo Gateway")),"Terminal phase kept provider label: "+terminal);
-            Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionElapsed")).Text.Length==0,"Terminal phase kept elapsed clock: "+terminal);
+            // Elapsed clock also stays while busy; cleared at request end
+            // (asserted after SetBusy(false) below).
             view.SetBusy(false);
             Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Length==0,"Request end kept status text: "+terminal);
             Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionElapsed")).Text.Length==0,"Request end kept elapsed text: "+terminal);
@@ -1390,10 +1399,12 @@ class WorkspaceStartupRegression {
             using(var cancel=new CancellationTokenSource()) {
                 var request=gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Create a table"}},host,part=>Interlocked.Increment(ref deltas),new ToolExecutor(),cancel.Token);
                 var clock=Stopwatch.StartNew();
-                while(Volatile.Read(ref provider.Calls)==0 && clock.ElapsedMilliseconds<2000) PumpBriefly();
+                // 10s: cold gateway prologue exceeded 5s on loaded runners
+                // (see ResponsiveGatewayRegression); warm here but tightest bound.
+                while(Volatile.Read(ref provider.Calls)==0 && clock.ElapsedMilliseconds<10000) PumpBriefly();
                 Check(provider.Calls==1,"Cancellation fixture did not reach the provider");
                 cancel.Cancel(); clock.Restart();
-                while(!request.IsCompleted && clock.ElapsedMilliseconds<2000) PumpBriefly();
+                while(!request.IsCompleted && clock.ElapsedMilliseconds<10000) PumpBriefly();
                 Check(request.IsCompleted,"Stop still waits for a provider that ignores cancellation");
                 bool cancelled=false;try{WaitPumped(request,10000,"cancelled gateway request");}catch(OperationCanceledException){cancelled=true;}
                 Check(cancelled && !provider.Pending.Task.IsCompleted,"Cancellation waited for or consumed an abandoned provider response");

@@ -464,8 +464,15 @@ foreach ($pair in @(@('Excel','Excel.Application'), @('Word','Word.Application')
     $job = Start-Job -ScriptBlock {
         param($script, $hostName, $version)
         $env:OMNIX_VERIFY_JOB = '1'
-        & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned `
-            -File $script -HostNames $hostName -ExpectedVersion $version
+        # Omit -ExpectedVersion when empty: PS 5.1 drops empty
+        # native args, leaving a dangling parameter name.
+        if ([string]::IsNullOrEmpty($version)) {
+            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned `
+                -File $script -HostNames $hostName
+        } else {
+            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned `
+                -File $script -HostNames $hostName -ExpectedVersion $version
+        }
         Write-Output "OMNIX_VERIFY_EXIT=$LASTEXITCODE"
     } -ArgumentList $scriptPath, $pair[0], $ExpectedVersion
     $done = Wait-Job $job -Timeout 120

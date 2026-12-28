@@ -1089,6 +1089,18 @@ namespace OMNIX.Core.AiGateway
                                 innerCt =>
                                 {
                                     return provider.SendAsync(req, part => {
+                                    // Abandoned-round deltas must never
+                                    // reach the UI: after Stop/timeout
+                                    // deltasOpen closes (finally below)
+                                    // and roundToken cancels, but an
+                                    // uncooperative provider can still
+                                    // invoke this closure late. The
+                                    // retry phase report already had
+                                    // this guard; the delta itself did
+                                    // not (UncooperativeCancellation).
+                                    if (Volatile.Read(ref deltasOpen) != 1 ||
+                                        roundToken.IsCancellationRequested)
+                                        return;
                                     if (progress.Observe(part))
                                         toolExecutor?.ReportRequestPhase("first_token", "round=" + (round + 1),
                                             "thinking · round " + (round + 1) + " · at=provider · why=streaming_reply");

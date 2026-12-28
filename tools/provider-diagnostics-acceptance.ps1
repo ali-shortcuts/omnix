@@ -75,8 +75,13 @@ public sealed class DiagnosticAdapter : IProviderAdapter
 
 public static class ProviderDiagnosticsHarness
 {
+    // Pin parameter types: DetectModelsCoreAsync has 3-arg and
+    // 4-arg overloads; name-only GetMethod throws
+    // AmbiguousMatchException in this static initializer.
     private static readonly MethodInfo DetectCore = typeof(ProviderDiagnostics).GetMethod(
-        "DetectModelsCoreAsync", BindingFlags.Static | BindingFlags.NonPublic);
+        "DetectModelsCoreAsync", BindingFlags.Static | BindingFlags.NonPublic,
+        null, new[] { typeof(IProviderAdapter), typeof(ProviderCredentials),
+            typeof(CancellationToken) }, null);
     private static readonly MethodInfo ProbeCore = typeof(ProviderDiagnostics).GetMethod(
         "ProbeModelCoreAsync", BindingFlags.Static | BindingFlags.NonPublic);
 

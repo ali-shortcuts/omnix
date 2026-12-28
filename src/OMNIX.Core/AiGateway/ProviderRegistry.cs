@@ -236,10 +236,24 @@ namespace OMNIX.Core.AiGateway
                 case "lmstudio": fresh = new LmStudioAdapter(); break;
                 default:
                     var preset = ProviderPresets.Get(shared.Info.Id);
-                    if (preset == null) return null;
+                    // Unknown id: only a composed registry can hold
+                    // it (fixture/embedder) -- use it as resolved
+                    // instead of dropping to null.
+                    if (preset == null) return shared;
                     fresh = new CompatiblePresetAdapter(preset);
                     break;
             }
+            // A registry whose adapter for this id is NOT the
+            // built-in type was deliberately composed that way
+            // (fixture/test registries, embedders): switching by
+            // id alone swapped in the real network adapter and
+            // sent harness requests to the real endpoint
+            // (ResponsiveGatewayRegression network error, CI
+            // head 56d8655). Same guard as
+            // ProviderRouter.FreshInstance: only the built-in
+            // adapter gets a fresh instance; a composed adapter
+            // is used exactly as resolved.
+            if (shared.GetType() != fresh.GetType()) return shared;
             var from = shared.Info;
             var to = fresh.Info;
             to.DisplayName = from.DisplayName;
