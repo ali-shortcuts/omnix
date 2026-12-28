@@ -188,6 +188,9 @@ public static class BughuntFix6UiTests
                 "OriginalFilename", "SW_HIDE",
                 "HELPER_TIMEOUT", "InstalledVersionIsNewer",
                 "SnapshotRegistrations", "RestoreRegistrations",
+                "VerifyResultCode <> 21",
+                "STALE_PAYLOAD_SWEEP_WITHHELD",
+                "RaiseException('pending manifest write failed')",
                 "payload-manifest.txt", "OMNIX-Update",
                 "blocked_downgrade", "CustomMessage('CloseOfficeToUpdate')") &&
             !iss.Contains("commonpf"),
@@ -207,7 +210,9 @@ public static class BughuntFix6UiTests
             "fix6: maintenance respects disabled/other install, mutex");
         string task = ReadSource("build/install-maintenance-task.ps1");
         check(Has(task, "OMNIX-Maintenance-Task", "settingsOk",
-                "triggerUserOk"),
+                "triggerUserOk",
+                "(& $testUser ([string]$_.UserId))") &&
+            !task.Contains("-eq $bareCurrent"),
             "fix6: task mutex + settings/trigger readback");
         string pkg = ReadSource("build/package.ps1");
         check(Has(pkg, "AllowDirtyTree", "AllowMissingCertificate",
@@ -218,7 +223,7 @@ public static class BughuntFix6UiTests
             !theme.Contains("DispatcherTimer"),
             "fix6: theme event-driven, no forever poll");
         string ws = ReadSource("src/OMNIX.Core/Ui/Views/WorkspaceView.xaml.cs");
-        check(Has(ws, "_referenceTimer") &&
+        check(Has(ws, "_referenceDebounce") &&
             !ws.Contains("Contains(\"\\u067E\\u0627\\u06CC\\u0627\\u0646\")"),
             "fix6: Reference debounce + exact end marker");
     }

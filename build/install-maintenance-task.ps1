@@ -335,10 +335,15 @@ try {
             }).Count -gt 0)
         $settingsOk = ([string]$created.Settings.MultipleInstances -eq 'IgnoreNew') -and
             ([string]$created.Settings.ExecutionTimeLimit -eq 'PT5M')
+        # Same $testUser predicate as $logonTrigger: qualified,
+        # bare and SID forms all read back in the wild. The old
+        # inline form referenced $bareCurrent, which was never
+        # defined -- under Set-StrictMode that threw (after the
+        # task had already registered) whenever the trigger
+        # UserId was not the exact qualified $currentUser.
         $triggerUserOk = (@($created.Triggers | Where-Object {
             $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' -and
-            ([string]$_.UserId -eq $currentUser -or
-             ([string]$_.UserId -split '\\')[-1] -eq $bareCurrent)
+            (& $testUser ([string]$_.UserId))
         }).Count -gt 0)
         $report.Pass = [bool]($report.Registered -and $report.ActionBoundToInstalledScanner -and
             $limited -and $executeOk -and $enabledOk -and $currentUserScoped -and $logonTrigger -and

@@ -914,7 +914,10 @@ begin
       /NAME:0 or /NAME:1; normalize the colon of THIS switch
       to '=' so the exact matches below see both spellings. }
     if Pos('/' + Name + ':', P) = 1 then
-      P[Length(Name) + 2] := '=';
+      { Copy-concat, not P[...] := '=': string index assignment is
+        unproven in Inno Pascal Script (only occurrence was here). }
+      P := Copy(P, 1, Length(Name) + 1) + '=' +
+        Copy(P, Length(Name) + 3, Length(P));
     { Only a bare switch or an explicit true value is consent:
       /ALLOW...=0, =false or =no is a deployment script WITHHOLDING
       consent and must never authorize the download/downgrade.
@@ -4055,6 +4058,7 @@ function SaveLinesAtomic(const Path: String;
   Lines: TStringList): Boolean;
 var
   Content: AnsiString;
+  Line: String;
   I, J: Integer;
 begin
   Result := False;
@@ -4068,11 +4072,14 @@ begin
   Content := '';
   for I := 0 to Lines.Count - 1 do
   begin
-    for J := 1 to Length(Lines[I]) do
-      if (Ord(Lines[I][J]) > 127) or
-         ((Ord(Lines[I][J]) < 32) and
-          (Lines[I][J] <> #9)) or
-         (Ord(Lines[I][J]) = 127) then
+    { Extract first: chained Lines[I][J] indexing is unproven in
+      Inno Pascal Script (only occurrence was here). }
+    Line := Lines[I];
+    for J := 1 to Length(Line) do
+      if (Ord(Line[J]) > 127) or
+         ((Ord(Line[J]) < 32) and
+          (Line[J] <> #9)) or
+         (Ord(Line[J]) = 127) then
         exit;
     if Length(Content) + Length(Lines[I]) + 2 >
        1048576 then
@@ -4906,7 +4913,7 @@ begin
         if not SavePayloadManifest(ExpandConstant('{app}') +
              '\OMNIX-payload-manifest.pending.txt',
              PreviousPayloadFiles) then
-          raise Exception.Create('pending manifest write failed');
+          RaiseException('pending manifest write failed');
       except
         InstallLog('WARNING: pending payload manifest could not be persisted; sweep continues in memory.');
       end;
@@ -5298,14 +5305,31 @@ begin
       does not must not linger runnable. package.ps1 stages
       payload-manifest.txt listing exactly this payload; anything
       else in the install folder (except uninstaller + manifest
-      itself) is removed. No manifest = no sweep (fail safe). }
+      itself) is removed. No manifest = no sweep (fail safe).
+      Identity floor mirrors ManifestHasOmnixIdentity: an empty/
+      corrupt/truncated manifest made $keep empty and the sweep
+      deleted every payload file [Files] had just installed,
+      after verification, with the helper result ignored. }
     if FileExists(ExpandConstant('{app}') + '\payload-manifest.txt') then
-      RunSetupPowerShell('-NoProfile -NonInteractive -Command "$keep = @(Get-Content -LiteralPath ''' +
-        ExpandConstant('{app}') + '\payload-manifest.txt''); Get-ChildItem -LiteralPath ''' +
+    begin
+      if not RunSetupPowerShell('-NoProfile -NonInteractive -Command "$keep = @(Get-Content -LiteralPath ''' +
+        ExpandConstant('{app}') + '\payload-manifest.txt''); if ($keep.Count -lt 12 -or $keep -notcontains ''OMNIX.Core.dll'' -or $keep -notcontains ''OMNIX-payload-manifest.txt'' -or -not ($keep -contains ''OMNIX.Excel.dll'' -or $keep -contains ''OMNIX.Word.dll'' -or $keep -contains ''OMNIX.PowerPoint.dll'' -or $keep -contains ''OMNIX.Excel.vsto'' -or $keep -contains ''OMNIX.Word.vsto'' -or $keep -contains ''OMNIX.PowerPoint.vsto'')) { Write-Output ''STALE_PAYLOAD_SWEEP_WITHHELD: payload manifest identity check failed''; exit 0 }; Get-ChildItem -LiteralPath ''' +
         ExpandConstant('{app}') + ''' -File | Where-Object { $keep -notcontains $_.Name -and $_.Name -notlike ''unins*'' -and $_.Name -ne ''payload-manifest.txt'' -and $_.Name -notlike ''*.pending.txt*'' } | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force; Write-Output (''STALE_PAYLOAD_REMOVED: '' + $_.Name) }"',
-        ResultCode);
+        ResultCode) then
+        InstallLog('WARNING: stale payload sweep helper did not run; stale files may remain.');
+    end;
 
-    if not AllOk then RestoreRegistrations();
+    { Verify 21 = payload identity + registration shape proven,
+      host did not connect. The trust-pending branch above keeps
+      registration for exactly this code; rolling it back here
+      (deployment succeeded, connect failed) left files + logon
+      task installed with registration deleted -- and the task
+      re-registers at logon anyway. Keep registration, still
+      report verification failure (exit 10). Verify only runs
+      when registration/maintenance/task already passed, so 21
+      cannot mask those failures. }
+    if (not AllOk) and (VerifyResultCode <> 21) then
+      RestoreRegistrations();
     InstallStage('PostInstallHelpersDone allOk=' + B2S(AllOk) + ' trustPending=' + B2S(InstallTrustPending) +
       ' registrationOk=' + B2S(RegistrationOk) + ' maintenanceOk=' + B2S(MaintenanceOk) +
       ' taskInstalled=' + B2S(MaintenanceTaskInstalled) + ' deploymentOk=' + B2S(DeploymentOk) +

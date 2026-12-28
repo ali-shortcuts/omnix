@@ -25,8 +25,12 @@ This gate simulates the two ISCC stages that produced those failures:
    begin/end/try balance, brace-comment nesting (a {constant} inside
    a { } comment ends it early), line-initial '#' (ISPP directive),
    non-ASCII [Code] string literals (SaveStringToFile is AnsiString),
-   unknown (typo'd) support functions, and use-before-declaration
-   (Pascal Script has no forward declarations here).
+   unknown (typo'd) support functions, use-before-declaration
+   (Pascal Script has no forward declarations here), and Delphi
+   constructs ROPS never had (raise/Exception.Create aborted ISCC
+   at installer.iss:4909; Assigned/FreeAndNil/inherited/overload/
+   goto/classes/units/with/Abort/Exit(value)/for..in/on..do/...),
+   with negative + positive controls run on every invocation.
 
 3. Prefixed Inno constants and CustomMessages: {code:Fn} must name a
    declared function Fn(Param: String): String, {%ENV} must be on
@@ -353,6 +357,147 @@ FORBIDDEN_CALLS = {
     "inttohex64": "not registered in Inno Pascal Script; use Format",
     "strtoint": "not registered in Inno Pascal Script; use StrToIntDef",
 }
+# Delphi/Object Pascal constructs Inno Pascal Script (ROPS) does not
+# have at all. `raise Exception.Create(...)` aborted ISCC at
+# installer.iss:4909 ("Unknown identifier 'raise'") in the v0.2 CI
+# round where every earlier step was green: the call-site scan above
+# never sees a statement keyword, and `.Create(` is a method call it
+# skips. Scan stripped [Code] (strings/comments blanked, so the
+# PowerShell '$_.Exception.Message' literal and prose comments do
+# not match) for the whole class, not just the one token that bit.
+FORBIDDEN_PASCAL_TOKENS = {
+    "raise": "no raise statement in Inno Pascal Script; "
+             "use RaiseException('message')",
+    "exception": "no Exception class in Inno Pascal Script; "
+                 "use RaiseException('message') / GetExceptionMessage",
+    "assigned": "Delphi Assigned() is not registered; compare to nil",
+    "freeandnil": "Delphi FreeAndNil is not registered; "
+                  "Free then assign nil",
+    "inherited": "no class inheritance in Inno Pascal Script",
+    "overload": "no routine overloading in Inno Pascal Script",
+    "goto": "no goto/label in Inno Pascal Script",
+    "label": "no goto/label in Inno Pascal Script",
+    "constructor": "no user classes/constructors in Inno Pascal Script",
+    "destructor": "no user classes/destructors in Inno Pascal Script",
+    "property": "no user class properties in Inno Pascal Script",
+    "tobject": "no TObject in Inno Pascal Script",
+    "uses": "no units/uses clause in Inno Pascal Script",
+    "unit": "no units in Inno Pascal Script",
+    "class": "no user classes in Inno Pascal Script",
+    "interface": "no interface section/types in Inno Pascal Script",
+    "implementation": "no implementation section in Inno Pascal Script",
+    "initialization": "no initialization section in Inno Pascal Script",
+    "finalization": "no finalization section in Inno Pascal Script",
+    "virtual": "no virtual methods in Inno Pascal Script",
+    "override": "no method overriding in Inno Pascal Script",
+    "abstract": "no abstract methods in Inno Pascal Script",
+    "published": "no visibility sections in Inno Pascal Script",
+    "private": "no visibility sections in Inno Pascal Script",
+    "protected": "no visibility sections in Inno Pascal Script",
+    "public": "no visibility sections in Inno Pascal Script",
+    "with": "no with statement in Inno Pascal Script; qualify members",
+    "abort": "Delphi Abort/EAbort not registered; use RaiseException",
+    "self": "no Self in Inno Pascal Script (no user classes)",
+    "threadvar": "no threadvar in Inno Pascal Script",
+    "resourcestring": "no resourcestring in Inno Pascal Script; "
+                      "use [CustomMessages]",
+    "forward": "no forward declarations relied on here; "
+               "declare routines before use",
+}
+# Multi-token Delphi-isms a single-token scan cannot express.
+FORBIDDEN_PASCAL_PATTERNS = [
+    (re.compile(r"\bexit[ \t]*\(", re.I),
+     "Exit(value) is Delphi; Inno Pascal Script Exit takes no argument "
+     "(assign Result, then Exit;)"),
+    (re.compile(r"\bfor[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]+in\b", re.I),
+     "for..in is Delphi; use an indexed for loop"),
+    (re.compile(r"\bon[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]+do\b", re.I),
+     "on E: Exception do handlers do not exist in Inno Pascal Script; "
+     "bare except + GetExceptionMessage only"),
+    (re.compile(r"\barray[ \t]+of\b", re.I),
+     "dynamic array-of types are not declared here; use TArrayOfString"),
+    (re.compile(r"\bset[ \t]+of\b", re.I),
+     "set-of types do not exist in Inno Pascal Script"),
+    (re.compile(r":[ \t]*string[ \t]*\[", re.I),
+     "shortstring String[N] does not exist in Inno Pascal Script"),
+    (re.compile(r"\.Create[ \t]*\(", re.I),
+     "only TStringList.Create (no parentheses/arguments) exists here; "
+     "Exception.Create and friends are Delphi"),
+    # Unproven-in-ROPS forms (sole occurrences removed predictively
+    # in the same round as the raise fix; do not reintroduce):
+    (re.compile(r"\][ \t]*\["),
+     "chained indexing Lines[I][J] is unproven in Inno Pascal "
+     "Script; extract Line := Lines[I] first, then Line[J]"),
+    (re.compile(r"[A-Za-z_][A-Za-z0-9_]*\[[^0-9\]][^\]]*\][ \t]*:=[ \t]*__STR__"),
+     "string index assignment S[I] := 'x' is unproven in Inno "
+     "Pascal Script; rebuild with Copy-concat (literal-index "
+     "static-array assignments like CodeNames[0] := 'x' stay legal)"),
+]
+
+
+def forbidden_pascal_problems(stripped):
+    """Delphi-ism scan over stripped [Code] [(where, text)] lines.
+    Returns problem strings; factored out for negative controls."""
+    problems = []
+    token_re = re.compile(
+        r"\b(" + "|".join(sorted(FORBIDDEN_PASCAL_TOKENS)) + r")\b", re.I)
+    for where, text in stripped:
+        for m in token_re.finditer(text):
+            token = m.group(1).lower()
+            problems.append(
+                "%s: forbidden Delphi construct %r -- %s"
+                % (where, m.group(1), FORBIDDEN_PASCAL_TOKENS[token]))
+        for pattern, why in FORBIDDEN_PASCAL_PATTERNS:
+            if pattern.search(text):
+                problems.append("%s: forbidden Delphi construct -- %s: %s"
+                                % (where, why, text.strip()))
+    return problems
+
+
+def check_forbidden_pascal_negative_controls():
+    """Each synthetic Delphi-ism must be caught, and the Inno-valid
+    forms must stay clean; a ban that misses its own class is how
+    `raise` reached ISCC green locally."""
+    bad = [
+        "raise Exception.Create(__STR__);",
+        "Raise := 1;",  # token ban is case-insensitive, names included
+        "if Assigned(List) then FreeAndNil(List);",
+        "inherited Create;",
+        "procedure Foo; overload;",
+        "goto Done;",
+        "type TFoo = class(TObject) property X: Integer; end;",
+        "uses SysUtils;",
+        "with List do Add(__STR__);",
+        "Abort;",
+        "Exit(True);",
+        "for Item in List do Log(Item);",
+        "on E: Exception do Log(E.Message);",
+        "Names: array of String;",
+        "Flags: set of Integer;",
+        "Short: String[10];",
+        "raise EAbort.Create(__STR__);",
+        "if Ord(Lines[I][J]) > 127 then exit;",
+        "P[Length(Name) + 2] := __STR__;",
+    ]
+    for line in bad:
+        if not forbidden_pascal_problems([("negative-control", line)]):
+            fail("forbidden-Pascal negative control not detected: %r" % line)
+    good = [
+        "RaiseException(__STR__);",
+        "List := TStringList.Create;",
+        "if List <> nil then List.Free;",
+        "for I := 0 to List.Count - 1 do Log(List[I]);",
+        "try Foo; except Log(GetExceptionMessage); end;",
+        "Result := True; exit;",
+        "CodeNames[0] := __STR__;",
+        "Line := Lines[I]; if Ord(Line[J]) > 127 then exit;",
+        "P := Copy(P, 1, 3) + __STR__ + Copy(P, 5, Length(P));",
+    ]
+    for line in good:
+        problems = forbidden_pascal_problems([("positive-control", line)])
+        if problems:
+            fail("forbidden-Pascal positive control falsely flagged: "
+                 "%r -> %s" % (line, problems))
 # ROPS special identifiers: user declarations must never shadow these
 # (a local named High was unproven past the line-840 abort).
 ROPS_SPECIALS = {"high", "low", "sizeof", "succ", "pred", "inc", "dec",
@@ -708,6 +853,10 @@ def check_code(lines, label):
     if "NO_OFFICE_BLOCK:" not in whole:
         fail("[%s] no-Office refusal lost its InstallLog line" % label)
     stripped = strip_code(code)
+    # Delphi-ism class ban (raise/Exception.Create aborted ISCC at
+    # installer.iss:4909 after every earlier CI step passed).
+    for problem in forbidden_pascal_problems(stripped):
+        fail("[%s] %s" % (label, problem))
     flat = "\n".join(t for _, t in stripped)
     wheres = [w for w, _ in stripped]
     line_starts = []
@@ -1246,6 +1395,7 @@ def main():
     check_code(expanded["offline-release"], "offline-release")
     check_unused_custom_messages()
     check_uninstall_completeness()
+    check_forbidden_pascal_negative_controls()
     if FAILURES:
         print("FAIL: installer.iss preflight (%d problem(s))" % len(FAILURES))
         for problem in FAILURES:
@@ -1253,8 +1403,9 @@ def main():
         return 1
     print("OK: installer.iss ISPP expansion (Lite/Offline x 0.2/0.2-smoke, "
           "quoted-caller, defaults) + Pascal Script signature/type shape "
-          "+ prefixed constants ({code:}/{%ENV}/{reg:}/{cm:}) and "
-          "CustomMessage existence/arity/unused checks")
+          "+ Delphi-construct ban (raise/Exception/...; negative and "
+          "positive controls) + prefixed constants ({code:}/{%ENV}/"
+          "{reg:}/{cm:}) and CustomMessage existence/arity/unused checks")
     return 0
 
 
