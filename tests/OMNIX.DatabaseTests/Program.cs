@@ -65,7 +65,7 @@ internal static class Program
 
 
     private static int _shardIndex = -1, _shardCount = 1;
-    private static bool InShard(int groupIndex)
+    private static void EnsureShard()
     {
         if (_shardIndex < 0)
         {
@@ -83,7 +83,29 @@ internal static class Program
                 }
             }
         }
+    }
+
+    private static bool InShard(int groupIndex)
+    {
+        EnsureShard();
         return groupIndex % _shardCount == _shardIndex;
+    }
+
+    // One oversized group split into `parts` slices assigned to
+    // explicit shard slots, without renumbering any other
+    // group. Full suite (shardCount 1) runs every part; each
+    // part runs exactly once for any shard count. Slots avoid
+    // shards 4/5: measured locally they already carry the
+    // training-heavy groups (shard 4 ~23 min on 1.5 shared
+    // CPUs vs 1.5-4 min for the others), so the light shards
+    // 6/7 take two cap10x slices each instead.
+    private static readonly int[] CapPartShard =
+        { 2, 3, 6, 7, 0, 1, 6, 7 };
+
+    private static bool InShardPart(int part)
+    {
+        EnsureShard();
+        return CapPartShard[part] % _shardCount == _shardIndex;
     }
 
     private static int Main(string[] args)
@@ -4335,7 +4357,11 @@ internal static class Program
         if (InShard(135)) { DatabaseRescueTests.Run((ok, name) => Check(ok, name)); }
         if (InShard(136)) { ModelSelfAccessTests.Run((ok, name) => Check(ok, name)); }
         if (InShard(137)) { RequestPhaseTests.Run((ok, name) => Check(ok, name)); }
-        if (InShard(138)) { Capability10xTests.Run((ok, name) => Check(ok, name), Eq); }
+        // cap10x is 58,967 checks in one group; split into 8
+        // slices (see Capability10xTests.RunPart and
+        // CapPartShard) so no shard carries ~73% of the suite.
+        for (int capPart = 0; capPart < 8; capPart++)
+            if (InShardPart(capPart)) { Capability10xTests.RunPart((ok, name) => Check(ok, name), Eq, capPart, 8); }
         if (InShard(139)) { TrainerTests.Run((ok, name) => Check(ok, name), Eq); }
         if (InShard(140)) { TrainingModesTests.Run((ok, name) => Check(ok, name), Eq); }
         if (InShard(141)) { TrainingModesMaxTests.Run((ok, name) => Check(ok, name), Eq); }

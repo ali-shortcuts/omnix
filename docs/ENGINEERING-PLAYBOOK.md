@@ -13,7 +13,7 @@
 | Item | Value |
 |---|---|
 | Release | v0.2 |
-| Automated tests | 84,409 |
+| Automated tests | 84,418 |
 | UI language keys | 428 fa/en keys |
 | Capabilities | 323 total |
 | Excel capabilities | 161 |
@@ -252,7 +252,7 @@ character class, a double-quoted needle interpolated `$StoreName`
 under StrictMode, and a stale `'CurrentUser'` needle kept asserting
 the logical-store shape the physical-store fix deliberately removed.
 Gates now match literally, and `build/check-harness-preflight.py`
-simulates all 1,068 contract needles with PowerShell string semantics
+simulates all 1,076 contract needles with PowerShell string semantics
 before any push. Lesson: tests that check text must themselves be
 tested for literal versus pattern matching.
 
@@ -380,7 +380,7 @@ previous round was green.
 - [ ] Roslyn compile of Office calls against real PIA15 references.
 - [ ] Installer simulation (`check-installer-iss.py`), payload/GAC
       guard, Lite size gate.
-- [ ] Contract needle simulation (1,068 needles, literal-safe),
+- [ ] Contract needle simulation (1,076 needles, literal-safe),
       harness preflight, registration-cleanup and docs-count gates.
 - [ ] Mutation checks on any gate that could pass silently while weak.
 - [ ] Version scan: no three-number version anywhere user-visible.

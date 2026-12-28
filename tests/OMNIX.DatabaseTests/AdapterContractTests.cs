@@ -104,6 +104,197 @@ public static class AdapterContractTests
         check(toolPayload["tools"] is JArray && ((JArray)toolPayload["tools"]).Count > 0,
             "coverage-a: native-tools payload carries tool schemas");
 
+        // ---- Exact payload-shape pins per dialect ----
+        // Builder/validator drift guard: the WPF startup harness once
+        // pinned the pre-raise Anthropic default (4096) after the NET
+        // lane raised it to 16384, so CI failed on a correct payload.
+        // These pins are exact on purpose -- a deliberate cap/shape
+        // change must update builder, harness and pins together.
+        var pinRequest = new ChatRequest
+        {
+            SystemPrompt = "Office context",
+            UserTurn = new ChatTurn { Role = ChatRole.User, Text = "Hello" }
+        };
+        var anthropicClient = new OpenAiCompatibleClient(
+            "https://payload-pin.invalid/v1", "Fixture", null, true);
+        anthropicClient.SetModel("payload-pin-model");
+        var anthropicPayload = JObject.Parse(
+            anthropicClient.BuildPayload(pinRequest, false));
+        var anthropicMessages = (JArray)anthropicPayload["messages"];
+        check((string)anthropicPayload["model"] == "payload-pin-model" &&
+              !(bool)anthropicPayload["stream"] &&
+              (int)anthropicPayload["max_tokens"] == 16384 &&
+              (int)anthropicPayload["max_tokens"] ==
+                  ProviderProtocol.AnthropicDefaultMaxTokens &&
+              (string)anthropicPayload["system"] == "Office context" &&
+              anthropicMessages.Count == 1 &&
+              (string)anthropicMessages[0]["role"] == "user" &&
+              (string)anthropicMessages[0]["content"] == "Hello" &&
+              anthropicPayload["tools"] == null &&
+              anthropicPayload["tool_choice"] == null &&
+              anthropicPayload["max_completion_tokens"] == null,
+            "coverage-a: anthropic payload exact default shape (max_tokens 16384, top-level system)");
+        var anthropicCapped = JObject.Parse(anthropicClient.BuildPayload(
+            new ChatRequest
+            {
+                SystemPrompt = "Office context",
+                UserTurn = pinRequest.UserTurn,
+                MaxOutputTokens = 100
+            }, false));
+        var anthropicClamped = JObject.Parse(anthropicClient.BuildPayload(
+            new ChatRequest
+            {
+                SystemPrompt = "Office context",
+                UserTurn = pinRequest.UserTurn,
+                MaxOutputTokens = 999999
+            }, false));
+        check((int)anthropicCapped["max_tokens"] == 100 &&
+              (int)anthropicClamped["max_tokens"] == 65536,
+            "coverage-a: anthropic explicit cap wins and clamps to 65536");
+        var anthropicNative = JObject.Parse(anthropicClient.BuildPayload(
+            new ChatRequest
+            {
+                SystemPrompt = "Office context",
+                UserTurn = new ChatTurn { Role = ChatRole.User, Text = "Create" },
+                UseNativeTools = true
+            }, false));
+        var anthropicTools = (JArray)anthropicNative["tools"];
+        var anthropicToolChoice = (JObject)anthropicNative["tool_choice"];
+        check(anthropicTools.Count > 0 &&
+              anthropicTools.OfType<JObject>().Any(t =>
+                  (string)t["name"] == "write_to_cell" &&
+                  t["input_schema"] is JObject && t["function"] == null) &&
+              (string)anthropicToolChoice["type"] == "auto" &&
+              (bool)anthropicToolChoice["disable_parallel_tool_use"] &&
+              anthropicNative["parallel_tool_calls"] == null &&
+              (int)anthropicNative["max_tokens"] == 16384,
+            "coverage-a: anthropic native tools input_schema + disable_parallel_tool_use");
+        var openAiClient = new OpenAiCompatibleClient(
+            "https://payload-pin.invalid/v1", "Fixture");
+        openAiClient.SetModel("payload-pin-model");
+        var openAiPayload = JObject.Parse(
+            openAiClient.BuildPayload(pinRequest, false));
+        var openAiMessages = (JArray)openAiPayload["messages"];
+        check(openAiMessages.Count == 2 &&
+              (string)openAiMessages[0]["role"] == "system" &&
+              (string)openAiMessages[0]["content"] == "Office context" &&
+              (string)openAiMessages[1]["role"] == "user" &&
+              openAiPayload["system"] == null &&
+              openAiPayload["max_tokens"] == null &&
+              openAiPayload["max_completion_tokens"] == null &&
+              openAiPayload["tools"] == null,
+            "coverage-a: openai/custom payload exact default shape (system role, no cap)");
+        var openAiNative = JObject.Parse(openAiClient.BuildPayload(
+            new ChatRequest
+            {
+                UserTurn = new ChatTurn { Role = ChatRole.User, Text = "Create" },
+                UseNativeTools = true,
+                MaxOutputTokens = 777
+            }, false));
+        var openAiTools = (JArray)openAiNative["tools"];
+        check(openAiTools.Count > 0 &&
+              openAiTools.OfType<JObject>().Any(t =>
+                  (string)t["type"] == "function" &&
+                  (string)((JObject)t["function"])["name"] == "write_to_cell" &&
+                  ((JObject)t["function"])["parameters"] is JObject) &&
+              (string)openAiNative["tool_choice"] == "auto" &&
+              !(bool)openAiNative["parallel_tool_calls"] &&
+              (int)openAiNative["max_tokens"] == 777 &&
+              openAiNative["max_completion_tokens"] == null,
+            "coverage-a: openai native function tools + parallel off + exact cap");
+        var nvidiaClient = new OpenAiCompatibleClient(
+            "https://integrate.api.nvidia.com/v1", "NVIDIA");
+        nvidiaClient.SetModel("payload-pin-model");
+        var nvidiaDefault = JObject.Parse(
+            nvidiaClient.BuildPayload(pinRequest, false));
+        var nvidiaRaised = JObject.Parse(nvidiaClient.BuildPayload(
+            new ChatRequest
+            {
+                UserTurn = pinRequest.UserTurn,
+                MaxOutputTokens = 999999
+            }, false));
+        var nvidiaTightened = JObject.Parse(nvidiaClient.BuildPayload(
+            new ChatRequest
+            {
+                UserTurn = pinRequest.UserTurn,
+                MaxOutputTokens = 512
+            }, false));
+        check((int)nvidiaDefault["max_tokens"] == 2048 &&
+              (int)nvidiaRaised["max_tokens"] == 2048 &&
+              (int)nvidiaTightened["max_tokens"] == 512 &&
+              nvidiaDefault["max_completion_tokens"] == null,
+            "coverage-a: nvidia payload cap pinned at 2048, only tightens");
+        var cloudflareClient = new OpenAiCompatibleClient(
+            "https://api.cloudflare.com/client/v4/accounts/" +
+            "0123456789abcdef0123456789abcdef/ai/v1", "Cloudflare");
+        cloudflareClient.SetModel("@cf/payload-pin");
+        var cloudflarePayload = JObject.Parse(cloudflareClient.BuildPayload(
+            new ChatRequest
+            {
+                SystemPrompt = "Office context",
+                UserTurn = new ChatTurn { Role = ChatRole.User, Text = "Create" },
+                UseNativeTools = true
+            }, false));
+        var cloudflareMessages = (JArray)cloudflarePayload["messages"];
+        var cloudflareTools = (JArray)cloudflarePayload["tools"];
+        check((string)cloudflarePayload["model"] == "@cf/payload-pin" &&
+              (string)cloudflareMessages[0]["role"] == "system" &&
+              cloudflarePayload["max_tokens"] == null &&
+              cloudflarePayload["system"] == null &&
+              cloudflareTools.OfType<JObject>().Any(t =>
+                  (string)t["type"] == "function"),
+            "coverage-a: cloudflare payload is openai shape, no default cap");
+        var geminiAdapter = new GeminiAdapter();
+        var geminiPayload = JObject.Parse(geminiAdapter.BuildPayload(
+            new ChatRequest
+            {
+                SystemPrompt = "Office context",
+                UserTurn = new ChatTurn { Role = ChatRole.User, Text = "Create" },
+                UseNativeTools = true,
+                MaxOutputTokens = 321
+            }, false));
+        var geminiModeClient = new OpenAiCompatibleClient(
+            "https://payload-pin.invalid/v1beta", "Custom",
+            null, false, null, false, CustomApiMode.Gemini);
+        geminiModeClient.SetModel("payload-pin-model");
+        var geminiModePayload = JObject.Parse(
+            geminiModeClient.BuildPayload(pinRequest, false));
+        check(geminiPayload["contents"] is JArray &&
+              (string)((JObject)geminiPayload["systemInstruction"])
+                  ["parts"][0]["text"] == "Office context" &&
+              geminiPayload["messages"] == null &&
+              geminiPayload["model"] == null &&
+              (int)((JObject)geminiPayload["generationConfig"])
+                  ["maxOutputTokens"] == 321 &&
+              ((JArray)geminiPayload["tools"])[0]
+                  ["functionDeclarations"] is JArray &&
+              (string)((JObject)((JObject)geminiPayload["toolConfig"])
+                  ["functionCallingConfig"])["mode"] == "AUTO" &&
+              geminiModePayload["contents"] is JArray &&
+              geminiModePayload["messages"] == null &&
+              geminiModePayload["generationConfig"] == null &&
+              (string)((JObject)geminiModePayload["systemInstruction"])
+                  ["parts"][0]["text"] == "Office context",
+            "coverage-a: gemini adapter + custom-mode payload exact shape");
+        var ollamaAdapter = new OllamaAdapter();
+        ollamaAdapter.Configure(
+            new ProviderCredentials { Model = "payload-pin-model" });
+        var ollamaPayload = JObject.Parse(
+            ollamaAdapter.BuildPayload(pinRequest));
+        var ollamaCapped = JObject.Parse(ollamaAdapter.BuildPayload(
+            new ChatRequest
+            {
+                UserTurn = pinRequest.UserTurn,
+                MaxOutputTokens = 222
+            }));
+        var ollamaMessages = (JArray)ollamaPayload["messages"];
+        check((string)ollamaPayload["model"] == "payload-pin-model" &&
+              (bool)ollamaPayload["stream"] &&
+              (string)ollamaMessages[0]["role"] == "system" &&
+              ollamaPayload["options"] == null &&
+              (int)((JObject)ollamaCapped["options"])["num_predict"] == 222,
+            "coverage-a: ollama payload exact shape, num_predict only when capped");
+
         // ---- Retry-After header parsing ----
         using (var resp = new HttpResponseMessage())
         {

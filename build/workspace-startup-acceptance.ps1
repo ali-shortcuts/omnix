@@ -1147,7 +1147,7 @@ class WorkspaceStartupRegression {
         Check((bool)claim.Invoke(null,new object[]{"\u062f\u0633\u062a\u0631\u0633\u06cc \u0646\u0648\u0634\u062a\u0646 \u0628\u0647 \u0641\u0627\u06cc\u0644 \u0641\u0639\u0627\u0644 \u062f\u0631 \u0627\u06cc\u0646 \u0646\u0634\u0633\u062a \u062f\u0631 \u062f\u0633\u062a\u0631\u0633 \u0646\u06cc\u0633\u062a"}),"Reported Persian access denial not recognized");
         Check((bool)claim.Invoke(null,new object[]{"Write access is unavailable"}),"English access denial not recognized");
         Check(!(bool)claim.Invoke(null,new object[]{"The table was created"}),"Normal answer misclassified as denial");
-        var detector=typeof(OMNIX.Core.AiGateway.AiGateway).Assembly.GetType("OMNIX.Core.AiGateway.MutationIntentDetector",true);
+        var detector=typeof(OMNIX.Core.AiGateway.AiGateway).Assembly.GetType("OMNIX.Core.Tools.MutationIntentDetector",true);
         var detect=detector.GetMethod("IsLikelyMutation",BindingFlags.Public|BindingFlags.Static);
         Check((bool)detect.Invoke(null,new object[]{"در فایل اکسل شیت محصولات را بساز ولی اطلاعات قبلی را حذف نکن"}),"Persian build intent was not enforced");
         Check(!(bool)detect.Invoke(null,new object[]{"فقط بررسی کن، هیچ تغییری نده"}),"Read-only Persian request misclassified as mutation");
@@ -1492,7 +1492,13 @@ class WorkspaceStartupRegression {
         var anthropic=new OpenAiCompatibleClient("https://example.org/v1","Fixture",null,true);
         anthropic.SetModel("fixture-model");
         string payload=anthropic.BuildPayload(new ChatRequest{SystemPrompt="Office context",UserTurn=new ChatTurn{Role=ChatRole.User,Text="Hello"}},false);
-        Check(payload.Contains("\"max_tokens\":4096") && payload.Contains("\"system\":\"Office context\"") && !payload.Contains("\"role\":\"system\""),"Anthropic payload format invalid");
+        // Exact pin, not a range: Anthropic requires max_tokens and a
+        // top-level system field (never a system-role message). The
+        // default cap is 16384 (ProviderProtocol.AnthropicDefaultMaxTokens;
+        // the old 4096 truncated long database/tool answers) -- changing
+        // that default must update this pin and AdapterContractTests
+        // together, never silently drift from the builder again.
+        Check(payload.Contains("\"max_tokens\":16384") && payload.Contains("\"system\":\"Office context\"") && payload.Contains("\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}]") && !payload.Contains("\"role\":\"system\""),"Anthropic payload format invalid");
         string nativeAnthropic=anthropic.BuildPayload(new ChatRequest{UseNativeTools=true,SystemPrompt="Office context",UserTurn=new ChatTurn{Role=ChatRole.User,Text="Create"}},false);
         Check(nativeAnthropic.Contains("\"tools\"") && nativeAnthropic.Contains("\"name\":\"write_to_cell\"") && nativeAnthropic.Contains("\"name\":\"list_omnix_tools\"") && !nativeAnthropic.Contains("\"name\":\"omnix_tool\"") && !nativeAnthropic.Contains("```omnix_tool"),"Anthropic native per-tool schema missing");
         var gemini=new GeminiAdapter();

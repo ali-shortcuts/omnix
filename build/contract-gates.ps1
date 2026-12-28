@@ -165,6 +165,23 @@ Require-Contains 'tools/provider-acceptance.ps1' 'OMNIX_HUGGINGFACE_API_KEY' 'Ru
 Require-Contains 'tools/provider-acceptance.ps1' 'OMNIX_CUSTOM_BASE_URL' 'Runtime provider test must support Custom endpoints.'
 Require-NotContains 'tools/provider-acceptance.ps1' 'sk-' 'Do not hard-code common API-key prefixes/secrets.'
 
+# Acceptance scripts compile embedded C# against the built OMNIX.Core
+# as an external assembly (public surface only). API drift there --
+# e.g. the token-less RuntimeDiagnosticJournal.CompleteRequest form
+# removed by mon1437 -- stayed green in-repo (tests see internals)
+# and only failed the Windows provider-acceptance job. The static
+# gate below checks every tools/ + build/ script reference against
+# src/; keep it and its negative control, and keep the fixed call
+# sites token-carrying.
+Require-Contains 'build/check-acceptance-scripts.py' '--self-test' 'Acceptance-script API gate must stay mutation-tested.'
+Require-Contains 'build/check-acceptance-scripts.py' 'token-less CompleteRequest (the CI break)' 'Acceptance-script API gate must keep the exact CI-break negative control.'
+Require-Contains 'tools/runtime-diagnostic-journal-acceptance.ps1' 'CompleteRequest(requestTrace, "success", 1, 0, true)' 'Journal acceptance must pass the BeginRequest trace token to CompleteRequest.'
+Require-Contains 'tools/runtime-diagnostic-journal-acceptance.ps1' 'AbandonRequest(abandonTrace,"provider_exception",null)' 'Journal acceptance must pass the BeginRequest trace token to AbandonRequest.'
+Require-NotContains 'tools/runtime-diagnostic-journal-acceptance.ps1' 'CompleteRequest("success"' 'Token-less CompleteRequest does not exist on the public API (mon1437).'
+Require-NotContains 'tools/runtime-diagnostic-journal-acceptance.ps1' 'AbandonRequest("provider_exception"' 'Token-less AbandonRequest does not exist on the public API (mon1437).'
+Require-Contains 'build/workspace-startup-acceptance.ps1' 'OMNIX.Core.Tools.MutationIntentDetector' 'MutationIntentDetector lives in OMNIX.Core.Tools; the AiGateway name throws TypeLoadException at runtime.'
+Require-NotContains 'build/workspace-startup-acceptance.ps1' 'OMNIX.Core.AiGateway.MutationIntentDetector' 'MutationIntentDetector is not in the AiGateway namespace.'
+
 # 6. Office context/vision/write safety.
 # Exact em dash via char code: this BOM-less script must stay ASCII for
 # Windows PowerShell 5.1, but the needle must match the UTF-8 source text.

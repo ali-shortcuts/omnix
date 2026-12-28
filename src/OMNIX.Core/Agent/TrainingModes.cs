@@ -580,6 +580,13 @@ namespace OMNIX.Core.Agent
             for (int i = 0; i < text.Length && !any; i++)
             {
                 char c = text[i];
+                // Fast path: every trigger below is >= U+060B
+                // (BmpNumeralGlyph/LetterlikeFold start at
+                // U+09F4), so ASCII/Latin/Greek/Cyrillic text
+                // never pays the per-char fold lookups. Corpus
+                // training/search normalize ~20MB per run;
+                // this scan was a measurable share of it.
+                if (c < '\u0600') continue;
                 if ((c >= '\uFC5E' && c <= '\uFC63') ||
                     (c >= '\uFE70' && c <= '\uFE7F') ||
                     (c >= '\uFD40' && c <= '\uFD4F') ||
@@ -764,6 +771,19 @@ namespace OMNIX.Core.Agent
             for (int ci = 0; ci < text.Length; ci++)
             {
                 char ch = text[ci];
+                // Fast path: no ASCII codepoint is transformed
+                // by the fold chain below except VT/FF -> space
+                // (the chain's only sub-U+0085 cases), and the
+                // default tail is ToLowerInvariant. Skipping
+                // ~700 comparisons per ASCII char is what makes
+                // corpus-scale Normalize (search index, trainer)
+                // fit CI shard budgets; output is identical.
+                if (ch < '\u0080' && ch != '\u000B' && ch != '\u000C')
+                {
+                    sb.Append(ch >= 'A' && ch <= 'Z'
+                        ? (char)(ch + 32) : ch);
+                    continue;
+                }
                 // Supplementary-plane invisibles (tag chars
                 // U+E0001/E0020-E007F, variation selectors
                 // U+E0100-E01EF) ride in copied text and
@@ -1753,6 +1773,44 @@ namespace OMNIX.Core.Agent
             for (int i = 0; i < raw.Length; i++)
             {
                 char ch = raw[i];
+                // Fast path: no ASCII codepoint is folded by
+                // the chain below, so ASCII goes straight to
+                // the same letter/digit boundary logic as the
+                // tail (identical tokens, ~700 fewer compares
+                // per char in the training loops).
+                if (ch < '\u0080')
+                {
+                    if ((ch >= 'a' && ch <= 'z') ||
+                        (ch >= 'A' && ch <= 'Z') ||
+                        (ch >= '0' && ch <= '9'))
+                    {
+                        bool boundary = cur.Length > 0 &&
+                            ((char.IsLower(prev) && char.IsUpper(ch)) ||
+                             (char.IsLetter(prev) && char.IsDigit(ch)) ||
+                             (char.IsDigit(prev) && char.IsLetter(ch)) ||
+                             (char.IsUpper(prev) && char.IsUpper(ch) &&
+                              i + 1 < raw.Length &&
+                              char.IsLower(raw[i + 1])));
+                        if (boundary)
+                        {
+                            tokens.Add(cur.ToString());
+                            cur.Length = 0;
+                        }
+                        cur.Append(ch >= 'A' && ch <= 'Z'
+                            ? (char)(ch + 32) : ch);
+                        prev = ch;
+                    }
+                    else
+                    {
+                        if (cur.Length > 0)
+                        {
+                            tokens.Add(cur.ToString());
+                            cur.Length = 0;
+                        }
+                        prev = '\0';
+                    }
+                    continue;
+                }
                 // Sharp-s expands like Normalize, or
                 // "straße" routed apart from "STRASSE";
                 // final sigma / dotted I fold the same.
