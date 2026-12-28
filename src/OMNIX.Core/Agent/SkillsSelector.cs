@@ -39,7 +39,12 @@ namespace OMNIX.Core.Agent
                 if (pack == null) continue;
                 if (pack.Host != SkillHost.Any && pack.Host != host) continue;
                 int matched = 0;
-                foreach (var trigger in PreparedTriggers(pack))
+                // Duplicate trigger spellings in one pack must not
+                // inflate its score past a genuinely better pack.
+                foreach (var trigger in PreparedTriggers(pack)
+                    .GroupBy(t => t.Normalized ?? "",
+                        StringComparer.OrdinalIgnoreCase)
+                    .Select(g => g.First()))
                     if (TriggerMatchesPrepared(trigger, request)) matched++;
                 int score = matched * 10;
                 if (!string.IsNullOrEmpty(taskType) &&
@@ -49,10 +54,17 @@ namespace OMNIX.Core.Agent
                 if (score > 0)
                     scored.Add(new Scored { Pack = pack, Score = score });
             }
+            // Duplicate pack ids (bundled + user copy, casing
+            // variants) are one skill: keep the best-scored entry
+            // so duplicates cannot consume both selection slots
+            // and crowd out a distinct relevant pack.
             return scored
                 .OrderByDescending(s => s.Score)
                 .ThenByDescending(s => s.Pack.Priority)
                 .ThenBy(s => s.Pack.Id, StringComparer.Ordinal)
+                .GroupBy(s => s.Pack.Id ?? "",
+                    StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First())
                 .ToList();
         }
 
@@ -60,7 +72,9 @@ namespace OMNIX.Core.Agent
             IEnumerable<SkillPack> packs, SkillHost host, string requestText,
             string taskType = null, int maxSkills = DefaultMaxSkills)
         {
-            if (maxSkills < 1) maxSkills = 1;
+            // A zero/negative budget means select nothing; clamping
+            // it to 1 loaded a skill the caller explicitly capped out.
+            if (maxSkills < 1) return new List<SkillPack>();
             var packList = (packs ?? Enumerable.Empty<SkillPack>())
                 .Where(p => p != null).ToList();
             var selected = ScoreAll(packList, host, requestText, taskType)
@@ -74,7 +88,9 @@ namespace OMNIX.Core.Agent
             if (concept != null)
             {
                 var ordered = new List<SkillPack> { concept };
-                ordered.AddRange(selected.Where(p => p.Id != concept.Id));
+                ordered.AddRange(selected.Where(p =>
+                    !string.Equals(p.Id, concept.Id,
+                        StringComparison.OrdinalIgnoreCase)));
                 return ordered.Take(maxSkills).ToList();
             }
             if (selected.Count > 0) return selected;
@@ -129,8 +145,15 @@ namespace OMNIX.Core.Agent
             string request = NormalizeText(requestText);
             string joined = request.Replace(" ", "");
             if (joined.Length < 3) return null;
+            // A concept must start at a word boundary in the joined
+            // text: plain substring read درس inside مدرسه and صنف
+            // inside مصنف as a lesson (powerpoint-deck), نامه رسمی
+            // inside برنامه رسمی as an official letter, and petition
+            // inside competition. Suffixes after the concept stay
+            // allowed (درس‌ها, دفتر حسابداری, lessons, petitions).
+            var wordStarts = WordStarts(request);
             for (int i = 0; i < ConceptsJoined.Length; i++)
-                if (ConceptsJoined[i].Any(c => joined.Contains(c)))
+                if (ConceptsJoined[i].Any(c => StartsAtWordStart(joined, c, wordStarts)))
                 {
                     var target = packs.FirstOrDefault(p =>
                         p.Id == ConceptTargets[i] &&
@@ -138,6 +161,31 @@ namespace OMNIX.Core.Agent
                     if (target != null) return target;
                 }
             return null;
+        }
+
+        // Offsets in the space-free text where a word begins.
+        private static HashSet<int> WordStarts(string normalized)
+        {
+            var starts = new HashSet<int> { 0 };
+            int offset = 0;
+            foreach (string word in (normalized ?? "").Split(' '))
+            {
+                starts.Add(offset);
+                offset += word.Length;
+            }
+            return starts;
+        }
+
+        private static bool StartsAtWordStart(
+            string joined, string needle, HashSet<int> wordStarts)
+        {
+            int at = 0;
+            while ((at = joined.IndexOf(needle, at, StringComparison.Ordinal)) >= 0)
+            {
+                if (wordStarts.Contains(at)) return true;
+                at++;
+            }
+            return false;
         }
 
         internal static SkillPack SemanticSelect(
@@ -315,10 +363,13 @@ namespace OMNIX.Core.Agent
         /// <summary>ASCII triggers match on word boundaries ("sum" must not
         /// fire on "summary") with an optional plural suffix, so singular
         /// triggers cover "slides"/"tables"/"documents" too. Persian
-        /// triggers match as substrings (Dari words join with ZWNJ and
-        /// suffixes), ignoring spaces/ZWNJ so "صورت جلسه", "صورت‌جلسه" and
-        /// "صورتجلسه" all match. Callers pass NormalizeText output; the
-        /// trigger is normalized here so pack authors cannot drift.</summary>
+        /// triggers match from a word start, ignoring spaces/ZWNJ so
+        /// "صورت جلسه", "صورت‌جلسه" and "صورتجلسه" all match and Dari
+        /// suffixes still count (فروشگاه, مشتریان), but a trigger buried
+        /// inside an unrelated word does not fire (نامه inside برنامه,
+        /// ورد inside مورد, متن inside متنوع). Callers pass
+        /// NormalizeText output; the trigger is normalized here so pack
+        /// authors cannot drift.</summary>
         // Bounded cache of per-trigger match forms. TriggerMatches runs
         // for every trigger of every pack on every request (plus tool
         // routing); re-normalizing the trigger, rebuilding its regex and
@@ -378,8 +429,9 @@ namespace OMNIX.Core.Agent
                 string.IsNullOrEmpty(loweredRequest)) return false;
             TriggerForm form = FormFor(trigger);
             if (form.Pattern == null)
-                return (joinedRequest ?? loweredRequest.Replace(" ", ""))
-                    .Contains(form.Joined);
+                return StartsAtWordStart(
+                    joinedRequest ?? loweredRequest.Replace(" ", ""),
+                    form.Joined, WordStarts(loweredRequest));
             return form.Pattern.IsMatch(loweredRequest);
         }
 
@@ -405,6 +457,7 @@ namespace OMNIX.Core.Agent
         {
             public string Normalized;
             public string Joined;
+            public HashSet<int> WordStarts;
         }
 
         private static readonly ConditionalWeakTable<string[], PreparedTrigger[]>
@@ -443,7 +496,8 @@ namespace OMNIX.Core.Agent
             return new PreparedRequest
             {
                 Normalized = normalized,
-                Joined = normalized.Replace(" ", "")
+                Joined = normalized.Replace(" ", ""),
+                WordStarts = WordStarts(normalized)
             };
         }
 
@@ -459,7 +513,8 @@ namespace OMNIX.Core.Agent
                 return Regex.IsMatch(request.Normalized,
                     "(?<![a-z0-9])(?:e?s)?(?![a-z0-9])");
             if (!trigger.Ascii)
-                return request.Joined.Contains(trigger.Joined);
+                return StartsAtWordStart(request.Joined, trigger.Joined,
+                    request.WordStarts ?? WordStarts(request.Normalized));
             // Manual equivalent of (?<![a-z0-9])T(?:e?s)?(?![a-z0-9]):
             // literal scan, no regex compile per trigger.
             string hay = request.Normalized;

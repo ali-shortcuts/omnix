@@ -198,11 +198,92 @@ namespace OMNIX.Core.AiGateway
             provider.Info.DefaultModel = "";
         }
 
-        public IReadOnlyList<IProviderAdapter> All { get { return _providers; } }
+        // Read-only view: returning the live list let any caller cast
+        // and mutate the registry for every other pane.
+        public IReadOnlyList<IProviderAdapter> All
+        { get { return _providers.AsReadOnly(); } }
+
+        /// <summary>Fresh adapter instance for one request. The
+        /// registry instances are shared by every pane/host and by
+        /// Settings tests/probes: Configure on the shared instance,
+        /// then a privacy dialog, then SendAsync capturing adapter
+        /// state let another pane's Configure swap key/model/
+        /// endpoint under an approval granted for the pinned
+        /// destination. A per-request instance cannot be
+        /// reconfigured by anyone else. Metadata is copied from
+        /// the shared instance (Kind excluded for endpoint-
+        /// configured providers: Configure derives it from the
+        /// pinned endpoint, never from a stale shared snapshot).</summary>
+        public IProviderAdapter CreateRequestInstance(string id)
+        {
+            var shared = Get(id);
+            if (shared == null) return null;
+            IProviderAdapter fresh;
+            switch ((shared.Info.Id ?? "").ToLowerInvariant())
+            {
+                case "groq": fresh = new GroqAdapter(); break;
+                case "openrouter": fresh = new OpenRouterAdapter(); break;
+                case "cloudflare": fresh = new CloudflareAdapter(); break;
+                case "gemini": fresh = new GeminiAdapter(); break;
+                case "cerebras": fresh = new CerebrasAdapter(); break;
+                case "mistral": fresh = new MistralAdapter(); break;
+                case "huggingface": fresh = new HuggingFaceAdapter(); break;
+                case "custom":
+                case "agentrouter":
+                    fresh = new CustomOpenAiCompatibleAdapter(shared.Info.Id);
+                    break;
+                case "ollama": fresh = new OllamaAdapter(); break;
+                case "lmstudio": fresh = new LmStudioAdapter(); break;
+                default:
+                    var preset = ProviderPresets.Get(shared.Info.Id);
+                    // Unknown id: only a composed registry can hold
+                    // it (fixture/embedder) -- use it as resolved
+                    // instead of dropping to null.
+                    if (preset == null) return shared;
+                    fresh = new CompatiblePresetAdapter(preset);
+                    break;
+            }
+            // A registry whose adapter for this id is NOT the
+            // built-in type was deliberately composed that way
+            // (fixture/test registries, embedders): switching by
+            // id alone swapped in the real network adapter and
+            // sent harness requests to the real endpoint
+            // (ResponsiveGatewayRegression network error, CI
+            // head 56d8655). Same guard as
+            // ProviderRouter.FreshInstance: only the built-in
+            // adapter gets a fresh instance; a composed adapter
+            // is used exactly as resolved.
+            if (shared.GetType() != fresh.GetType()) return shared;
+            var from = shared.Info;
+            var to = fresh.Info;
+            to.DisplayName = from.DisplayName;
+            to.Vision = from.Vision;
+            to.RequiresApiKey = from.RequiresApiKey;
+            to.Notes = from.Notes;
+            to.AccessProfile = from.AccessProfile;
+            to.OfficialWebsiteUrl = from.OfficialWebsiteUrl;
+            to.ApiKeyUrl = from.ApiKeyUrl;
+            to.AccessVerificationUrl = from.AccessVerificationUrl;
+            to.AccessVerifiedUtc = from.AccessVerifiedUtc;
+            bool endpointConfigured =
+                string.Equals(from.Id, "custom",
+                    StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(from.Id, "agentrouter",
+                    StringComparison.OrdinalIgnoreCase);
+            if (!endpointConfigured)
+            {
+                to.Kind = from.Kind;
+                to.AccessNotes = from.AccessNotes;
+            }
+            return fresh;
+        }
 
         public IProviderAdapter Get(string id)
         {
-            if (string.IsNullOrEmpty(id)) return null;
+            // Trim like ProviderPresets.Get: a stored/hand-edited
+            // " groq " previously resolved to no provider at all.
+            if (string.IsNullOrWhiteSpace(id)) return null;
+            id = id.Trim();
             return _providers.FirstOrDefault(p => string.Equals(p.Info.Id, id, StringComparison.OrdinalIgnoreCase));
         }
 
@@ -223,6 +304,11 @@ namespace OMNIX.Core.AiGateway
             }
         }
 
+        internal void SetLocalModelHint(string id, string model)
+        {
+            lock (_localModelHints) _localModelHints[id] = model;
+        }
+
         internal string GetLocalModelHint(string id)
         {
             lock (_localModelHints)
@@ -232,13 +318,46 @@ namespace OMNIX.Core.AiGateway
             }
         }
 
-        public async Task RefreshLocalModelHintAsync(string id, CancellationToken ct)
+        public Task<IReadOnlyList<string>> RefreshLocalModelHintAsync(string id, CancellationToken ct)
         {
-            var provider = Get(id);
-            if (provider == null) return;
-            var models = await provider.ListModelsAsync(ct).ConfigureAwait(false);
+            return RefreshLocalModelHintAsync(id, Get(id), ct);
+        }
+
+        // Adapter-injected: the probe passes its per-probe instance
+        // so the hint refresh never reads/writes shared-instance
+        // state another probe or Settings test is reconfiguring.
+        // Returns the listed model count so the local probe can
+        // reuse this single list as its connection verdict instead
+        // of listing a second time inside the same 2s budget.
+        public async Task<IReadOnlyList<string>> RefreshLocalModelHintAsync(string id,
+            IProviderAdapter adapter, CancellationToken ct)
+        {
+            if (adapter == null)
+            {
+                lock (_localModelHints) _localModelHints[id] = null;
+                return new List<string>();
+            }
+            IReadOnlyList<string> models;
+            try
+            {
+                models = await adapter.ListModelsAsync(ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Failed refresh clears the stale hint: a hint for
+                // a model the local server no longer serves must
+                // not keep routing LocalOnly sends.
+                lock (_localModelHints) _localModelHints[id] = null;
+                throw;
+            }
             lock (_localModelHints)
-                _localModelHints[id] = models != null && models.Count > 0 ? models[0] : null;
+            {
+                if (models != null && models.Count > 0)
+                    _localModelHints[id] = models[0];
+                else
+                    _localModelHints[id] = null;
+            }
+            return models ?? new List<string>();
         }
     }
 }

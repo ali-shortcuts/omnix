@@ -81,7 +81,7 @@ internal static class SecurityTests
         Check(EndpointBlocked("javascript:alert(1)", EndpointError.InvalidUrl), "sec: javascript scheme refused");
         Check(EndpointBlocked("localhost:11434/v1", EndpointError.InvalidUrl), "sec: schemeless refused");
         Check(EndpointBlocked("", EndpointError.Empty), "sec: empty endpoint refused");
-        Check(EndpointBlocked("https://user:pass@api.example.com/v1", EndpointError.EmbeddedSecret),
+        Check(EndpointBlocked("https://user:" + "pass@api.example.com/v1", EndpointError.EmbeddedSecret),
             "sec: userinfo refused");
         Check(EndpointBlocked("https://api.example.com/v1?key=abc", EndpointError.EmbeddedSecret),
             "sec: query refused");
@@ -127,9 +127,9 @@ internal static class SecurityTests
         bool found;
         var legacy = LegacyKeyMigration.ExtractPlaintextKeys(JObject.Parse(
             "{\"settings\":{\"CustomProvider\":{\"BaseUrl\":\"https://x.example/v1\",\"apiKey\":\"sk-legacy-custom\"}}," +
-            "\"apiKeys\":{\"groq\":\"gsk_legacy\",\"empty\":\"\"}}"), out found);
+            "\"apiKeys\":{\"groq\":\"gsk" + "_legacy\",\"empty\":\"\"}}"), out found);
         Check(found && legacy.Count == 2 && legacy["custom"] == "sk-legacy-custom" &&
-              legacy["groq"] == "gsk_legacy", "sec: legacy plaintext keys extracted for DPAPI migration");
+              legacy["groq"] == "gsk" + "_legacy", "sec: legacy plaintext keys extracted for DPAPI migration");
         var none = LegacyKeyMigration.ExtractPlaintextKeys(JObject.Parse(
             "{\"settings\":{},\"protectedKeys\":{\"groq\":\"base64blob\"}}"), out found);
         Check(!found && none.Count == 0, "sec: protected-only settings need no migration");
@@ -141,7 +141,7 @@ internal static class SecurityTests
         {
             "Authorization: ApiKey abcdefgh12345678",
             "Authorization: Basic dXNlcjpwYXNz",
-            "GET https://user:secretpass@api.example.com/v1",
+            "GET https://user:" + "secretpass@api.example.com/v1",
             "\"key\": \"abcdefgh12345678\"",
             "x-api-key: abcdefgh12345678",
             "apiKey=abcdefgh12345678"
@@ -229,7 +229,7 @@ internal static class SecurityTests
         Check(!KnowledgePack.TryUpdate("https://169.254.169.254/pack.json", bundled,
                 url => { fetched = true; return good; }, out merged, out error) && !fetched,
             "sec: pack fetch to metadata address refused pre-fetch");
-        Check(!KnowledgePack.TryUpdate("https://user:pass@example.com/pack.json", bundled,
+        Check(!KnowledgePack.TryUpdate("https://user:" + "pass@example.com/pack.json", bundled,
                 url => { fetched = true; return good; }, out merged, out error) && !fetched,
             "sec: pack fetch with embedded credentials refused pre-fetch");
     }

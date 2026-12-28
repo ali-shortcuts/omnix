@@ -25,6 +25,15 @@ THEMES = ROOT / "src/OMNIX.Core/Theming/Themes"
 
 def palette(name, errors):
     text = (THEMES / name).read_text(encoding="utf-8")
+    # Commented-out entries must not be ratio-checked (or mask the
+    # real colour); duplicate x:Key throws at WPF load and the
+    # dict silently kept only one.
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    for kind in ("Color", "SolidColorBrush"):
+        keys = re.findall(rf'<{kind} x:Key="([CB]\.\w+)"', text)
+        for key in sorted({k for k in keys if keys.count(k) > 1}):
+            errors.append(f"{name}: duplicate {kind} x:Key {key!r} "
+                          "(WPF load throws; palette dict masked it)")
     colors = {}
     for key, value in re.findall(r'<Color x:Key="C\.(\w+)">([^<]+)</Color>', text):
         if not re.fullmatch(r"#[0-9A-Fa-f]{6}", value.strip()):
@@ -33,6 +42,15 @@ def palette(name, errors):
         else:
             colors[key] = value.strip()
     brushes = set(re.findall(r'<SolidColorBrush x:Key="B\.(\w+)"', text))
+    # B.X must bind C.X: ratio math runs on C.* only, so swapping
+    # B.Foreground to C.Background (invisible text) passed.
+    bound = dict(re.findall(
+        r'<SolidColorBrush x:Key="B\.(\w+)"[^>]*Color="\{DynamicResource C\.(\w+)\}"',
+        text))
+    for key in sorted(brushes):
+        if bound.get(key) != key:
+            errors.append(f"{name}: B.{key} binds "
+                          f"{bound.get(key)!r}, not C.{key}")
     for key in sorted(set(colors) - brushes):
         errors.append(f"{name}: C.{key} has no B.{key} brush")
     for key in sorted(brushes - set(colors)):
@@ -68,11 +86,86 @@ TEXT_PAIRS = [
     ("ForegroundDim", "CodeBackground"),
     ("CodeKeyword", "CodeBackground"), ("CodeString", "CodeBackground"),
     ("CodeComment", "CodeBackground"), ("CodeNumber", "CodeBackground"),
+    ("SelectionForeground", "Selection"),
+    ("Danger", "CodeBackground"), ("Success", "CodeBackground"),
 ]
 BORDER_PAIRS = [("Border", "Background"), ("Border", "Surface"),
                 ("Border", "BubbleAi"), ("Border", "CodeBackground")]
 
 errors = []
+
+# Selection colour must come from the theme accent pair (checked
+# above at >=4.5:1, High Contrast -> Highlight/HighlightText); a
+# hardcoded hex/named SelectionBrush anywhere under Ui/ escapes
+# both the ratio math and forced colours (was #007AFF, 3.28:1).
+for path in sorted((ROOT / "src/OMNIX.Core/Ui").rglob("*")):
+    if path.suffix not in (".xaml", ".cs"):
+        continue
+    text = path.read_text(encoding="utf-8")
+    for m in re.finditer(r'Selection(?:Text)?Brush\s*=\s*"([^"]+)"', text):
+        if "DynamicResource" not in m.group(1):
+            errors.append(f"{path.relative_to(ROOT)}: hardcoded "
+                          f"selection brush {m.group(1)!r}; use "
+                          "{DynamicResource B.Accent/B.AccentForeground}")
+    if re.search(r"SelectionBrush\s*=\s*new SolidColorBrush", text):
+        errors.append(f"{path.relative_to(ROOT)}: hardcoded "
+                      "SelectionBrush SolidColorBrush; use "
+                      "SetResourceReference B.Accent")
+# A text surface with NO SelectionBrush at all falls back to the
+# default system-blue selection, escaping Dark/HC just as surely as a
+# hardcoded one (InlineConfirmDetails, ReferenceText, the editable
+# ComboBox part and the PasswordBox all shipped that way). Every
+# TextBox/PasswordBox/RichTextBox in Ui XAML must carry the themed
+# brush directly or through a named style that sets it.
+def _style_selection_keys(text):
+    keys = set()
+    for m in re.finditer(
+            r'<Style x:Key="([^"]+)"[^>]*>(.*?)</Style>', text, re.S):
+        if 'Property="SelectionBrush"' in m.group(2):
+            keys.add(m.group(1))
+    return keys
+
+
+_controls_text = (ROOT / "src/OMNIX.Core/Ui/Resources/Controls.xaml").read_text(
+    encoding="utf-8")
+_shared_selection_styles = _style_selection_keys(_controls_text)
+for path in sorted((ROOT / "src/OMNIX.Core/Ui").rglob("*.xaml")):
+    text = path.read_text(encoding="utf-8")
+    selection_styles = _style_selection_keys(text) | _shared_selection_styles
+    for m in re.finditer(r'<(TextBox|PasswordBox|RichTextBox)\b([^>]*)>', text):
+        attrs = m.group(2)
+        if 'SelectionBrush="{DynamicResource B.Accent}"' in attrs:
+            continue
+        style_m = re.search(r'Style="\{StaticResource ([^}]+)\}"', attrs)
+        if style_m and style_m.group(1).strip() in selection_styles:
+            continue
+        name_m = re.search(r'x:Name="([^"]+)"', attrs)
+        errors.append(
+            f"{path.relative_to(ROOT)}: {m.group(1)} "
+            f"{name_m.group(1) if name_m else '(unnamed)'} has "
+            "no themed SelectionBrush (default system-blue selection "
+            "escapes Dark/HighContrast)")
+
+# Hover/pressed opacity fades TEXT toward the page background too:
+# white-on-accent at 0.85 over Light Surface is 4.27:1, pressed 0.7
+# is 3.19:1. Interactive opacity must stay >= 0.9 (4.68:1); the
+# disabled state (0.45) is WCAG-exempt and allowed.
+for path in sorted((ROOT / "src/OMNIX.Core/Ui").rglob("*")):
+    if path.suffix not in (".xaml", ".cs"):
+        continue
+    text = path.read_text(encoding="utf-8")
+    for m in re.finditer(
+            r'Opacity(?:" Value="|Property,\s*)(0\.\d+)', text):
+        line_start = text.rfind("\n", 0, m.start()) + 1
+        if "IsEnabled" in text[line_start:m.start()]:
+            continue  # disabled state, WCAG-exempt
+        value = float(m.group(1))
+        if value < 0.9 and abs(value - 0.45) > 1e-9:
+            errors.append(
+                f"{path.relative_to(ROOT)}: hover opacity {value} "
+                "fades text below 4.5:1; keep interactive opacity "
+                ">= 0.9 (disabled 0.45 exempt)")
+
 palettes = {}
 for theme in ("Light.xaml", "Dark.xaml"):
     palettes[theme] = palette(theme, errors)
@@ -184,6 +277,41 @@ for target in ("CheckBox", "RadioButton", "Slider"):
     if not block or 'MinHeight" Value="24"' not in block.group(1):
         errors.append(f"Controls.xaml: implicit {target} style needs "
                       "MinHeight 24 (WCAG target size)")
+
+# Per-style focus: a file merely containing "focusRing" somewhere
+# let ModeSegmentStyle ship a single near-invisible ring. Every
+# style suppressing the default focus visual must draw BOTH rings
+# (outer B.Foreground border + inner B.AccentForeground focusRing)
+# inside its own block.
+for rel in ("src/OMNIX.Core/Ui/Views/ChatView.xaml",
+            "src/OMNIX.Core/Ui/Views/SettingsView.xaml",
+            "src/OMNIX.Core/Ui/Views/AboutView.xaml",
+            "src/OMNIX.Core/Ui/Views/WorkspaceView.xaml"):
+    text = (ROOT / rel).read_text(encoding="utf-8")
+    for m in re.finditer(r'<Style [^>]*x:Key="([^"]+)"[^>]*>(.*?)</Style>',
+                         text, flags=re.S):
+        key, block = m.group(1), m.group(2)
+        if 'FocusVisualStyle" Value="{x:Null}"' not in block:
+            continue
+        if "focusRing" not in block or "B.AccentForeground" not in block \
+                or "B.Foreground" not in block:
+            errors.append(f"{rel}: style {key} suppresses focus visual "
+                          "without the dual ring in its own template")
+# Hardcoded colours in views/code escape theme + forced-colors:
+# selection was #007AFF/White in five places, invisible to this gate.
+for path in sorted((ROOT / "src/OMNIX.Core/Ui").rglob("*.xaml")) + \
+        sorted((ROOT / "src/OMNIX.Core/Ui").rglob("*.cs")):
+    text = re.sub(r"<!--.*?-->", "", path.read_text(encoding="utf-8"),
+                  flags=re.S)
+    text = re.sub(r"//.*", "", text)
+    for hexcol in re.findall(r"#[0-9A-Fa-f]{6}\b", text):
+        errors.append(f"{path.name}: hardcoded colour {hexcol} "
+                      "(use a B.* theme brush; forced-colors)")
+    for named in re.findall(
+            r'(?:SelectionTextBrush|Foreground|Background|BorderBrush)'
+            r'\s*=\s*"(White|Black)"', text):
+        errors.append(f"{path.name}: hardcoded {named} brush "
+                      "(use a B.* theme brush)")
 
 if errors:
     print("UI CONTRAST GATE FAILED")

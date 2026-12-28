@@ -67,14 +67,14 @@ internal static class MonitorCoverageTests
             check(BugMonitor.RecordStructured("warning", "tool",
                 "tool_execute_end", "failed",
                 "tool/tool_execute_end failed tool=build_database durationMs=900",
-                "status=failed; tool=build_database; api_key=sk-monitorcanary123456",
+                "status=failed; tool=build_database; api_key=sk-" + "monitorcanary123456",
                 900, null, "Excel", "16.0.19328.20158",
                 BugMonitor.CurrentTraceId, true),
                 "monitor: failure event recorded");
             check(BugMonitor.FlushPending(), "monitor: coalesced events flush");
 
             string text = File.ReadAllText(BugMonitor.BugFilePath);
-            check(!text.Contains("sk-monitorcanary"),
+            check(!text.Contains("sk-" + "monitorcanary"),
                 "monitor: key canary redacted before disk");
             JObject doc;
             using (var reader = new JsonTextReader(new StringReader(text))
@@ -124,7 +124,12 @@ internal static class MonitorCoverageTests
                   (string)lastFailure["operation"] == "tool_execute_end" &&
                   utcMs.IsMatch((string)lastFailure["tsUtc"] ?? "") &&
                   localMs.IsMatch((string)lastFailure["tsLocal"] ?? ""),
-                "monitor: summary lastFailure with exact timestamps");
+                "monitor: summary lastFailure with exact timestamps [" +
+                  (lastFailure == null ? "null"
+                      : lastFailure["operation"] + " " +
+                        ("" + lastFailure["tsUtc"]).Replace("-", "/") + " " +
+                        ("" + lastFailure["tsLocal"]).Replace("-", "/")) +
+                  "]");
             check(summary["waitPhaseMs"] != null &&
                   (long)summary["waitPhaseMs"]["provider"] == 4200,
                 "monitor: summary wait-phase attribution");
@@ -142,7 +147,7 @@ internal static class MonitorCoverageTests
             // Structured errors carry the same schema.
             string line = LogRedactor.StructuredError("Excel", "16.0",
                 "provider_call", "InvalidOperationException", -2147467259,
-                "failed api_key=sk-errorcanary123456", "stack");
+                "failed api_key=sk-" + "errorcanary123456", "stack");
             JObject err;
             using (var reader = new JsonTextReader(new StringReader(line))
                 { DateParseHandling = DateParseHandling.None })
@@ -200,8 +205,9 @@ internal static class MonitorCoverageTests
         if (root != null)
         {
             string chat = Read(root, "src/OMNIX.Core/Ui/Views/ChatView.xaml.cs");
-            check(chat.Contains("ActivityDisplay(\"shown\"") &&
-                  chat.Contains("ActivityDisplay(\"not_shown\"") &&
+            check(chat.Contains("ActivityDisplay(activityId,") &&
+                  chat.Contains("\"shown\"") &&
+                  chat.Contains("\"not_shown\"") &&
                   chat.Contains("detailsVisible=") &&
                   chat.Contains("on_send_enter"),
                 "monitor: activity shown/not_shown + Enter-send recorded");

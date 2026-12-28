@@ -451,7 +451,7 @@ internal static class SkillGateTests
         // --- Ali bug file 2026-12-21: weak-model tolerance ---
         string planSource = System.IO.File.ReadAllText(
             "src/OMNIX.Core/Agent/ExecutionPlan.cs");
-        Check(planSource.Contains("SanitizeChecks(step, host)"),
+        Check(planSource.Contains("SanitizeChecks(step, host"),
             "weakmodel: malformed postconditions sanitized, not rejected");
         List<string> specErrors;
         var spec = DatabaseSpecParser.Parse(

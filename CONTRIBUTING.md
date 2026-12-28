@@ -55,7 +55,7 @@ Rules for tests:
 
 ## Project rules
 
-- **Version numbers are always two numbers** (for example `v0.1`), everywhere
+- **Version numbers are always two numbers** (for example `v0.2`), everywhere
   user-visible: release names, docs, in-program text, and changelogs. Never
   add a third number segment. A docs guard test enforces this (third-party
   and internal-schema versions are allowlisted there with a reason). Do not

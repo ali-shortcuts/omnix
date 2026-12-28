@@ -30,7 +30,7 @@ namespace OMNIX.Core.AiGateway.Adapters
         private const int MaxImageBytes = 20 * 1024 * 1024;
         private const int MaxModels = 5000;
 
-        private ProviderCredentials _creds;
+        private volatile ProviderCredentials _creds;
 
         public ProviderInfo Info { get; private set; }
 
@@ -50,17 +50,16 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public void Configure(ProviderCredentials credentials) { _creds = credentials ?? new ProviderCredentials(); }
 
-        private string Model
+        private string Model { get { return ModelOf(_creds); } }
+
+        private static string ModelOf(ProviderCredentials creds)
         {
-            get
-            {
-                string model = _creds == null || string.IsNullOrWhiteSpace(_creds.Model)
-                    ? "" : _creds.Model.Trim();
-                // Manual entry often pastes the catalog form "models/<id>".
-                if (model != null && model.StartsWith("models/", StringComparison.OrdinalIgnoreCase))
-                    model = model.Substring("models/".Length);
-                return model;
-            }
+            string model = creds == null || string.IsNullOrWhiteSpace(creds.Model)
+                ? "" : creds.Model.Trim();
+            // Manual entry often pastes the catalog form "models/<id>".
+            if (model != null && model.StartsWith("models/", StringComparison.OrdinalIgnoreCase))
+                model = model.Substring("models/".Length).Trim();
+            return model;
         }
 
         private static JObject BuildPart(ChatTurn turn)
@@ -89,10 +88,10 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         // Validated key for the x-goog-api-key header: a pasted key with
         // CR/LF or spaces is an auth error, never header injection.
-        private string CleanApiKey()
+        private static string CleanApiKey(ProviderCredentials creds)
         {
             string key;
-            if (!ProviderProtocol.TryCleanApiKey(_creds != null ? _creds.ApiKey : null, out key) ||
+            if (!ProviderProtocol.TryCleanApiKey(creds != null ? creds.ApiKey : null, out key) ||
                 key == null)
                 throw OmnixException.Auth("Gemini API key contains invalid characters (spaces or line breaks). Re-enter the key in Settings." +
                     "; category=invalid_api_key_format");
@@ -101,18 +100,40 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         private static ProviderToolCall DecodeGeminiFunctionCall(JObject call)
         {
+            // {value}-wrapped call/name/args is the same
+            // call; bare casts dropped it or ran it
+            // argument-less / malformed.
+            call = ProviderProtocol.NavObject(call) ?? call;
             if (call == null) return null;
-            string functionName = ProviderProtocol.SafeString(call["name"]) ?? "";
-            var args = call["args"] as JObject ?? new JObject();
+            string functionName =
+                (ProviderProtocol.ScalarText(call["name"]) ?? "").Trim();
+            JToken argsToken = null;
+            foreach (string field in new[]
+                     { "args", "arguments", "parameters", "input" })
+                if (call[field] != null &&
+                    call[field].Type != JTokenType.Null)
+                { argsToken = call[field]; break; }
+            // Present-but-non-object args (scalar/array) are malformed,
+            // never silently "{}" executed argument-less.
+            var args = ProviderProtocol.NavObject(argsToken);
+            if (argsToken != null && args == null)
+                return new ProviderToolCall
+                {
+                    Id = "",
+                    Name = ToolNames.Normalize(functionName),
+                    ArgumentsJson = "__MALFORMED_NATIVE_TOOL_ARGUMENTS__"
+                };
+            args = args ?? new JObject();
 
             if (string.Equals(functionName, "omnix_tool", StringComparison.OrdinalIgnoreCase))
             {
-                string tool = ToolNames.Normalize(ProviderProtocol.SafeString(args["tool"]) ?? "");
-                string argsJson = ProviderProtocol.SafeString(args["args_json"]);
+                string tool = ToolNames.Normalize(
+                    ProviderProtocol.ScalarText(args["tool"]) ?? "");
+                string argsJson =
+                    ProviderProtocol.ScalarText(args["args_json"]);
                 if (string.IsNullOrWhiteSpace(argsJson) && args["args"] != null)
-                    argsJson = args["args"].Type == JTokenType.String
-                        ? (string)args["args"]
-                        : args["args"].ToString(Formatting.None);
+                    argsJson = ProviderProtocol.ToolArgumentsJson(args["args"]) ??
+                        "__MALFORMED_NATIVE_TOOL_ARGUMENTS__";
                 return new ProviderToolCall
                 {
                     Id = "",
@@ -131,6 +152,43 @@ namespace OMNIX.Core.AiGateway.Adapters
                 ArgumentsJson = directArgs.Length > ProviderProtocol.MaxFunctionArgChars
                     ? "__MALFORMED_NATIVE_TOOL_ARGUMENTS__" : directArgs
             };
+        }
+
+        // Every call a part carries: functionCall /
+        // function_call, single or array, {value}-wrapped,
+        // or a bare name/args part. Thought parts are
+        // reasoning, never executed calls.
+        private static List<ProviderToolCall> DecodeGeminiPartCalls(
+            JObject part)
+        {
+            var calls = new List<ProviderToolCall>();
+            if (part == null ||
+                ProviderProtocol.IsThoughtPart(part))
+                return calls;
+            JToken callToken = part["functionCall"] ??
+                               part["function_call"];
+            if (callToken == null && part["text"] == null &&
+                part["name"] != null &&
+                (part["args"] != null ||
+                 part["arguments"] != null ||
+                 part["parameters"] != null ||
+                 part["input"] != null))
+                callToken = part;
+            var callArray = ProviderProtocol.NavArray(callToken);
+            if (callArray != null)
+            {
+                foreach (JToken entry in callArray)
+                {
+                    var decoded = DecodeGeminiFunctionCall(
+                        ProviderProtocol.NavObject(entry));
+                    if (decoded != null) calls.Add(decoded);
+                }
+                return calls;
+            }
+            var single = DecodeGeminiFunctionCall(
+                ProviderProtocol.NavObject(callToken));
+            if (single != null) calls.Add(single);
+            return calls;
         }
 
         public string BuildPayload(ChatRequest request, bool stream)
@@ -179,7 +237,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                 {
                     new JObject
                     {
-                        { "functionDeclarations", ToolSchemas.BuildGeminiTools() }
+                        { "functionDeclarations", ToolSchemas.BuildGeminiTools(request.NativeToolNames) }
                     }
                 };
                 payload["toolConfig"] = new JObject
@@ -187,24 +245,35 @@ namespace OMNIX.Core.AiGateway.Adapters
                     { "functionCallingConfig", new JObject { { "mode", "AUTO" } } }
                 };
             }
+            if (request.MaxOutputTokens > 0)
+                payload["generationConfig"] = new JObject
+                {
+                    { "maxOutputTokens", Math.Min(request.MaxOutputTokens, 65536) }
+                };
 
             return payload.ToString(Formatting.None);
         }
 
         public async Task<ChatResponse> SendAsync(ChatRequest request, Action<string> onDelta, CancellationToken ct)
         {
-            if (_creds == null || string.IsNullOrEmpty(_creds.ApiKey))
+            // One-shot capture: a concurrent Configure (another pane)
+            // must not swap model/key mid-send or on the fallback
+            // resend, nor relabel the response. Selected stays.
+            ProviderCredentials creds = _creds;
+            if (creds == null || string.IsNullOrEmpty(creds.ApiKey))
                 throw OmnixException.Auth("No Gemini API key configured.");
 
-            if (string.IsNullOrWhiteSpace(Model))
+            if (string.IsNullOrWhiteSpace(ModelOf(creds)))
                 throw OmnixException.Model("Select a Gemini model from Load Models or enter a model ID before sending.");
 
+            // Any chunk (incl. empty reasoning/tool heartbeat) vetoes
+            // the fallback resend: generation already started/counted.
             bool sawDelta = false;
             Action<string> tracked = onDelta == null ? (Action<string>)null
                 : part => { sawDelta = true; onDelta(part); };
             try
             {
-                return await SendOnceAsync(request, tracked, ct).ConfigureAwait(false);
+                return await SendOnceAsync(creds, request, tracked, ct).ConfigureAwait(false);
             }
             catch (OmnixException ex)
             {
@@ -216,9 +285,10 @@ namespace OMNIX.Core.AiGateway.Adapters
                         SystemPrompt = request.SystemPrompt,
                         History = request.History,
                         UserTurn = request.UserTurn,
-                        UseNativeTools = false
+                        UseNativeTools = false,
+                        MaxOutputTokens = request.MaxOutputTokens
                     };
-                    return await SendOnceAsync(fallback, tracked, ct).ConfigureAwait(false);
+                    return await SendOnceAsync(creds, fallback, tracked, ct).ConfigureAwait(false);
                 }
                 throw;
             }
@@ -230,9 +300,21 @@ namespace OMNIX.Core.AiGateway.Adapters
                    ProviderProtocol.IsNativeToolRejectionDetails(ex.TechnicalDetails);
         }
 
-        private async Task<ChatResponse> SendOnceAsync(ChatRequest request, Action<string> onDelta, CancellationToken ct)
+        private async Task<ChatResponse> SendOnceAsync(
+            ProviderCredentials creds, ChatRequest request,
+            Action<string> onDelta, CancellationToken ct)
         {
-            string url = Base + "/models/" + Uri.EscapeDataString(Model) +
+            string model = ModelOf(creds);
+            bool toolsSent = request != null && request.UseNativeTools;
+            // Tuned models live under tunedModels/<id>, not models/<id>
+            // (ProviderProtocol's custom-Gemini path already does this;
+            // escaping the slash here 404ed every manual tuned model).
+            string url = model.StartsWith("tunedModels/",
+                             StringComparison.OrdinalIgnoreCase)
+                ? Base + "/tunedModels/" + Uri.EscapeDataString(
+                      model.Substring("tunedModels/".Length)) +
+                  (onDelta != null ? ":streamGenerateContent?alt=sse" : ":generateContent")
+                : Base + "/models/" + Uri.EscapeDataString(model) +
                          (onDelta != null ? ":streamGenerateContent?alt=sse" : ":generateContent");
 
             try
@@ -240,7 +322,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                 using (var client = HttpClientFactory.Create(null, url))
                 using (var req = new HttpRequestMessage(HttpMethod.Post, url))
                 {
-                    req.Headers.TryAddWithoutValidation("x-goog-api-key", CleanApiKey());
+                    req.Headers.TryAddWithoutValidation("x-goog-api-key", CleanApiKey(creds));
                     req.Content = new StringContent(BuildPayload(request, onDelta != null), Encoding.UTF8, "application/json");
                     using (var response = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
                     {
@@ -248,13 +330,22 @@ namespace OMNIX.Core.AiGateway.Adapters
                         {
                             string err = await SseLineReader.ReadErrorBodyAsync(response, ct).ConfigureAwait(false);
                             throw HttpStatusMapper.Map((int)response.StatusCode, err, "Gemini",
-                                OpenAiCompatibleClient.RetryAfterSeconds(response));
+                                OpenAiCompatibleClient.RetryAfterSeconds(response),
+                                toolsSent, false);
                         }
 
+                        if (ProviderProtocol.IsHtmlContentType(
+                                response.Content.Headers.ContentType != null
+                                    ? response.Content.Headers.ContentType.MediaType : null))
+                            throw OmnixException.Provider(
+                                "Gemini returned an HTML page instead of an API response (proxy or login page?)." +
+                                "; category=unexpected_html_response; provider_response_body=REDACTED");
                         var sb = new StringBuilder();
                         var nativeCalls = new List<ProviderToolCall>();
                         bool streamComplete = false;
                         string finishReason = null;
+                        int reasoningChars = 0;
+                        int promptTokens = 0, completionTokens = 0;
                         if (onDelta == null)
                         {
                             string full = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxJsonBodyBytes, ct).ConfigureAwait(false);
@@ -263,38 +354,72 @@ namespace OMNIX.Core.AiGateway.Adapters
                             if (embeddedStatus.HasValue)
                                 throw HttpStatusMapper.Map(embeddedStatus.Value,
                                     root["error"] != null ? root["error"].ToString(Newtonsoft.Json.Formatting.None) : "",
-                                    "Gemini", ProviderProtocol.EmbeddedRetryAfterSeconds(root));
+                                    "Gemini", ProviderProtocol.EmbeddedRetryAfterSeconds(root),
+                                    toolsSent, false);
+                            if (ProviderProtocol.HasEmbeddedError(root))
+                                throw OmnixException.Provider(
+                                    "Gemini returned an embedded error with no recognizable status." +
+                                    "; category=embedded_error; provider_response_body=REDACTED");
                             finishReason = ProviderProtocol.ExtractFinishReason(root);
-                            foreach (JObject part in root.SelectTokens("candidates[0].content.parts[*]").OfType<JObject>())
+                            int? usagePrompt, usageCompletion;
+                            ProviderProtocol.ExtractUsage(root, out usagePrompt, out usageCompletion);
+                            if (usagePrompt.HasValue) promptTokens = usagePrompt.Value;
+                            if (usageCompletion.HasValue) completionTokens = usageCompletion.Value;
+                            string bareContent;
+                            var rootParts = ProviderProtocol
+                                .GeminiPartTokens(root, out bareContent);
+                            if (!string.IsNullOrEmpty(bareContent))
                             {
-                                if (ProviderProtocol.SafeBool(part["thought"]) == true) continue;
-                                string text = ProviderProtocol.SafeString(part["text"]);
+                                if (sb.Length + bareContent.Length > MaxAssistantChars)
+                                    throw OmnixException.Provider("Gemini returned an over-sized assistant response.");
+                                sb.Append(bareContent);
+                            }
+                            foreach (JToken partToken in rootParts)
+                            {
+                                string barePart =
+                                    ProviderProtocol.SafeString(partToken);
+                                if (barePart != null)
+                                {
+                                    if (sb.Length + barePart.Length > MaxAssistantChars)
+                                        throw OmnixException.Provider("Gemini returned an over-sized assistant response.");
+                                    sb.Append(barePart);
+                                    continue;
+                                }
+                                var part = partToken as JObject;
+                                if (part == null) continue;
+                                if (ProviderProtocol.IsThoughtPart(part))
+                                {
+                                    reasoningChars += (ProviderProtocol
+                                        .GeminiPartText(part) ?? "").Length;
+                                    continue;
+                                }
+                                string text = ProviderProtocol
+                                    .GeminiPartText(part);
                                 if (!string.IsNullOrEmpty(text))
                                 {
                                     if (sb.Length + text.Length > MaxAssistantChars)
                                         throw OmnixException.Provider("Gemini returned an over-sized assistant response.");
                                     sb.Append(text);
                                 }
-
-                                var functionCall = part["functionCall"] as JObject;
-                                if (functionCall != null)
+                                foreach (var decoded in
+                                         DecodeGeminiPartCalls(part))
                                 {
-                                    var decoded = DecodeGeminiFunctionCall(functionCall);
-                                    if (decoded != null)
-                                    {
-                                        if (nativeCalls.Count >= 16)
-                                            throw OmnixException.Provider("Gemini returned too many tool calls; response rejected.");
-                                        nativeCalls.Add(decoded);
-                                    }
+                                    if (nativeCalls.Count >= 16)
+                                        throw OmnixException.Provider("Gemini returned too many tool calls; response rejected.");
+                                    nativeCalls.Add(decoded);
                                 }
                             }
                         }
                         else
                         {
                             var tracker = new ProviderStreamTracker();
+                            var textMerger = new CumulativeDeltaMerger();
+                            var reasoningMerger = new CumulativeDeltaMerger();
+                            var callDeduper = new ToolCallChunkDeduper();
                             using (var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
                             {
-                                foreach (string data in SseLineReader.ReadDataLines(stream, ct))
+                                foreach (string data in SseLineReader.ReadDataLines(stream, ct,
+                                             () => onDelta(string.Empty)))
                                 {
                                     JObject chunk;
                                     var streamEvent = tracker.Observe(data, out chunk);
@@ -303,18 +428,73 @@ namespace OMNIX.Core.AiGateway.Adapters
                                     {
                                         if (tracker.LastErrorStatus.HasValue)
                                             throw HttpStatusMapper.Map(tracker.LastErrorStatus.Value,
-                                                "", "Gemini", tracker.LastRetryAfterSeconds);
+                                                "", "Gemini", tracker.LastRetryAfterSeconds,
+                                                toolsSent, false);
                                         throw OmnixException.Provider("Gemini: " + tracker.LastError + "." +
                                             "; category=" + (streamEvent == ProviderStreamEvent.Error
                                                 ? "stream_error" : "stream_malformed") +
                                             "; provider_response_body=REDACTED");
                                     }
                                     if (chunk == null) break; // [DONE]
+                                    // Chunk activity: a tool-call/reasoning
+                                    // chunk is provider life for the watchdog
+                                    // even with no visible text yet. Null =
+                                    // real chunk; "" = keepalive only.
+                                    if (onDelta != null) onDelta(null);
+                                    int? chunkPrompt, chunkCompletion;
+                                    ProviderProtocol.ExtractUsage(chunk, out chunkPrompt, out chunkCompletion);
+                                    if (chunkPrompt.HasValue) promptTokens = chunkPrompt.Value;
+                                    if (chunkCompletion.HasValue) completionTokens = chunkCompletion.Value;
 
-                                    foreach (JObject part in chunk.SelectTokens("candidates[0].content.parts[*]").OfType<JObject>())
+                                    // Dedupe only against the previous
+                                    // chunk (cumulative resend); A,B,A is
+                                    // legitimate. Same-chunk identical
+                                    // calls are parallel calls.
+                                    callDeduper.BeginChunk();
+                                    string chunkBare;
+                                    var chunkParts = ProviderProtocol
+                                        .GeminiPartTokens(chunk, out chunkBare);
+                                    if (!string.IsNullOrEmpty(chunkBare))
                                     {
-                                        if (ProviderProtocol.SafeBool(part["thought"]) == true) continue;
-                                        string delta = ProviderProtocol.SafeString(part["text"]);
+                                        string bareDelta =
+                                            textMerger.Append(chunkBare);
+                                        if (!string.IsNullOrEmpty(bareDelta))
+                                        {
+                                            if (sb.Length + bareDelta.Length > MaxAssistantChars)
+                                                throw OmnixException.Provider("Gemini streamed an over-sized assistant response.");
+                                            sb.Append(bareDelta);
+                                            onDelta(bareDelta);
+                                        }
+                                    }
+                                    foreach (JToken partToken in chunkParts)
+                                    {
+                                        string barePart =
+                                            ProviderProtocol.SafeString(partToken);
+                                        if (barePart != null)
+                                        {
+                                            string bareDelta =
+                                                textMerger.Append(barePart);
+                                            if (!string.IsNullOrEmpty(bareDelta))
+                                            {
+                                                if (sb.Length + bareDelta.Length > MaxAssistantChars)
+                                                    throw OmnixException.Provider("Gemini streamed an over-sized assistant response.");
+                                                sb.Append(bareDelta);
+                                                onDelta(bareDelta);
+                                            }
+                                            continue;
+                                        }
+                                        var part = partToken as JObject;
+                                        if (part == null) continue;
+                                        if (ProviderProtocol.IsThoughtPart(part))
+                                        {
+                                            // Cumulative gateways resend
+                                            // thought whole; count suffix only.
+                                            reasoningChars += reasoningMerger.Append(
+                                                ProviderProtocol.GeminiPartText(part)).Length;
+                                            continue;
+                                        }
+                                        string delta = textMerger.Append(
+                                            ProviderProtocol.GeminiPartText(part));
                                         if (!string.IsNullOrEmpty(delta))
                                         {
                                             if (sb.Length + delta.Length > MaxAssistantChars)
@@ -322,14 +502,10 @@ namespace OMNIX.Core.AiGateway.Adapters
                                             sb.Append(delta);
                                             onDelta(delta);
                                         }
-
-                                        var functionCall = part["functionCall"] as JObject;
-                                        if (functionCall != null)
+                                        foreach (var decoded in
+                                                 DecodeGeminiPartCalls(part))
                                         {
-                                            var decoded = DecodeGeminiFunctionCall(functionCall);
-                                            if (decoded != null &&
-                                                !nativeCalls.Any(x => string.Equals(x.Name, decoded.Name, StringComparison.Ordinal) &&
-                                                                      string.Equals(x.ArgumentsJson, decoded.ArgumentsJson, StringComparison.Ordinal)))
+                                            if (!callDeduper.IsDuplicate(decoded.Name, decoded.ArgumentsJson))
                                             {
                                                 if (nativeCalls.Count >= 16)
                                                     throw OmnixException.Provider("Gemini streamed too many tool calls; response rejected.");
@@ -337,8 +513,24 @@ namespace OMNIX.Core.AiGateway.Adapters
                                             }
                                         }
                                     }
+                                    callDeduper.EndChunk();
+                                    // Terminal chunk processed above: a
+                                    // held-open socket / keepalives after
+                                    // finishReason must not stall the
+                                    // complete answer (client path breaks).
+                                    if (streamEvent == ProviderStreamEvent.Terminal)
+                                        break;
                                 }
                             }
+                            string flushedText = textMerger.Flush();
+                            if (!string.IsNullOrEmpty(flushedText))
+                            {
+                                if (sb.Length + flushedText.Length > MaxAssistantChars)
+                                    throw OmnixException.Provider("Gemini streamed an over-sized assistant response.");
+                                sb.Append(flushedText);
+                                onDelta(flushedText);
+                            }
+                            reasoningChars += reasoningMerger.Flush().Length;
                             streamComplete = tracker.IsComplete;
                             finishReason = tracker.FinishReason;
                         }
@@ -359,8 +551,12 @@ namespace OMNIX.Core.AiGateway.Adapters
                         return new ChatResponse
                         {
                             Text = sb.ToString(),
-                            Model = Model,
+                            Model = model,
                             FinishReason = finishReason,
+                            HttpStatus = (int)response.StatusCode,
+                            ReasoningChars = reasoningChars,
+                            PromptTokens = promptTokens,
+                            CompletionTokens = completionTokens,
                             ToolCalls = nativeCalls.Count > 0 ? nativeCalls : null
                         };
                     }
@@ -373,21 +569,35 @@ namespace OMNIX.Core.AiGateway.Adapters
                 throw;
             }
             catch (HttpRequestException ex)
-            { throw OmnixException.Network(ProviderProtocol.TransportErrorDetails("Gemini", ex.GetType().Name)); }
+            { throw OmnixException.Network(ProviderProtocol.TransportErrorDetails("Gemini", ex)); }
+            catch (InvalidDataException)
+            { throw OmnixException.Provider("Gemini returned a malformed or over-sized response.; category=invalid_response; provider_response_body=REDACTED"); }
+            catch (JsonException)
+            { throw OmnixException.Provider("Gemini returned a malformed response.; category=invalid_response; provider_response_body=REDACTED"); }
+            catch (IOException)
+            { throw OmnixException.Provider("Gemini response was cut off mid-stream.; category=stream_truncated; provider_response_body=REDACTED"); }
             catch (OmnixException) { throw; }
             catch (Exception ex)
-            { throw OmnixException.Provider(ProviderProtocol.TransportErrorDetails("Gemini", ex.GetType().Name)); }
+            { throw OmnixException.Provider(ProviderProtocol.TransportErrorDetails("Gemini", ex)); }
         }
 
         public async Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct)
         {
-            if (_creds == null || string.IsNullOrEmpty(_creds.ApiKey))
+            ProviderCredentials creds = _creds;
+            if (creds == null || string.IsNullOrEmpty(creds.ApiKey))
                 throw OmnixException.Auth("No Gemini API key configured.");
 
+            // Overall deadline across pages (5 x 20s per-page was up to
+            // 100s of hanging Load Models); user Stop stays a cancel.
+            using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+            deadline.CancelAfter(TimeSpan.FromSeconds(60));
+            CancellationToken token = deadline.Token;
+            var list = new List<string>();
             try
             {
-                var list = new List<string>();
-                var seenModels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var seenModels = new HashSet<string>(StringComparer.Ordinal);
+                var seenTokens = new HashSet<string>(StringComparer.Ordinal);
                 string pageToken = null;
                 int pages = 0;
 
@@ -395,43 +605,63 @@ namespace OMNIX.Core.AiGateway.Adapters
                 {
                     do
                     {
-                        ct.ThrowIfCancellationRequested();
+                        token.ThrowIfCancellationRequested();
                         string url = Base + "/models?pageSize=1000" +
                                      (string.IsNullOrEmpty(pageToken) ? "" : "&pageToken=" + Uri.EscapeDataString(pageToken));
                         using (var req = new HttpRequestMessage(HttpMethod.Get, url))
                         {
-                            req.Headers.TryAddWithoutValidation("x-goog-api-key", CleanApiKey());
-                            using (var response = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
+                            req.Headers.TryAddWithoutValidation("x-goog-api-key", CleanApiKey(creds));
+                            using (var response = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false))
                             {
                                 if (!response.IsSuccessStatusCode)
                                 {
-                                    string err = await SseLineReader.ReadErrorBodyAsync(response, ct).ConfigureAwait(false);
+                                    string err = await SseLineReader.ReadErrorBodyAsync(response, token).ConfigureAwait(false);
                                     throw HttpStatusMapper.Map((int)response.StatusCode, err, "Gemini",
-                                        OpenAiCompatibleClient.RetryAfterSeconds(response));
+                                        OpenAiCompatibleClient.RetryAfterSeconds(response),
+                                        false, false);
                                 }
 
-                                string json = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxJsonBodyBytes, ct).ConfigureAwait(false);
-                                var root = ProviderProtocol.ParseObjectBounded(json);
-                                var models = root["models"] as JArray;
-                                if (models != null)
-                                foreach (var m in models.OfType<JObject>())
+                                string json = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxJsonBodyBytes, token).ConfigureAwait(false);
+                                var root = ProviderProtocol.ParseCatalogRoot(json);
+                                int? catalogError = ProviderProtocol.EmbeddedErrorStatus(root);
+                                if (catalogError.HasValue)
+                                    throw HttpStatusMapper.Map(catalogError.Value, "", "Gemini",
+                                        ProviderProtocol.EmbeddedRetryAfterSeconds(root),
+                                        false, false);
+                                if (ProviderProtocol.HasEmbeddedError(root))
+                                    throw OmnixException.Provider(
+                                        "Gemini model catalog returned an embedded error." +
+                                        "; category=embedded_error; provider_response_body=REDACTED");
+                                // Shared catalog parser: {value}
+                                // models/entry/name/methods and
+                                // snake/spaced method forms are
+                                // the same catalog; the adapter's
+                                // bare casts emptied Load Models.
+                                foreach (string name in ProviderProtocol
+                                             .ParseGeminiModels(root))
                                 {
                                     if (list.Count >= MaxModels) break;
-                                    string name = ProviderProtocol.SafeString(m["name"]) ?? "";
-                                    if (name.Length > ProviderProtocol.MaxModelIdChars) continue;
-                                    if (name.StartsWith("models/", StringComparison.Ordinal)) name = name.Substring(7);
-                                    var methods = m["supportedGenerationMethods"] as JArray;
-                                    if (methods != null && !methods.Any(t => ProviderProtocol.SafeString(t) == "generateContent")) continue;
                                     // Registry guidance recommends Gemma for its
                                     // larger free quota; it must be listable.
                                     if (!name.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase) &&
                                         !name.StartsWith("gemma-", StringComparison.OrdinalIgnoreCase)) continue;
-                                    if (!string.IsNullOrWhiteSpace(name) && seenModels.Add(name))
+                                    if (seenModels.Add(name))
                                         list.Add(name);
                                 }
-                                pageToken = list.Count >= MaxModels ? null
-                                    : ProviderProtocol.SafeString(root["nextPageToken"]);
-                                if (pageToken != null && pageToken.Length > 2048) pageToken = null;
+                                string nextTokenRaw = list.Count >= MaxModels ? null
+                                    : ProviderProtocol.ScalarText(root["nextPageToken"]);
+                                // Whitespace-only token is a broken
+                                // cursor: stop with page 1 instead of
+                                // requesting pageToken=%20 and losing it.
+                                string nextToken = nextTokenRaw == null
+                                    ? null : nextTokenRaw.Trim();
+                                // A repeated token would page the same
+                                // models until the page cap; stop with
+                                // what is already listed.
+                                // Cycle guard (A->B->A), not only an
+                                // immediate repeat.
+                                pageToken = nextToken != null && nextToken.Length <= 2048 &&
+                                    seenTokens.Add(nextToken) ? nextToken : null;
                             }
                         }
                         pages++;
@@ -443,14 +673,21 @@ namespace OMNIX.Core.AiGateway.Adapters
             catch (OperationCanceledException)
             {
                 if (!ct.IsCancellationRequested)
+                {
+                    // Partial catalog precedent: models already
+                    // listed are real; a hung later page must not
+                    // discard them.
+                    if (list.Count > 0) return list;
                     throw OmnixException.Timeout("Gemini model discovery timed out.");
+                }
                 throw;
             }
             catch (HttpRequestException ex)
-            { throw OmnixException.Network(ProviderProtocol.TransportErrorDetails("Gemini", ex.GetType().Name)); }
+            { throw OmnixException.Network(ProviderProtocol.TransportErrorDetails("Gemini", ex)); }
             catch (OmnixException) { throw; }
             catch (Exception ex)
-            { throw OmnixException.Provider(ProviderProtocol.TransportErrorDetails("Gemini", ex.GetType().Name)); }
+            { throw OmnixException.Provider(ProviderProtocol.TransportErrorDetails("Gemini", ex)); }
+            }
         }
 
         public async Task<bool> TestConnectionAsync(CancellationToken ct)
@@ -460,13 +697,30 @@ namespace OMNIX.Core.AiGateway.Adapters
                 var models = await ListModelsAsync(ct).ConfigureAwait(false);
                 return models != null && models.Count > 0;
             }
+            catch (OperationCanceledException)
+            {
+                // Stop/timeout of the caller is not "connection failed":
+                // swallowing it mislabels the model/provider as broken.
+                if (ct.IsCancellationRequested) throw;
+                return false;
+            }
             catch
             {
                 return false;
             }
         }
 
-        public bool SupportsVisionNow() { return VisionCapability.Effective(Info.Id, Model, true, false); }
+        public bool SupportsVisionNow()
+        {
+            // Catalog admits text Gemma models beside Gemini; a blanket
+            // provider flag sent images to text-only Gemma. Only
+            // gemini-* ids carry the provider vision flag; gemma-*
+            // falls to the known-model table / unknown=no.
+            string model = (Model ?? "").Trim();
+            bool geminiFlag = model.StartsWith("gemini-",
+                StringComparison.OrdinalIgnoreCase);
+            return VisionCapability.Effective(Info.Id, Model, geminiFlag, false);
+        }
 
     }
 }

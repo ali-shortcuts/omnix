@@ -318,6 +318,9 @@ namespace OMNIX.Core.Tools
         public static int EffectivePaceMs(int settingMs, bool teachingMode)
         {
             if (teachingMode) return Math.Max(700, Math.Min(2000, settingMs));
+            // Instant means instant: 0 used to become a hidden 120 ms
+            // floor, so a 109-stage build paid ~13 s of pure delay
+            // even on the Instant preset (Ali: work is slow).
             if (settingMs <= 0) return 0;
             return Math.Max(1, Math.Min(2000, settingMs));
         }

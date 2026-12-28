@@ -61,21 +61,35 @@ public static class RuntimeDiagnosticJournalHarness
         string temp = Path.Combine(Path.GetTempPath(), "omnix-journal-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(temp);
 
-        var field = typeof(Logger).GetField("_baseDir", BindingFlags.Static | BindingFlags.NonPublic);
-        if (field == null) throw new InvalidOperationException("Logger._baseDir field not found.");
-        field.SetValue(null, temp);
+        // Set the base dir through OverrideBaseDir, not the raw
+        // _baseDir field: LogsDir only honours _baseDir when the
+        // _baseDirOverridden flag is also set (otherwise it falls
+        // back to BugMonitor.LogsDir, the real profile folder).
+        // Setting the field alone sent every journal write to the
+        // real logs dir, temp\logs was never created, and the
+        // AppendAllText below threw DirectoryNotFoundException
+        // for temp\logs\runtime-events.jsonl (CI request-budget).
+        var overrideBaseDir = typeof(Logger).GetProperty("OverrideBaseDir",
+            BindingFlags.Static | BindingFlags.NonPublic);
+        if (overrideBaseDir == null) throw new InvalidOperationException("Logger.OverrideBaseDir property not found.");
+        overrideBaseDir.SetValue(null, temp, null);
 
         string marker = "OMNIX_SECRET_" + Guid.NewGuid().ToString("N");
         string fakePrompt = "PROMPT_CONTENT_" + Guid.NewGuid().ToString("N");
         string fakeDocument = "DOCUMENT_CONTENT_" + Guid.NewGuid().ToString("N");
 
-        RuntimeDiagnosticJournal.BeginRequest("Excel", true, fakePrompt.Length, 3, false);
+        // BeginRequest returns the trace token; the terminal calls
+        // require it (mon1437 removed the token-less overloads so a
+        // duplicate terminal cannot consume an enclosing request).
+        // This harness compiles as an external assembly, so it only
+        // sees the public token-carrying API.
+        string requestTrace = RuntimeDiagnosticJournal.BeginRequest("Excel", true, fakePrompt.Length, 3, false);
         RuntimeDiagnosticJournal.SetProvider("custom", "test-model");
         RuntimeDiagnosticJournal.Event("tool_execute_start", "write_to_cell", "write", null, null,
             "api_key=" + marker + "; baseUrl=https://private.invalid/v1; safe=metadata");
         RuntimeDiagnosticJournal.Event("tool_execute_end", "write_to_cell", "success", 123, null,
             "successfulWrites=1; failedWrites=0");
-        RuntimeDiagnosticJournal.CompleteRequest("success", 1, 0, true);
+        RuntimeDiagnosticJournal.CompleteRequest(requestTrace, "success", 1, 0, true);
 
         string journeyPath = Path.Combine(temp, "logs", "runtime-journey.log");
         string jsonlPath = Path.Combine(temp, "logs", "runtime-events.jsonl");
@@ -151,12 +165,12 @@ public static class RuntimeDiagnosticJournalHarness
         if(!findings.Any(f=>(string)f["code"]=="stage_without_end_event" && (string)f["evidence"]=="incomplete_evidence")) failures.Add("Report lost incomplete-stage qualification.");
         var completed=requests.OfType<JObject>().Single(r=>(string)r["traceId"]=="cccccccccccccccc");
         if(((JArray)completed["findings"]).Count!=0) failures.Add("Completed request falsely diagnosed as incomplete.");
-        var many=Enumerable.Range(0,5002).Select(i=>(JObject)done.DeepClone());
+        var many=Enumerable.Range(0,DiagnosticReport.MaxRetainedEvents+2).Select(i=>(JObject)done.DeepClone());
         var bounded=DiagnosticReport.Analyze(many);
-        if((int)bounded["retainedEvents"]!=5000 || (int)bounded["evictedEvents"]!=2) failures.Add("Diagnostic report event limit failed.");
-        RuntimeDiagnosticJournal.BeginRequest("Excel",true,0,0,false);
+        if((int)bounded["retainedEvents"]!=DiagnosticReport.MaxRetainedEvents || (int)bounded["evictedEvents"]!=2) failures.Add("Diagnostic report event limit failed.");
+        string abandonTrace = RuntimeDiagnosticJournal.BeginRequest("Excel",true,0,0,false);
         RuntimeDiagnosticJournal.ExceptionEvent("write_apply_end","insert_formula","exception",123,new System.Runtime.InteropServices.COMException(marker,-2147467259));
-        RuntimeDiagnosticJournal.AbandonRequest("provider_exception",null);
+        RuntimeDiagnosticJournal.AbandonRequest(abandonTrace,"provider_exception",null);
         File.AppendAllText(jsonlPath,"\nnot-json\n");
         var collected=DiagnosticReport.Collect();
         if(collected.ToString().Contains(marker) || (int)collected["malformedOrUnknownLines"]<1) failures.Add("Diagnostic collection failed closed-input sanitization.");

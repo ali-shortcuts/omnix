@@ -193,7 +193,10 @@ namespace OMNIX.Core.AiGateway
         public static List<string> OrderModels(ProviderPreset preset, IEnumerable<string> liveModels)
         {
             var live = new List<string>();
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            // Ordinal: model ids are case-sensitive on several
+            // providers; case-insensitive dedupe silently hid one of
+            // two distinct catalog models from Settings.
+            var seen = new HashSet<string>(StringComparer.Ordinal);
             if (liveModels != null)
                 foreach (string raw in liveModels)
                 {
@@ -202,13 +205,17 @@ namespace OMNIX.Core.AiGateway
                     if (seen.Add(id)) live.Add(id);
                 }
             var free = new List<string>();
-            var freeSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var freeSet = new HashSet<string>(StringComparer.Ordinal);
             if (preset != null && preset.FreeModels != null)
                 foreach (string raw in preset.FreeModels)
                 {
                     if (string.IsNullOrWhiteSpace(raw)) continue;
+                    string wanted = raw.Trim();
+                    // Exact case only: ids are case-sensitive, a
+                    // case-variant is a different (possibly paid)
+                    // model and must not be promoted as known-free.
                     string match = live.FirstOrDefault(x =>
-                        string.Equals(x, raw.Trim(), StringComparison.OrdinalIgnoreCase));
+                            string.Equals(x, wanted, StringComparison.Ordinal));
                     if (match != null && freeSet.Add(match)) free.Add(match);
                 }
             // Free-first beyond the maintained list: catalog ids that

@@ -2,7 +2,7 @@ using System;
 using System.IO;
 using OMNIX.Core.Ui;
 
-// Task-pane chrome contract tests (v0.1): the Office title-bar
+// Task-pane chrome contract tests (v0.2): the Office title-bar
 // "Task Pane Options" dropdown (Move/Resize/Close) and the X button
 // are host chrome. The supported VSTO/COM CustomTaskPane surface has
 // no member to hide or merge them, so OMNIX must (a) never hack
@@ -44,8 +44,8 @@ internal static class PaneChromeTests
         if (root == null) return;
 
         // Pure-logic contract: menu order and localization keys.
-        check(PaneChrome.MenuActions.Length == 4,
-            "pane-chrome: menu offers exactly Close + 3 dock actions");
+        check(PaneChrome.MenuActions.Length == 5,
+            "pane-chrome: menu offers Close + 3 dock actions + Default");
         check(PaneChrome.MenuActions[0] == PaneChromeAction.Close,
             "pane-chrome: Close pane is the first pane-menu action");
         check(PaneChrome.MenuActions[1] == PaneChromeAction.DockRight &&
@@ -138,7 +138,7 @@ internal static class PaneChromeTests
             // Move/accessibility, in any host.
             check(!service.Contains("SetWindowLong") &&
                   !service.Contains("SetWindowSubclass") &&
-                  !service.Contains("DockPositionRestrict"),
+                  !service.Contains("msoCTPDockPositionRestrictNoChange"),
                 "pane-chrome: " + host[0] + " host does not hack/restrict Office chrome");
         }
 

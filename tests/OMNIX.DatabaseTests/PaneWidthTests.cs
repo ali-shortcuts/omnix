@@ -3,7 +3,7 @@ using System.IO;
 using OMNIX.Core.Settings;
 using OMNIX.Core.Ui;
 
-// Task pane width lane (v0.1): responsive 420 DIP default, host/DPI-aware
+// Task pane width lane (v0.2): responsive 420 DIP default, host/DPI-aware
 // clamping, and remembered user width. The pure policy
 // (OMNIX.Core.Ui.TaskPaneWidth) and the settings persistence path are the
 // exact production code; the three VSTO hosts cannot execute on Linux, so

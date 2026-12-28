@@ -51,7 +51,7 @@ jobs:
 
           requested="$REQUESTED_PREVIEW_TAG"
           if [[ -z "$requested" ]]; then
-            tag="v0.1-preview.${GITHUB_RUN_NUMBER}"
+            tag="v0.2-preview.${GITHUB_RUN_NUMBER}"
           else
             tag="$requested"
           fi

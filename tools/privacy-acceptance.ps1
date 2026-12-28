@@ -203,8 +203,18 @@ public static class PrivacyAcceptanceHarness
                 settings.CustomProvider.BaseUrl = "https://privacy-test.invalid/v1";
 
             var registry = new ProviderRegistry();
-            var mutable = registry.All as IList<IProviderAdapter>;
-            if (mutable == null) throw new InvalidOperationException("Provider registry is not mutable for isolated acceptance instrumentation.");
+            // ProviderRegistry.All is a deliberate read-only view
+            // (AsReadOnly): casting it to IList and Adding threw
+            // "Collection is read-only" on CI. Compose this isolated
+            // registry the same way the workspace acceptance harness
+            // does -- through the private backing list -- so the
+            // product surface stays read-only for every real caller.
+            var mutable = (List<IProviderAdapter>)typeof(ProviderRegistry)
+                .GetField("_providers",
+                    System.Reflection.BindingFlags.NonPublic |
+                    System.Reflection.BindingFlags.Instance)
+                .GetValue(registry);
+            if (mutable == null) throw new InvalidOperationException("Provider registry backing list missing for isolated acceptance instrumentation.");
 
             var fakeCloud = new PrivacyFakeAdapter("privacy-test-cloud", ProviderKind.Cloud);
             var fakeLocal = new PrivacyFakeAdapter("privacy-test-local", ProviderKind.Local);
@@ -248,7 +258,7 @@ public static class PrivacyAcceptanceHarness
             settings.SelectedProviderId = fakeCloud.Info.Id; settings.Models[fakeCloud.Info.Id] = "fixture-model"; settings.Models[fakeLocal.Info.Id] = "fixture-model";
             var denyGateway = new AiGateway(registry);
             int denyConfirmCount = 0;
-            denyGateway.Privacy.CloudConfirmationCallback = name =>
+            denyGateway.Privacy.CloudConfirmationCallback = (name, token) =>
             {
                 denyConfirmCount++;
                 fakeCloud.Record("CONFIRM_DENY");
@@ -263,7 +273,7 @@ public static class PrivacyAcceptanceHarness
             fakeCloud.Reset();
             var approveGateway = new AiGateway(registry);
             int approveConfirmCount = 0;
-            approveGateway.Privacy.CloudConfirmationCallback = name =>
+            approveGateway.Privacy.CloudConfirmationCallback = (name, token) =>
             {
                 approveConfirmCount++;
                 fakeCloud.Record("CONFIRM_APPROVE");
@@ -282,7 +292,7 @@ public static class PrivacyAcceptanceHarness
             fakeCloud.Reset();
             var rememberGateway = new AiGateway(registry);
             int rememberConfirmCount = 0;
-            rememberGateway.Privacy.CloudConfirmationCallback = name =>
+            rememberGateway.Privacy.CloudConfirmationCallback = (name, token) =>
             {
                 rememberConfirmCount++;
                 fakeCloud.Record("CONFIRM_REMEMBER");
@@ -299,7 +309,7 @@ public static class PrivacyAcceptanceHarness
             settings.Privacy = PrivacyMode.CloudAllowed;
             var cloudAllowedGateway = new AiGateway(registry);
             int unexpectedPromptCount = 0;
-            cloudAllowedGateway.Privacy.CloudConfirmationCallback = name =>
+            cloudAllowedGateway.Privacy.CloudConfirmationCallback = (name, token) =>
             {
                 unexpectedPromptCount++;
                 return Task.FromResult(Tuple.Create(false, false));
@@ -310,15 +320,19 @@ public static class PrivacyAcceptanceHarness
                 failures.Add("CloudAllowed unexpectedly invoked confirmation or failed to send.");
 
             // 6) LocalOnly must still permit a provider positively classified/marked as local.
+            // The local provider is SELECTED: LocalOnly never silently
+            // substitutes a local provider for a cloud selection
+            // (that block is proven in 1/2 above), so routing here
+            // must come from the selection itself.
             fakeCloud.Reset();
             fakeLocal.Reset();
             settings.Privacy = PrivacyMode.LocalOnly;
-            settings.SelectedProviderId = fakeCloud.Info.Id; settings.Models[fakeCloud.Info.Id] = "fixture-model"; settings.Models[fakeLocal.Info.Id] = "fixture-model";
+            settings.SelectedProviderId = fakeLocal.Info.Id; settings.Models[fakeCloud.Info.Id] = "fixture-model"; settings.Models[fakeLocal.Info.Id] = "fixture-model";
             settings.PreferredLocalProviderId = fakeLocal.Info.Id;
             registry.SetLocalAvailability(fakeLocal.Info.Id, true);
             var localGateway = new AiGateway(registry);
             int localPromptCount = 0;
-            localGateway.Privacy.CloudConfirmationCallback = name =>
+            localGateway.Privacy.CloudConfirmationCallback = (name, token) =>
             {
                 localPromptCount++;
                 return Task.FromResult(Tuple.Create(false, false));

@@ -81,7 +81,7 @@ internal static class PerformanceTests
             "perf: SafeString object -> null");
         Eq(null, ProviderProtocol.SafeString(new JValue(42)), "perf: SafeString number -> null");
         Eq("hi", ProviderProtocol.SafeString(new JValue("hi")), "perf: SafeString string");
-        Eq(null, ProviderProtocol.SafeInt(new JValue("3")), "perf: SafeInt string -> null");
+        Eq(3, ProviderProtocol.SafeInt(new JValue("3")), "perf: SafeInt quoted number parsed (weak gateways)");
         Eq(3, ProviderProtocol.SafeInt(new JValue(3)), "perf: SafeInt integer");
         Eq(null, ProviderProtocol.SafeInt(new JValue(3000000000L)),
             "perf: SafeInt overflow -> null");
@@ -131,7 +131,9 @@ internal static class PerformanceTests
             "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":" +
             "{\"name\":\"omnix_tool\",\"args\":{\"blob\":\"" +
             new string('x', ProviderProtocol.MaxFunctionArgChars + 10) + "\"}}}]}}]}");
-        Check(Throws<InvalidDataException>(() => ProviderProtocol.ParseGeminiFunctionCalls(bigArgs)),
+        var bigCalls = ProviderProtocol.ParseGeminiFunctionCalls(bigArgs);
+        Check(bigCalls.Count == 1 &&
+              bigCalls[0].Value == ProviderProtocol.MalformedNativeToolArguments,
             "perf: gemini over-sized function args rejected");
 
         var declaration = ProviderProtocol.BuildGeminiToolDeclaration(null);
@@ -268,7 +270,7 @@ internal static class PerformanceTests
 
         // Invalid UTF-8 is a protocol error, not replacement chars.
         byte[] invalid = { (byte)'d', (byte)'a', (byte)'t', (byte)'a', (byte)':', 0xFF, 0xFE, (byte)'\n' };
-        Check(Throws<DecoderFallbackException>(() =>
+        Check(Throws<InvalidDataException>(() =>
             {
                 using (var ms = new MemoryStream(invalid))
                     SseLineReader.ReadDataLines(ms, CancellationToken.None).ToList();
@@ -293,7 +295,7 @@ internal static class PerformanceTests
         }
         using (var content = new ByteArrayContent(new byte[] { 0x7B, 0xFF, 0x7D }))
         {
-            Check(Throws<DecoderFallbackException>(() =>
+            Check(Throws<InvalidDataException>(() =>
                 SseLineReader.ReadBodyBoundedAsync(content, 1024, CancellationToken.None)
                     .GetAwaiter().GetResult()),
                 "perf: bounded body invalid UTF-8 rejected");

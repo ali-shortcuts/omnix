@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using Newtonsoft.Json.Linq;
 using OMNIX.Core.Context;
+using OMNIX.Core.Security;
 using OMNIX.Core.Tools;
 
 // Excel capability expansion lane: pure catalog/validation/transform tests
@@ -217,6 +218,17 @@ internal static class LaneExcelCapsTests
             "excelcaps validate: digit target whitelist");
         Check(!Valid("range.fill_blanks", "{\"address\":\"A1:B2\",\"mode\":\"value\"}"),
             "excelcaps validate: fill_blanks value mode needs value");
+        // A formula-shaped fill value is legal input: it is written as
+        // literal text (NumberFormat="@" first), never as a formula.
+        Check(Valid("range.fill_blanks",
+                "{\"address\":\"A1:B2\",\"mode\":\"value\",\"value\":\"=SUM(A1)\"}"),
+            "excelcaps validate: fill_blanks formula-shaped value stays literal text");
+        Check(!Valid("table.add_column",
+                "{\"name\":\"Sales\",\"columnName\":\"=WEBSERVICE(A1)\"}"),
+            "excelcaps validate: formula-shaped table column name rejected");
+        Check(!Valid("table.add_column",
+                "{\"name\":\"Sales\",\"columnName\":\"+cmd|'/C calc'!A0\"}"),
+            "excelcaps validate: DDE-shaped table column name rejected");
         Check(!Valid("range.subtotal",
                 "{\"address\":\"A1:C9\",\"groupByColumn\":1,\"totalColumns\":[1]}"),
             "excelcaps validate: subtotal totals exclude group column");
@@ -326,6 +338,44 @@ internal static class LaneExcelCapsTests
         catch (ArgumentException) { overflow = true; }
         Check(overflow, "excelcaps transform: series overflow rejected");
 
+        // Formula-injection guard: text a transform produces must stay
+        // text when written via Value2 (NumberFormat "@" first).
+        Check(ExcelCapabilityPlan.IsFormulaLikeText("=SUM(A1:A9)"),
+            "excelcaps injection: =SUM text is formula-like");
+        Check(ExcelCapabilityPlan.IsFormulaLikeText(
+                ExcelCapabilityPlan.TrimCellText("  =SUM(A1:A9)  ", true)),
+            "excelcaps injection: trimmed leading-space formula text caught");
+        Check(ExcelCapabilityPlan.IsFormulaLikeText(
+                ExcelCapabilityPlan.NormalizeDigits("=SUM(۱۲۳)", "latin")),
+            "excelcaps injection: digit-normalized formula text caught");
+        Check(ExcelCapabilityPlan.IsFormulaLikeText("+1+1") &&
+              ExcelCapabilityPlan.IsFormulaLikeText("-5") &&
+              ExcelCapabilityPlan.IsFormulaLikeText("@SUM(A1:A9)") &&
+              ExcelCapabilityPlan.IsFormulaLikeText("\t=1+1"),
+            "excelcaps injection: +,-,@,tab-prefixed forms caught");
+        string comExcel = Source("src", "OMNIX.Core", "Context",
+            "OfficeCapabilityExcel.cs");
+        string comExt = Source("src", "OMNIX.Core", "Context",
+            "OfficeCapabilityExtensions.cs");
+        // Integration union: the com2037 planned-literal-write path
+        // (snapshot + "@" first + read-back + rollback) supersedes the
+        // earlier WriteValueCell helper for the same injection guard.
+        Check(comExcel.Contains("ApplyPlannedLiteralWrites(id, planned)") &&
+              comExcel.Contains("ExcelLiteralCellWrite.Capture(cell), changed") &&
+              comExcel.Contains("ExcelLiteralCellWrite") &&
+              !comExcel.Contains("cell.Value2 = changed") &&
+              !comExcel.Contains("cell.Value2 = fill") &&
+              !comExcel.Contains("cell.Value2 = carry") &&
+              comExt.Contains("ExcelLiteralCellWrite.Capture(destCell)") &&
+              !comExt.Contains("].Value2=src.Value2"),
+            "excelcaps injection: COM writes guarded, no raw Value2 text write");
+        Check(!ExcelCapabilityPlan.IsFormulaLikeText("hello") &&
+              !ExcelCapabilityPlan.IsFormulaLikeText("قیمت = 250") &&
+              !ExcelCapabilityPlan.IsFormulaLikeText("=") &&
+              !ExcelCapabilityPlan.IsFormulaLikeText("") &&
+              !ExcelCapabilityPlan.IsFormulaLikeText(null),
+            "excelcaps injection: ordinary text not flagged");
+
         var grid = new object[,] { { "a", null }, { null, "x" }, { "b", null } };
         var filled = ExcelCapabilityPlan.FillBlanksAbove(grid);
         Check((string)filled[1, 0] == "a" && (string)filled[2, 1] == "x" &&
@@ -368,7 +418,13 @@ internal static class LaneExcelCapsTests
             "excelcaps wiring: descriptor carries Persian description");
         string adapter = Source("src", "OMNIX.Core", "Context",
             "ExcelHostAdapter.cs");
-        Check(adapter.Contains("destinationAddress"),
+        // Destination resolution lives in the shared pure
+        // ExcelJournalTarget (ChangeJournal.cs); the adapter must
+        // snapshot through it, never a divergent re-parse.
+        string journal = Source("src", "OMNIX.Core", "Tools",
+            "ChangeJournal.cs");
+        Check(adapter.Contains("ExcelJournalTarget.Resolve(root)") &&
+              journal.Contains("\"destinationAddress\""),
             "excelcaps wiring: journal snapshots destination range");
         string core = Source("src", "OMNIX.Core", "OMNIX.Core.csproj");
         Check(core.Contains("ExcelCapabilityPlan.cs") &&
@@ -392,5 +448,27 @@ internal static class LaneExcelCapsTests
             "ExcelCapabilityPlan.cs");
         Check(!plan.Contains("Microsoft.Office.Interop"),
             "excelcaps wiring: plan layer is COM-free and unit-testable");
+        // Formula-injection contract: literal string writes go through
+        // ExcelLiteralCellWrite (NumberFormat="@" before Value2, exact
+        // read-back incl. not-a-formula, snapshot rollback). The old
+        // raw assignments must never come back.
+        Check(com.Contains("ExcelLiteralCellWrite") &&
+              com.Contains("cell.NumberFormat = \"@\"") &&
+              com.Contains("ApplyPlannedLiteralWrites"),
+            "excelcaps wiring: literal writes use the @-format guard");
+        Check(!com.Contains("cell.Value2 = changed") &&
+              !com.Contains("cell.Value2 = fill") &&
+              !com.Contains("cell.Value2 = carry"),
+            "excelcaps wiring: no raw Value2 text write in transforms/fill");
+        Check(com.Contains("RejectFormulaLikeTextToColumnsFields"),
+            "excelcaps wiring: text_to_columns refuses formula fields");
+        Check(extensions.Contains("ExcelLiteralCellWrite.Verify") &&
+              !extensions.Contains("Value2=src.Value2"),
+            "excelcaps wiring: copy_values guards + verifies destination");
+        Check(engine.Contains("would turn a text cell into a live formula"),
+            "excelcaps wiring: find_replace refuses new formulas with rollback");
+        Check(OfficeWriteSafety.IsFormulaLikeCellText(
+                ExcelCapabilityPlan.TrimCellText("  +cmd|'/C calc'!A0 ", true)),
+            "excelcaps wiring: trimmed DDE text is formula-like");
     }
 }

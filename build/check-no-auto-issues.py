@@ -20,6 +20,10 @@ FORBIDDEN = [
     (re.compile(r"/repos/[^\s'\"]+/issues\b"), "REST issues endpoint"),
     (re.compile(r"gh\s+issue\s+create"), "gh issue create"),
     (re.compile(r"createIssue"), "createIssue API call"),
+    (re.compile(r"rest\.issues\.create"), "github-script rest.issues.create"),
+    (re.compile(r"issues\.create\s*\("), "issues.create API call"),
+    (re.compile(r"['\"]issues['\"]\s*:\s*['\"]write['\"]"),
+     "quoted issues: write permission"),
     (re.compile(r"TEMP VSTO diagnostic"), "TEMP VSTO diagnostic auto-issue"),
     (re.compile(r"CI build failure"), "CI build failure auto-issue"),
     (re.compile(r"SILENT-INSTALL failure"), "silent-install auto-issue"),
@@ -30,7 +34,20 @@ def main() -> int:
     paths = sorted(WORKFLOWS.glob("*.yml")) + sorted(WORKFLOWS.glob("*.yaml"))
     if ACTIONS.is_dir():
         paths += sorted(ACTIONS.rglob("*.yml")) + sorted(ACTIONS.rglob("*.yaml"))
+    # Scripts a workflow invokes are part of the workflow: a
+    # `run: bash build/file-issue.sh` step escaped the YAML scan.
+    invoked = []
     for path in paths:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for rel in re.findall(r"(?:build|tools)/[\w./-]+\.(?:ps1|sh|bat|py|js)", text):
+            candidate = ROOT / rel
+            # Gate scripts themselves carry the forbidden strings
+            # as patterns; they are the checker, not a filer.
+            if (candidate.is_file() and candidate not in invoked
+                    and not candidate.name.startswith("check-")
+                    and "contract-gates" not in candidate.name):
+                invoked.append(candidate)
+    for path in paths + invoked:
         text = path.read_text(encoding="utf-8", errors="replace")
         for pattern, label in FORBIDDEN:
             if pattern.search(text):

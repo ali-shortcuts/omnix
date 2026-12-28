@@ -32,6 +32,12 @@ id + version, never user data.
 | powerpoint-deck | powerpoint | slides and briefings |
 | afghan-business | any | AFN, Jalali, gold, shop/invoice/stock defaults |
 
+Plus 160 domain/technique packs (Afghan shops/services, Excel techniques,
+Word document types, PowerPoint deck types), each folder beside this file:
+165 bundled packs total. Generated from curated distinct specs by
+`tools/generate_skills_knowledge.py` (rerun after editing specs; the 5
+core packs above are hand-authored).
+
 ## Adding or overriding a skill (user)
 
 Drop a pack into `%AppData%\OMNIX\skills\`, either as

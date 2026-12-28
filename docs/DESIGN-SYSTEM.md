@@ -125,7 +125,7 @@ reference/lists sheets get the grey tab, data sheets teal.
 ## How it is applied (stage budget)
 
 Finishing stages run after the build stages, in priority tiers, each tier
-appended only if it fits the 160-stage compiled-plan bound (the old
+appended only if it fits the 192-stage compiled-plan bound (the old
 80 cap silently dropped all design tiers for large templates; a huge spec
 degrades to header/tab/print design instead of failing; the full contract is
 always in `args["design"]`):

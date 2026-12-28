@@ -19,7 +19,7 @@ namespace OMNIX.Core.Agent.Database
     /// finishing stages (header/title
     /// style, tab colour, print orientation, totals row, banding/negative
     /// conditional formatting) with the existing whitelisted tools, in priority
-    /// tiers inside the 160-stage compiled-plan bound.
+    /// tiers inside the compiled-plan stage bound.
     /// </summary>
     public static class DesignSystem
     {
@@ -76,9 +76,26 @@ namespace OMNIX.Core.Agent.Database
 
         public static string TabColorFor(string role)
         {
-            if (role == "summary") return TabSummary;
-            if (role == "reference") return TabReference;
+            string folded = NormalizeRole(role);
+            if (folded == "summary") return TabSummary;
+            if (folded == "reference") return TabReference;
             return TabData;
+        }
+
+        /// <summary>Known sheet roles only, folded (fullwidth/padded
+        /// spellings included); anything else is a data sheet, never
+        /// emitted verbatim into the design contract.</summary>
+        private static string NormalizeRole(string role)
+        {
+            string folded = FoldHint((role ?? "").Trim());
+            return folded == "summary" || folded == "reference"
+                ? folded : "data";
+        }
+
+        private static string TypeOf(DbField field)
+        {
+            return field == null ? ""
+                : (field.Type ?? "").Trim().ToLowerInvariant();
         }
 
         // ---------- alignment / wrap / width per field type ----------
@@ -89,7 +106,7 @@ namespace OMNIX.Core.Agent.Database
         // follows reading direction: Persian right, English left.
         public static string AlignmentFor(DbField field, bool persian)
         {
-            switch (field.Type)
+            switch (TypeOf(field))
             {
                 case "id":
                 case "phone":
@@ -110,13 +127,125 @@ namespace OMNIX.Core.Agent.Database
         {
             // Wrap only long-text columns; wrapping names/amounts clips at the
             // fixed data row height and breaks the register grid.
-            return field.Type == "text" && IsLongText(field);
+            return TypeOf(field) == "text" && IsLongText(field);
+        }
+
+        /// <summary>Fold for hint matching: Arabic-keyboard ي/ك,
+        /// hamza spellings and ZWNJ (FoldFa, the one vocabulary
+        /// fold) plus fullwidth ASCII (％, ＵＳＤ pasted from other
+        /// tools). Raw matching missed فيصد/يادداشت/％ headings and
+        /// formatted a percent column as an integer.</summary>
+        private static string FoldHint(string text)
+        {
+            string folded = AccountingSemantics.FoldFa(text ?? "");
+            var chars = folded.ToCharArray();
+            for (int i = 0; i < chars.Length; i++)
+            {
+                if (chars[i] >= '\uFF01' && chars[i] <= '\uFF5E')
+                    chars[i] = (char)(chars[i] - 0xFEE0);
+                else if (chars[i] == '\u3000') chars[i] = ' ';
+            }
+            return new string(chars).ToLowerInvariant();
+        }
+
+        /// <summary>Percent-hinted field: stores a fraction
+        /// (0.1 = 10.0%). Shared by the format choice and sample
+        /// normalization so the convention cannot drift.</summary>
+        public static bool IsPercentField(DbField field)
+        {
+            return field != null &&
+                   HasHint(field, "percent", "pct", "فیصد", "درصد", "%");
         }
 
         private static bool HasHint(DbField field, params string[] hints)
         {
-            string hay = ((field.Key ?? "") + " " + (field.Label ?? "")).ToLowerInvariant();
-            return hints.Any(h => hay.Contains(h));
+            if (field == null) return false;
+            string hay = FoldHint((field.Key ?? "") + " " +
+                                  (field.Label ?? ""));
+            // Token matching, not substring: program/banknote/
+            // stockholm/descending and تلگرام/مسیر/نامه contain
+            // gram/note/stock/desc/گرام/سیر/نام buried inside
+            // another word and were formatted/widened as those
+            // hints. Legit compounds survive via HintMatches.
+            var tokens = new List<string>();
+            var current = new System.Text.StringBuilder();
+            foreach (char ch in hay)
+            {
+                if (char.IsLetterOrDigit(ch)) current.Append(ch);
+                else
+                {
+                    if (current.Length > 0)
+                    { tokens.Add(current.ToString()); current.Length = 0; }
+                    if (ch == '%') tokens.Add("%");
+                }
+            }
+            if (current.Length > 0) tokens.Add(current.ToString());
+            return hints.Any(h =>
+            {
+                string hint = FoldHint(h);
+                return tokens.Any(t => HintMatches(t, hint));
+            });
+        }
+
+        private static bool HintMatches(string token, string hint)
+        {
+            if (token == hint) return true;
+            bool latin = hint.All(c => c >= 'a' && c <= 'z');
+            if (latin)
+            {
+                foreach (string suffix in new[]
+                    { "s", "es", "ing", "ed" })
+                    if (token == hint + suffix) return true;
+                if (hint.Length > 1 && hint.EndsWith("y") &&
+                    token == hint.Substring(0, hint.Length - 1) + "ies")
+                    return true;
+                if (hint == "desc")
+                    return token == "description" ||
+                           token == "descriptions" ||
+                           token == "descriptive";
+                if (hint == "percent")
+                    return token == "percentage" ||
+                           token == "percentages";
+                if (hint == "address" && token == "addressline")
+                    return true;
+                if (hint == "name")
+                    return token == "fullname" || token == "username" ||
+                           token == "surname" || token == "firstname" ||
+                           token == "lastname" || token == "middlename";
+                return false;
+            }
+            // Persian: suffixes attach (توضیحات, فیصدی, یادداشتهای);
+            // a 4+ letter hint also prefixes compounds written
+            // without ZWNJ (نامخانوادگی is نام, 3 letters, and
+            // stays out so نامه never matches). کیلو compounds
+            // are units; گرم is the گرام spelling variant.
+            foreach (string suffix in new[]
+                { "ها", "های", "ات", "ی", "گان" })
+                if (token == hint + suffix) return true;
+            if (hint == "کیلو")
+                return token == "کیلوگرم" || token == "کیلوگرام" ||
+                       token == "کیلومتر" || token == "کیلومتری";
+            if (hint == "گرام" && token == "گرم") return true;
+            if (hint == "اسم" && token == "اسامی") return true;
+            return hint.Length >= 4 &&
+                   token.StartsWith(hint, StringComparison.Ordinal);
+        }
+
+        /// <summary>Whole-token hint for short Latin codes: "eur" inside
+        /// european_goods_price stripped the افغانی format from an AFN
+        /// column, while amount_eur / (EUR) must still match. Tokens
+        /// split on anything that is not a letter or digit.</summary>
+        private static bool HasTokenHint(DbField field, params string[] hints)
+        {
+            if (field == null) return false;
+            string hay = FoldHint((field.Key ?? "") + " " +
+                                  (field.Label ?? ""));
+            var tokens = new System.Collections.Generic.HashSet<string>(
+                hay.Split(new[] { ' ', '_', '-', '(', ')', '[', ']',
+                                  '/', '.', ',', ':', ';', '«', '»',
+                                  '"', '\'' },
+                          StringSplitOptions.RemoveEmptyEntries));
+            return hints.Any(h => tokens.Contains(FoldHint(h)));
         }
 
         private static bool IsLongText(DbField field)
@@ -133,13 +262,28 @@ namespace OMNIX.Core.Agent.Database
         /// <summary>Deterministic column width in Excel character units.</summary>
         public static double WidthFor(DbField field)
         {
-            switch (field.Type)
+            switch (TypeOf(field))
             {
                 case "id": return 8;
                 case "phone": return 16;       // +93 7XX XXX XXX fits unclipped
                 case "date":
                 case "jalali-date": return 13; // yyyy/mm/dd
-                case "choice": return 16;
+                case "choice":
+                    // Longest offered choice (and the heading)
+                    // decides: a fixed 16 clipped long choices
+                    // (واحد پول names, province/status phrases)
+                    // and wasted width on بلی/نخیر. No choices
+                    // known keeps the old 16.
+                    if (field.Choices == null ||
+                        !field.Choices.Any(c =>
+                            !string.IsNullOrWhiteSpace(c)))
+                        return 16;
+                    int longest = Math.Max(
+                        (field.Label ?? "").Trim().Length,
+                        field.Choices
+                            .Select(c => (c ?? "").Trim().Length)
+                            .DefaultIfEmpty(0).Max());
+                    return Math.Max(12, Math.Min(36, longest + 2));
                 case "lookup": return 22;
                 case "money": return 18;       // #,##0 افغانی up to tens of millions
                 case "formula": return 18;
@@ -168,19 +312,59 @@ namespace OMNIX.Core.Agent.Database
         public const string MoneyFormatUsdEn = "#,##0.00\" USD\";[Red](#,##0.00\" USD\")";
         public const string MoneyFormatPkrFa = "#,##0\" کلدار\";[Red](#,##0\" کلدار\")";
         public const string MoneyFormatPkrEn = "#,##0\" PKR\";[Red](#,##0\" PKR\")";
+        // 3-decimal currencies (OMR/KWD/BHD/JOD/...): plain
+        // 3-decimal format; the currency column/heading carries
+        // the unit, and fils/baisa stay visible.
+        public const string ThreeDecimalFormat =
+            "#,##0.000;[Red](#,##0.000)";
 
         /// <summary>Money format for one known currency choice, or null.</summary>
         public static string MoneyFormatForCurrency(DatabaseSpec spec, string currency)
         {
-            string value = (currency ?? "").Trim();
-            if (value.Contains("دالر") ||
-                string.Equals(value, "USD", StringComparison.OrdinalIgnoreCase))
+            if (spec == null) return null;
+            string value = FoldHint((currency ?? "").Trim());
+            // The one currency vocabulary decides: the old substring
+            // list labelled دالر باهاما/فیجی (known BSD/FJD) and a
+            // mixed افغانی+دالر choice as plain USD, while missing
+            // Arabic-keyboard افغاني/كلدار and fullwidth ＵＳＤ.
+            var codes = AccountingSemantics
+                .CurrenciesNamedInLabel(value);
+            if (codes.Length > 1) return null; // mixed: no single unit
+            if (codes.Length == 1)
+            {
+                if (codes[0] == "AFN")
+                    return spec.IsPersian ? MoneyFormatFa : MoneyFormatEn;
+                if (codes[0] == "USD")
+                    return spec.IsPersian ? MoneyFormatUsdFa : MoneyFormatUsdEn;
+                if (codes[0] == "PKR")
+                    return spec.IsPersian ? MoneyFormatPkrFa : MoneyFormatPkrEn;
+                if (AccountingSemantics.IsThreeDecimalCurrency(codes[0]))
+                    return ThreeDecimalFormat;
+                // Whole-unit currencies (JPY/XAF/XOF/ISK): a .00
+                // split format shows fractions stored rounding
+                // can never hold.
+                if (AccountingSemantics.IsWholeUnitCurrency(codes[0]))
+                    return IntegerFormat;
+                return null;
+            }
+            // Spellings the vocabulary does not name: legacy hints,
+            // folded, and never when two units are named together.
+            bool usd = value.Contains("دالر") || value.Contains("دلار") ||
+                       value == "usd";
+            bool pkr = value.Contains("کلدار") || value == "pkr";
+            bool afn = value.Contains("افغانی") || value == "afn";
+            if ((usd ? 1 : 0) + (pkr ? 1 : 0) + (afn ? 1 : 0) != 1)
+                return null;
+            // دالر کانادایی/استرالیایی/… is not USD.
+            bool otherDollar = value.Contains("کانادا") ||
+                value.Contains("استرالیا") || value.Contains("هنگ") ||
+                value.Contains("نیوزیلند") || value.Contains("سنگاپور") ||
+                value.Contains("تایوان") || value.Contains("جامائیکا");
+            if (usd && !otherDollar)
                 return spec.IsPersian ? MoneyFormatUsdFa : MoneyFormatUsdEn;
-            if (value.Contains("کلدار") ||
-                string.Equals(value, "PKR", StringComparison.OrdinalIgnoreCase))
+            if (pkr)
                 return spec.IsPersian ? MoneyFormatPkrFa : MoneyFormatPkrEn;
-            if (value.Contains("افغانی") ||
-                string.Equals(value, "AFN", StringComparison.OrdinalIgnoreCase))
+            if (afn)
                 return spec.IsPersian ? MoneyFormatFa : MoneyFormatEn;
             return null;
         }
@@ -188,6 +372,44 @@ namespace OMNIX.Core.Agent.Database
         public const string DecimalFormat = "#,##0.00;[Red](#,##0.00)";
         public const string PercentFormat = "0.0%;[Red](0.0%)";
         public const string IdFormat = "0";
+
+        /// <summary>Display format for an AVERAGE of a column: the
+        /// column's own format with at least two decimals. Inheriting
+        /// the whole-unit AFN/integer format rounded the displayed
+        /// average (100.50 افغانی showed as 101 افغانی), so the
+        /// گزارش disagreed with the rows it averaged. Currency
+        /// suffixes and the red-negative section are preserved;
+        /// formats already carrying decimals (USD, grams) and the
+        /// percent format (0.0% -> 0.00%) are handled section-wise,
+        /// never inside quoted literals.</summary>
+        public static string AverageFormat(string format)
+        {
+            if (string.IsNullOrEmpty(format)) return DecimalFormat;
+            var sections = new List<string>();
+            var current = new System.Text.StringBuilder();
+            bool quoted = false;
+            foreach (char c in format)
+            {
+                if (c == '"') quoted = !quoted;
+                if (c == ';' && !quoted)
+                { sections.Add(current.ToString()); current.Clear(); }
+                else current.Append(c);
+            }
+            sections.Add(current.ToString());
+            for (int i = 0; i < sections.Count; i++)
+            {
+                string section = sections[i];
+                if (section.Contains("#,##0.00") ||
+                    section.Contains("0.00%")) continue;
+                if (section.Contains("#,##0"))
+                    sections[i] = section.Replace("#,##0", "#,##0.00");
+                else if (section.Contains("0.0%"))
+                    sections[i] = section.Replace("0.0%", "0.00%");
+                else if (section.Contains("0%"))
+                    sections[i] = section.Replace("0%", "0.00%");
+            }
+            return string.Join(";", sections);
+        }
 
         /// <summary>
         /// Format in entity context. A sheet with a واحد پول choice holds
@@ -200,49 +422,227 @@ namespace OMNIX.Core.Agent.Database
         public static string NumberFormatFor(DatabaseSpec spec,
             IList<DbField> entityFields, DbField field)
         {
+            if (field == null) return null;
+            if (spec == null) spec = new DatabaseSpec { Language = "en" };
             var probe = entityFields == null ? null
-                : new DbEntity { Fields = new List<DbField>(entityFields) };
+                : new DbEntity
+                {
+                    Fields = entityFields.Where(f => f != null).ToList()
+                };
+            var currencyField = probe == null ? null
+                : AccountingSemantics.CurrencyField(probe);
             if (probe != null && field != null &&
-                AccountingSemantics.CurrencyField(probe) != null &&
+                currencyField != null &&
                 AccountingSemantics.IsMoneyLike(probe, field) &&
                 !HasHint(field, "percent", "pct", "فیصد", "درصد", "%"))
-                return DecimalFormat;
+                // A mixed sheet offering a 3-decimal currency
+                // must show its fils, not cents.
+                return currencyField.Choices != null &&
+                    currencyField.Choices
+                        .SelectMany(AccountingSemantics
+                            .CurrenciesNamedInLabel)
+                        .Any(AccountingSemantics
+                            .IsThreeDecimalCurrency)
+                    ? ThreeDecimalFormat : DecimalFormat;
+            // Bare-heading derived money (مجموع = {qty}*{نرخ (دالر)},
+            // aggregate باقی‌مانده over a USD base): the currency
+            // lives on the inputs. Integer format hid the cents
+            // MoneyDecimals deliberately stored. Own-heading
+            // currency and percent headings keep their own rules.
+            if (probe != null && field != null &&
+                field.Type == "formula" &&
+                !HasHint(field, "percent", "pct", "فیصد", "درصد", "%") &&
+                AccountingSemantics.CurrenciesNamedInLabel(
+                    field.Label).Length == 0 &&
+                AccountingSemantics.IsMoneyLike(probe, field))
+            {
+                var codes = AccountingSemantics
+                    .DerivedCurrencyCodes(probe, field);
+                if (codes.Length == 1 && codes[0] == "USD")
+                    return spec.IsPersian
+                        ? MoneyFormatUsdFa : MoneyFormatUsdEn;
+                if (codes.Length == 1 && codes[0] == "PKR")
+                    return spec.IsPersian
+                        ? MoneyFormatPkrFa : MoneyFormatPkrEn;
+                if (codes.Length == 1 && codes[0] == "AFN")
+                    return spec.IsPersian
+                        ? MoneyFormatFa : MoneyFormatEn;
+                if (codes.Any(AccountingSemantics
+                        .IsThreeDecimalCurrency))
+                    return ThreeDecimalFormat;
+                if (codes.Length >= 1) return DecimalFormat;
+            }
             return NumberFormatFor(spec, field);
         }
 
         public static string NumberFormatFor(DatabaseSpec spec, DbField field)
         {
+            if (field == null) return null;
+            if (spec == null) spec = new DatabaseSpec { Language = "en" };
+            // Single-currency label wins: a (دالر)-only sheet formatted
+            // as افغانی (and a دالر formula as plain integer, hiding
+            // cents) mislabels every amount. Mixed labels keep plain
+            // decimal; the currency column carries the unit.
+            bool afnHint = HasHint(field, "افغانی") ||
+                HasTokenHint(field, "afn");
+            bool usdHint = HasHint(field, "دالر", "دلار") ||
+                HasTokenHint(field, "usd");
+            // Other recognised currencies (یورو/درهم/پوند…) have no
+            // dedicated format; plain decimal beats wearing افغانی.
+            // Latin codes match whole tokens only (european != eur).
+            bool otherCurrencyHint = HasHint(field, "یورو", "درهم",
+                "پوند", "تومان", "ریال", "دینار") ||
+                HasTokenHint(field, "eur", "aed", "gbp", "irr",
+                "euro", "dirham", "pound", "toman", "rial",
+                "dinar", "omr", "kwd", "bhd", "jod");
+            bool pkrHint = HasHint(field, "کلدار") ||
+                HasTokenHint(field, "pkr");
+            int currencyHints = (afnHint ? 1 : 0) + (usdHint ? 1 : 0) +
+                                (pkrHint ? 1 : 0);
+            // Percent guard: فیصدی تخفیف (دالر) is a ratio, not
+            // dollars — money format showed 0.1 as $0.10. An
+            // amount-labelled field is money, not a ratio:
+            // "Amount after 10% discount" / مبلغ با 10% تخفیف
+            // wore PercentFormat (1234 -> 123400.0%) because
+            // this guard pre-empted the amount+percent money
+            // rules in the number/formula branches below.
+            if ((field.Type == "formula" || field.Type == "number") &&
+                HasHint(field, "percent", "pct", "فیصد", "درصد", "%") &&
+                !HasHint(field, "amount", "مبلغ"))
+                return PercentFormat;
+            // Qualified variants are different currencies: substring
+            // hints labelled دالر کانادایی as plain دالر (USD) and
+            // روپیه هندی/پاکستانی as افغانی. The one currency
+            // vocabulary decides; only AFN/USD/PKR have dedicated
+            // suffixes, anything else stays plain decimal.
+            if (field.Type == "money" || field.Type == "formula")
+            {
+                var codes = AccountingSemantics
+                    .CurrenciesNamedInLabel(field.Label);
+                if (codes.Length == 1)
+                {
+                    if (codes[0] == "AFN")
+                        return spec.IsPersian ? MoneyFormatFa : MoneyFormatEn;
+                    if (codes[0] == "USD")
+                        return spec.IsPersian ? MoneyFormatUsdFa : MoneyFormatUsdEn;
+                    if (codes[0] == "PKR")
+                        return spec.IsPersian ? MoneyFormatPkrFa : MoneyFormatPkrEn;
+                    if (AccountingSemantics
+                            .IsThreeDecimalCurrency(codes[0]))
+                        return ThreeDecimalFormat;
+                    // Whole-unit currency: plain decimal showed
+                    // .00 under whole-unit stored rounding.
+                    return AccountingSemantics
+                        .IsWholeUnitCurrency(codes[0])
+                        ? IntegerFormat : DecimalFormat;
+                }
+                if (codes.Length > 1)
+                    return codes.Any(AccountingSemantics
+                            .IsThreeDecimalCurrency)
+                        ? ThreeDecimalFormat : DecimalFormat;
+                if (HasTokenHint(field, "cad", "aud", "nzd", "inr", "egp"))
+                    return DecimalFormat;
+            }
+            if ((field.Type == "money" || field.Type == "formula") &&
+                currencyHints == 1)
+                return usdHint ? (spec.IsPersian ? MoneyFormatUsdFa : MoneyFormatUsdEn)
+                    : pkrHint ? (spec.IsPersian ? MoneyFormatPkrFa : MoneyFormatPkrEn)
+                    : (spec.IsPersian ? MoneyFormatFa : MoneyFormatEn);
+            if ((field.Type == "money" || field.Type == "formula") &&
+                (currencyHints > 1 ||
+                 (currencyHints == 0 && otherCurrencyHint)))
+                return DecimalFormat;
+            // A text autoFrom pull is a formula cell: the "@"
+            // text format over its range (format stage first,
+            // fill-down after) stores the copied formula as
+            // inert text — the shape the table builder bans
+            // on typed cells. General displays the pulled
+            // text verbatim; input text columns keep "@".
+            if (field.AutoFromEntity != null &&
+                field.Type == "text")
+                return null;
             switch (field.Type)
             {
-                case "money": return spec.IsPersian ? MoneyFormatFa : MoneyFormatEn;
+                case "money":
+                    // Field's own currency wins: a USD/PKR column must
+                    // not wear the AFN format (USD cents hidden).
+                    if (HasHint(field, "usd", "dollar", "دالر"))
+                        return spec.IsPersian ? MoneyFormatUsdFa : MoneyFormatUsdEn;
+                    if (HasHint(field, "pkr", "کلدار"))
+                        return spec.IsPersian ? MoneyFormatPkrFa : MoneyFormatPkrEn;
+                    return spec.IsPersian ? MoneyFormatFa : MoneyFormatEn;
                 case "number":
+                    // Currency-labelled number is money, whatever its
+                    // label also mentions: "amount with 10% discount
+                    // (USD)" wore PercentFormat (1234 -> 123400.0%) and
+                    // a plain "Price (USD)" number hid its cents under
+                    // IntegerFormat. Currency wins over percent here,
+                    // exactly as in the formula branch below.
+                    if (HasHint(field, "usd", "dollar", "دالر"))
+                        return spec.IsPersian ? MoneyFormatUsdFa : MoneyFormatUsdEn;
+                    if (HasHint(field, "pkr", "کلدار"))
+                        return spec.IsPersian ? MoneyFormatPkrFa : MoneyFormatPkrEn;
+                    if (HasHint(field, "افغانی", "afn"))
+                        return spec.IsPersian ? MoneyFormatFa : MoneyFormatEn;
+                    if (HasHint(field, "amount", "مبلغ", "قیمت") &&
+                        HasHint(field, "%", "فیصد", "درصد"))
+                        return spec.IsPersian ? MoneyFormatFa : MoneyFormatEn;
                     // "rate" alone is a price/نرخ, not a fraction: a number
                     // field keyed exchange_rate displayed 70 as 7000.0%.
                     if (HasHint(field, "percent", "pct", "فیصد", "درصد", "%")) return PercentFormat;
-                    if (HasHint(field, "gram", "weight", "carat", "گرام", "وزن", "عیار"))
+                    // Quantities can be fractional (2.5 kg): qty/
+                    // quantity/تعداد keep decimals, not whole units.
+                    if (HasHint(field, "gram", "weight", "carat", "گرام", "وزن", "عیار",
+                            "stock", "remaining", "مقدار", "qty", "quantity",
+                            "تعداد", "موجودی", "کیلو", "سیر", "مثقال", "لیتر"))
                         return DecimalFormat;
+                    // Years are not quantities: 1403/2015 wore #,##0
+                    // and displayed 1,403 / 2,015.
+                    if (field.Key == "year" || field.Key == "model_year" ||
+                        (field.Label ?? "").Trim() == "سال")
+                        return IdFormat;
                     return IntegerFormat;
                 case "formula":
                     // A formula column's unit lives in its heading, same as
                     // typed columns: فیصدی shows %, وزن (گرام) keeps decimals
                     // (5.00 not 5), (افغانی) shows the AFN label. Integer
                     // format for all three hid real precision.
+                    // Currency first: "amount after 10% discount
+                    // (USD)" is money, not a percent fraction.
+                    if (HasHint(field, "usd", "dollar", "دالر"))
+                        return spec.IsPersian ? MoneyFormatUsdFa : MoneyFormatUsdEn;
+                    if (HasHint(field, "pkr", "کلدار"))
+                        return spec.IsPersian ? MoneyFormatPkrFa : MoneyFormatPkrEn;
+                    if (HasHint(field, "افغانی", "afn"))
+                        return spec.IsPersian ? MoneyFormatFa : MoneyFormatEn;
+                    if (HasHint(field, "amount", "مبلغ", "قیمت") &&
+                        HasHint(field, "%", "فیصد", "درصد"))
+                        return spec.IsPersian ? MoneyFormatFa : MoneyFormatEn;
                     if (HasHint(field, "percent", "pct", "فیصد", "درصد", "%"))
                         return PercentFormat;
                     if (HasHint(field, "gram", "weight", "carat", "گرام", "وزن", "عیار",
-                            "لیتر", "litre", "liter"))
+                            "لیتر", "litre", "liter", "نسبت", "ratio",
+                            "stock", "remaining", "qty", "quantity", "تعداد",
+                            "مقدار", "موجودی", "کیلو", "سیر", "مثقال"))
                         return DecimalFormat;
-                    if (HasHint(field, "افغانی", "afn"))
-                        return spec.IsPersian ? MoneyFormatFa : MoneyFormatEn;
                     return IntegerFormat;
                 case "date": return AfghanReference.DateFormat;
                 case "jalali-date": return AfghanReference.TextFormat;
                 case "phone": return AfghanReference.TextFormat;
                 case "id": return IdFormat;
+                case "text":
+                case "lookup":
+                case "choice":
+                    // Capacity columns stay General otherwise:
+                    // typing 00123 / 1/2 / 1E5 into a future row
+                    // converted to number/date/scientific and
+                    // exact MATCH on the text code then failed.
+                    return AfghanReference.TextFormat;
                 default:
-                    // autoFrom text pulls stay text; numeric autoFrom fields
-                    // carry type number/money and are handled above.
-                    return field.AutoFromEntity != null ? AfghanReference.TextFormat : null;
+                    // Unknown/computed types never take "@":
+                    // on a formula cell it can store the
+                    // formula as inert text.
+                    return null;
             }
         }
 
@@ -250,7 +650,8 @@ namespace OMNIX.Core.Agent.Database
         /// <summary>Landscape once the table is too wide for portrait A4.</summary>
         public static string OrientationFor(IEnumerable<DbField> fields)
         {
-            var list = fields.ToList();
+            var list = (fields ?? Enumerable.Empty<DbField>())
+                .Where(f => f != null).ToList();
             double width = list.Sum(WidthFor);
             return (list.Count > 7 || width > 110) ? "landscape" : "portrait";
         }
@@ -263,27 +664,115 @@ namespace OMNIX.Core.Agent.Database
                                     : "A" + DatabaseCompiler.DataStartRow;
         }
 
+        /// <summary>Validate + canonicalise a supplied design.print
+        /// object. create_data_table is model-callable and its preview
+        /// promises the print setup will be applied, so a malformed
+        /// value must be a repair error here, never a silent drop in
+        /// the COM writer (bad orientation, reversed repeat rows, a
+        /// path footer and a half fit pair all vanished that way;
+        /// "Landscape" casing and a 200-char footer were dropped
+        /// too). Returns the canonical object the writer consumes;
+        /// null/empty stays empty.</summary>
+        public static JObject ValidatePrintDesign(JObject print)
+        {
+            var clean = new JObject();
+            if (print == null) return clean;
+            var orientation = print["orientation"];
+            if (orientation != null &&
+                orientation.Type != JTokenType.Null)
+            {
+                string value = orientation.Type == JTokenType.String
+                    ? ((string)orientation).Trim().ToLowerInvariant()
+                    : "";
+                if (value != "portrait" && value != "landscape")
+                    throw new ArgumentException(
+                        "design.print.orientation must be portrait or landscape.");
+                clean["orientation"] = value;
+            }
+            bool hasWide = print["fitToPagesWide"] != null &&
+                print["fitToPagesWide"].Type != JTokenType.Null;
+            bool hasTall = print["fitToPagesTall"] != null &&
+                print["fitToPagesTall"].Type != JTokenType.Null;
+            if (hasWide != hasTall)
+                throw new ArgumentException(
+                    "design.print fitToPagesWide and fitToPagesTall must be given together.");
+            if (hasWide)
+            {
+                int wide = IntOr(print["fitToPagesWide"], -1);
+                int tall = IntOr(print["fitToPagesTall"], -1);
+                if (wide < 0 || wide > 10 || tall < 0 || tall > 100 ||
+                    (wide == 0 && tall == 0))
+                    throw new ArgumentException(
+                        "design.print fit must be 0..10 pages wide and 0..100 tall, not both 0.");
+                clean["fitToPagesWide"] = wide;
+                clean["fitToPagesTall"] = tall;
+            }
+            var repeat = print["repeatRows"];
+            if (repeat != null && repeat.Type != JTokenType.Null)
+            {
+                string value = repeat.Type == JTokenType.String
+                    ? ((string)repeat).Trim() : "";
+                var match = System.Text.RegularExpressions.Regex.Match(
+                    value, @"^\$([1-9][0-9]*):\$([1-9][0-9]*)$");
+                long first, last;
+                if (!match.Success ||
+                    !long.TryParse(match.Groups[1].Value, out first) ||
+                    !long.TryParse(match.Groups[2].Value, out last) ||
+                    first > 1048576 || last > 1048576 || last < first ||
+                    last - first + 1 > 100)
+                    throw new ArgumentException(
+                        "design.print.repeatRows must be like \"$4:$4\" inside the sheet, start not after end, at most 100 repeated rows.");
+                clean["repeatRows"] = "$" + first + ":$" + last;
+            }
+            var footer = print["footer"];
+            if (footer != null && footer.Type != JTokenType.Null)
+            {
+                if (footer.Type != JTokenType.String)
+                    throw new ArgumentException(
+                        "design.print.footer must be text.");
+                string value = (string)footer;
+                if (value.Length > 0)
+                    clean["footer"] = OMNIX.Core.Security
+                        .OfficeWriteSafety
+                        .ValidateExcelDesignFooterText(value);
+            }
+            var gridlines = print["gridlines"];
+            if (gridlines != null &&
+                gridlines.Type != JTokenType.Null)
+            {
+                if (gridlines.Type != JTokenType.Boolean)
+                    throw new ArgumentException(
+                        "design.print.gridlines must be true or false.");
+                clean["gridlines"] = (bool)gridlines;
+            }
+            return clean;
+        }
+
         public static string SubtitleText(DatabaseSpec spec, string sheetTitle)
         {
             // Written by ExcelTableBuilder into subtitle row 2, with the
             // build date appended (Jalali fa / Gregorian en).
-            return spec.IsPersian
+            // Null spec reads English, as in NumberFormatFor.
+            return spec != null && spec.IsPersian
                 ? "ثبت و پیگیری روزانه — ردیف‌های نمونه با «(نمونه)» مشخص‌اند"
                 : "Daily register — sample rows are marked \"(sample)\"";
         }
 
         public static string NotesText(DatabaseSpec spec)
         {
-            string note = spec.IsPersian
+            bool fa = spec != null && spec.IsPersian;
+            string note = fa
                 ? "یادداشت: ستون‌های زرد فرمول خودکارند؛ در آن‌ها تایپ نکنید. ردیف‌های نمونه را حذف کنید."
                 : "Note: pale-yellow columns are automatic formulas; do not type in them. Delete the sample rows.";
             // نرخ ثابت هر فروش guidance wherever a snapshot column exists:
             // نرخ فعلی defaults a new row; the stored snapshot is what
             // totals read, so later price changes leave past rows alone.
-            bool hasSnapshot = spec.Entities != null && spec.Entities.Any(e =>
-                e.Fields != null && e.Fields.Any(f => f.SnapshotFromEntity != null));
+            bool hasSnapshot = spec != null && spec.Entities != null &&
+                spec.Entities.Any(e => e != null && e.Fields != null &&
+                    e.Fields.Any(f => f != null &&
+                        f.SnapshotFromEntity != null));
             if (hasSnapshot)
-                note += spec.IsPersian
+                note += fa
                     ? " نرخ فعلی فقط پیش‌فرض فروش جدید است؛ آن را در «نرخ ثابت هر فروش» همان ردیف بنویسید تا تغییر قیمت جنس، فروش‌های گذشته را تغییر ندهد."
                     : " Current rate only defaults a new sale; write it into that row's fixed rate so later price changes never rewrite past sales.";
             return note;
@@ -298,9 +787,28 @@ namespace OMNIX.Core.Agent.Database
             return (lighter + 0.05) / (darker + 0.05);
         }
 
+        private static bool IsHexColor(string hex)
+        {
+            // Strict #RRGGBB: int.TryParse/Convert hex accepted
+            // "# 12345" / "#12345 " (leading/trailing whitespace)
+            // and signed pairs, so a malformed design colour was
+            // kept verbatim for the writer instead of falling back.
+            if (hex == null || hex.Length != 7 || hex[0] != '#')
+                return false;
+            for (int i = 1; i < 7; i++)
+            {
+                char c = hex[i];
+                if (!((c >= '0' && c <= '9') ||
+                      (c >= 'a' && c <= 'f') ||
+                      (c >= 'A' && c <= 'F')))
+                    return false;
+            }
+            return true;
+        }
+
         public static double RelativeLuminance(string hex)
         {
-            if (hex == null || hex.Length != 7 || hex[0] != '#')
+            if (!IsHexColor(hex))
                 throw new ArgumentException("Colour must be #RRGGBB: " + hex);
             double r = Channel(hex.Substring(1, 2));
             double g = Channel(hex.Substring(3, 2));
@@ -324,6 +832,21 @@ namespace OMNIX.Core.Agent.Database
         public static JObject SheetDesign(DatabaseSpec spec, string role, string title,
             List<DbField> fields, int dataEnd)
         {
+            // Direct callers bypass parser/compiler validation:
+            // null spec/fields died here, a null field entry died
+            // in the currency/unit probes, and a capacity-overflow
+            // dataEnd emitted negative or beyond-Excel rows.
+            // Null spec reads English (NumberFormatFor parity);
+            // a null entry keeps its column as a blank text field
+            // so later column letters never shift.
+            if (spec == null) spec = new DatabaseSpec { Language = "en", Rtl = false };
+            fields = (fields ?? new List<DbField>())
+                .Select(f => f ?? new DbField
+                    { Key = "", Label = "", Type = "text" }).ToList();
+            role = NormalizeRole(role);
+            title = BoundedTextValue(title, 200) ?? "";
+            dataEnd = Math.Max(DatabaseCompiler.DataStartRow,
+                Math.Min(1048576 - 256, dataEnd));
             bool fa = spec.IsPersian;
             string lastCol = DatabaseCompiler.ColumnLetter(Math.Max(1, fields.Count));
             int totalsRow = dataEnd + 2;
@@ -334,15 +857,15 @@ namespace OMNIX.Core.Agent.Database
                 columns.Add(new JObject
                 {
                     ["column"] = DatabaseCompiler.ColumnLetter(c + 1),
-                    ["key"] = f.Key,
-                    ["type"] = f.Type,
+                    ["key"] = f.Key ?? "",
+                    ["type"] = f.Type ?? "",
                     ["width"] = WidthFor(f),
                     ["alignment"] = AlignmentFor(f, fa),
                     ["verticalAlignment"] = "center",
                     ["wrapText"] = WrapFor(f),
                     ["numberFormat"] = (JToken)NumberFormatFor(spec, fields, f) ?? JValue.CreateNull(),
                     ["derived"] = f.IsComputed,
-                    ["total"] = f.Total && f.IsNumeric
+                    ["total"] = f.Total && f.IsNumeric && f.Type != "id" && f.Key != "id"
                 });
             }
             // Totals contract mirrors the compiler's totals stages exactly:
@@ -351,51 +874,100 @@ namespace OMNIX.Core.Agent.Database
             // contradicted the applied stages (and any consumer of this
             // object would have summed لغو rows and افغانی+دالر together).
             var probe = new DbEntity { Fields = fields };
-            var totalFields = fields.Where(f => f.Total && f.IsNumeric).ToList();
+            var totalFields = fields.Where(f => f.Total && f.IsNumeric && f.Type != "id" && f.Key != "id").ToList();
             var currencyField = AccountingSemantics.CurrencyField(probe);
-            bool splitCurrency = currencyField != null &&
-                                 totalFields.Any(f => AccountingSemantics.IsMoneyLike(probe, f));
-            var totalsRows = new List<KeyValuePair<string, string>>();
-            if (!splitCurrency)
-                totalsRows.Add(new KeyValuePair<string, string>(
-                    fa ? "مجموع" : "Total", null));
-            else
-                foreach (string choice in currencyField.Choices)
-                    totalsRows.Add(new KeyValuePair<string, string>(
-                        (fa ? "مجموع " : "Total ") + choice, choice));
+            var unitField = AccountingSemantics.UnitField(probe);
+            // Mirror the compiler's totals layout exactly, unit split
+            // included: knowing only currency splits put notesRow
+            // inside the unit-split totals rows (grocery notes at 308
+            // inside totals 306-315), so notes were merged over and
+            // destroyed by the totals stages.
+            Func<DbField, DbField> dimensionOf = f =>
+                currencyField != null &&
+                AccountingSemantics.IsMoneyLike(probe, f)
+                    ? currencyField
+                    : unitField != null &&
+                      AccountingSemantics.IsQuantityLike(probe, f)
+                        ? unitField : null;
+            var rowLabels = new List<string>();
+            var rowDimensions = new List<DbField>();
+            var rowValues = new List<string>();
+            var splitDimensions = new List<DbField>();
+            foreach (var field in totalFields)
+            {
+                var dimension = dimensionOf(field);
+                if (dimension != null && !splitDimensions.Contains(dimension))
+                    splitDimensions.Add(dimension);
+            }
+            if (splitDimensions.Count == 0 ||
+                totalFields.Any(f => dimensionOf(f) == null))
+            {
+                rowLabels.Add(fa ? "مجموع" : "Total");
+                rowDimensions.Add(null);
+                rowValues.Add(null);
+            }
+            foreach (var dimension in splitDimensions)
+            {
+                // Null/blank/duplicate/formula choices are not
+                // totals rows, and the walk is capped at the
+                // parser's choice bound so a hostile direct spec
+                // cannot mint unbounded rows past the Excel limit.
+                var splitChoices = (dimension.Choices ??
+                        new List<string>())
+                    .Select(c => BoundedTextValue(c, 80))
+                    .Where(c => c != null)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Take(60).ToList();
+                foreach (string choice in splitChoices)
+                {
+                    rowLabels.Add((fa ? "مجموع " : "Total ") + choice);
+                    rowDimensions.Add(dimension);
+                    rowValues.Add(choice);
+                }
+                // Blank واحد پول/واحد rows belong to no per-choice
+                // total; mirror the compiler's blank row so the
+                // contract and the applied stages never disagree.
+                rowLabels.Add((fa ? "مجموع " : "Total ") +
+                    (dimension == currencyField
+                        ? (fa ? "واحد پول خالی" : "currency blank")
+                        : (fa ? "واحد خالی" : "unit blank")));
+                rowDimensions.Add(dimension);
+                rowValues.Add("");
+            }
             var statusFields = AccountingSemantics.ExcludedStatusFields(probe);
             var totals = new JArray();
-            for (int r = 0; r < totalsRows.Count; r++)
+            for (int r = 0; r < rowLabels.Count; r++)
                 foreach (var f in totalFields)
                 {
-                    bool money = AccountingSemantics.IsMoneyLike(probe, f);
-                    if (splitCurrency && !money && r > 0) continue;
+                    if (dimensionOf(f) != rowDimensions[r]) continue;
                     string col = DatabaseCompiler.ColumnLetter(fields.IndexOf(f) + 1);
                     var criteria = new List<KeyValuePair<string, string>>();
                     foreach (var pair in statusFields)
                         foreach (string value in pair.Value)
                             criteria.Add(new KeyValuePair<string, string>(
                                 DatabaseCompiler.ColumnLetter(
-                                    fields.IndexOf(pair.Key) + 1), "<>" + value));
-                    if (splitCurrency && money)
+                                    fields.IndexOf(pair.Key) + 1),
+                                FormulaCatalog.Exclude(value)));
+                    if (rowDimensions[r] != null)
                         criteria.Add(new KeyValuePair<string, string>(
                             DatabaseCompiler.ColumnLetter(
-                                fields.IndexOf(currencyField) + 1),
-                            totalsRows[r].Value));
+                                fields.IndexOf(rowDimensions[r]) + 1),
+                            rowValues[r] ?? ""));
                     string formula = criteria.Count == 0
                         ? "=SUM(" + col + DatabaseCompiler.DataStartRow +
                           ":" + col + dataEnd + ")"
                         : FormulaCatalog.SumIfsLocal(col,
                               DatabaseCompiler.DataStartRow, dataEnd, criteria);
                     string format = NumberFormatFor(spec, fields, f);
-                    if (splitCurrency && money)
-                        format = MoneyFormatForCurrency(spec, totalsRows[r].Value) ?? format;
+                    if (rowDimensions[r] == currencyField &&
+                        rowDimensions[r] != null)
+                        format = MoneyFormatForCurrency(spec, rowValues[r]) ?? format;
                     totals.Add(new JObject
                     {
                         ["column"] = col,
                         ["key"] = f.Key,
                         ["row"] = totalsRow + r,
-                        ["label"] = totalsRows[r].Key,
+                        ["label"] = rowLabels[r],
                         ["formula"] = formula,
                         ["numberFormat"] = (JToken)format ?? JValue.CreateNull()
                     });
@@ -403,12 +975,12 @@ namespace OMNIX.Core.Agent.Database
             // Notes sit below every totals row (a 3-currency sheet has
             // three), with one blank separator row.
             int notesRow = totalsRow +
-                (totalFields.Count > 0 ? totalsRows.Count : 1) + 1;
+                (totalFields.Count > 0 ? rowLabels.Count : 1) + 1;
             return new JObject
             {
                 ["version"] = 1,
                 ["role"] = role,
-                ["language"] = spec.Language,
+                ["language"] = fa ? "fa" : "en",
                 ["rtl"] = spec.Rtl,
                 ["font"] = FontFor(fa),
                 ["tabColor"] = TabColorFor(role),
@@ -455,8 +1027,8 @@ namespace OMNIX.Core.Agent.Database
                 ["totalsRow"] = new JObject
                 {
                     ["row"] = totalsRow,
-                    ["rows"] = totalFields.Count > 0 ? totalsRows.Count : 0,
-                    ["label"] = totalsRows[0].Key,
+                    ["rows"] = totalFields.Count > 0 ? rowLabels.Count : 0,
+                    ["label"] = rowLabels.Count > 0 ? rowLabels[0] : (fa ? "مجموع" : "Total"),
                     ["bold"] = true, ["fillColor"] = AccentTint, ["fontColor"] = Ink,
                     ["border"] = "thin", ["borderTop"] = "medium",
                     ["alignment"] = "right", ["rowHeight"] = TotalsRowHeight,
@@ -502,6 +1074,19 @@ namespace OMNIX.Core.Agent.Database
         public static JObject ActionMap(DatabaseSpec spec, List<DbField> fields,
             int dataEnd, string lastCol, int totalsRow, int notesRow)
         {
+            fields = (fields ?? new List<DbField>())
+                .Select(f => f ?? new DbField { Type = "text" }).ToList();
+            dataEnd = Math.Max(DatabaseCompiler.DataStartRow,
+                Math.Min(1048576 - 256, dataEnd));
+            totalsRow = Math.Max(dataEnd + 1,
+                Math.Min(1048576 - 1, totalsRow));
+            notesRow = Math.Max(totalsRow,
+                Math.Min(1048576, notesRow));
+            if (string.IsNullOrEmpty(lastCol) ||
+                lastCol.Length > 3 ||
+                !lastCol.All(c => c >= 'A' && c <= 'Z'))
+                lastCol = DatabaseCompiler.ColumnLetter(
+                    Math.Max(1, fields.Count));
             string data = "A" + DatabaseCompiler.DataStartRow + ":" + lastCol + dataEnd;
             var derived = new JArray();
             var inputs = new JArray();
@@ -538,7 +1123,7 @@ namespace OMNIX.Core.Agent.Database
         /// -1 when malformed. Shared by Excel/Word/PowerPoint writers.</summary>
         public static int OleColor(string hex)
         {
-            if (hex == null || hex.Length != 7 || hex[0] != '#') return -1;
+            if (!IsHexColor(hex)) return -1;
             int rgb;
             if (!int.TryParse(hex.Substring(1),
                     System.Globalization.NumberStyles.HexNumber,
@@ -556,8 +1141,24 @@ namespace OMNIX.Core.Agent.Database
             int arabic = 0, latin = 0;
             foreach (char ch in text)
             {
-                if (ch >= '\u0600' && ch <= '\u06FF') arabic++;
-                else if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) latin++;
+                // Letters only: Persian digits (۱۲۳) and Arabic
+                // punctuation (؟) alone flipped an English cell to
+                // RTL; presentation forms (ﻡﺮﺣﺒﺎ) counted as
+                // neither script and fullwidth Latin (ＡＢＣ) as
+                // not Latin, so predominantly-English text read fa.
+                if (!char.IsLetter(ch)) continue;
+                if ((ch >= '\u0600' && ch <= '\u06FF') ||
+                    (ch >= '\u0750' && ch <= '\u077F') ||
+                    (ch >= '\u08A0' && ch <= '\u08FF') ||
+                    (ch >= '\uFB50' && ch <= '\uFDFF') ||
+                    (ch >= '\uFE70' && ch <= '\uFEFF'))
+                    arabic++;
+                else if ((ch >= 'A' && ch <= 'Z') ||
+                         (ch >= 'a' && ch <= 'z') ||
+                         (ch >= '\uFF21' && ch <= '\uFF3A') ||
+                         (ch >= '\uFF41' && ch <= '\uFF5A') ||
+                         (ch >= '\u00C0' && ch <= '\u024F'))
+                    latin++;
             }
             return arabic > 0 && arabic >= latin;
         }
@@ -584,12 +1185,27 @@ namespace OMNIX.Core.Agent.Database
         private static string BoundedText(JToken token, int maxChars)
         {
             if (token == null || token.Type != JTokenType.String) return null;
-            string text = ((string)token ?? "").Trim();
+            return BoundedTextValue((string)token, maxChars);
+        }
+
+        private static string BoundedTextValue(string raw, int maxChars)
+        {
+            string text = (raw ?? "").Trim();
             if (text.Length == 0 || text.Length > maxChars) return null;
-            if (text.Any(char.IsControl)) return null;
-            // A leading '=' would become a formula if written as Value2 on
-            // some paths; design text is never a formula.
-            if (text.StartsWith("=", StringComparison.Ordinal)) return null;
+            // Bidi overrides, BOM, soft hyphen and lone surrogates
+            // spoof or break the written cell exactly as in a sheet
+            // name/heading; design text gets the same guard.
+            if (DatabaseSpecParser.HasUnsafeText(text)) return null;
+            // A leading = + - @ (fullwidth folds included) would
+            // become a formula/DDE if written as Value2 on some
+            // paths — the sibling IsFormulaLikeCellText set; design
+            // text is never a formula.
+            char first = text[0];
+            if (first >= '\uFF01' && first <= '\uFF5E')
+                first = (char)(first - 0xFEE0);
+            if (first == '=' || first == '+' || first == '-' ||
+                first == '@')
+                return null;
             return text;
         }
 
@@ -642,6 +1258,11 @@ namespace OMNIX.Core.Agent.Database
         {
             var plan = new ExcelRowPlan();
             if (design == null) return plan;
+            // Hostile extremes overflowed firstFreeRow/notes bounds
+            // (headerRow+5000 wrapped negative) and could write
+            // notes over data; clamp to the sheet grid first.
+            headerRow = Math.Max(1, Math.Min(1048576, headerRow));
+            dataRowCount = Math.Max(0, Math.Min(1048576, dataRowCount));
             bool persian = design["language"] == null ||
                            design["language"].Type != JTokenType.String ||
                            (string)design["language"] != "en";
@@ -730,7 +1351,7 @@ namespace OMNIX.Core.Agent.Database
                     LineSpacing = BodyLineSpacing,
                     Alignment = Alignment(persian)
                 };
-                switch (role)
+                switch ((role ?? "").Trim().ToLowerInvariant())
                 {
                     case "title":
                         plan.FontSize = TitleFontSize; plan.Bold = true;
@@ -767,7 +1388,9 @@ namespace OMNIX.Core.Agent.Database
             public static string Alignment(bool persian) { return StartAlignment(persian); }
             public static bool TitleFits(string title)
             {
-                return title != null && title.Length <= MaxTitleChars;
+                return !string.IsNullOrWhiteSpace(title) &&
+                       title.Trim().Length <= MaxTitleChars &&
+                       !DatabaseSpecParser.HasUnsafeText(title);
             }
             /// <summary>Validated slide formatting; insert_slide and the
             /// textbox/table capabilities apply exactly this.</summary>
@@ -812,7 +1435,9 @@ namespace OMNIX.Core.Agent.Database
             {
                 var list = (bullets ?? Enumerable.Empty<string>()).ToList();
                 return list.Count <= MaxBulletsPerSlide &&
-                       list.All(b => b != null && b.Length <= MaxBulletChars);
+                       list.All(b => !string.IsNullOrWhiteSpace(b) &&
+                                     b.Trim().Length <= MaxBulletChars &&
+                                     !DatabaseSpecParser.HasUnsafeText(b));
             }
         }
     }

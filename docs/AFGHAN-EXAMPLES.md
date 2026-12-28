@@ -132,9 +132,9 @@ nothing instead of 0/#DIV/0!.
 | Pattern | Spec formula | Generated Excel (row 5) | Status in code |
 |---|---|---|---|
 | Line total مجموع سطر | `{qty}*{unit_price}` | `=IF(COUNT($D5,$E5)<2,"",IFERROR($D5*$E5,""))` | existing `GuardedArithmetic`; golden in CorpusTests |
-| Balance باقی‌مانده | `{total}-{paid}` | `=IF(COUNT($F5,$G5)<2,"",$F5-$G5)` | existing; negative kept (overpayment = credit) |
-| Stock موجودی | `{opening}+{stock_in}-{stock_out}` | `=IF(COUNT($C5,$D5,$E5)<3,"",$C5+$D5-$E5)` | `FormulaCatalogue.StockOnHand`; fuel tanks derive book stock, other templates still type stock by hand (gap) |
-| Fuel litres sold | `{meter_current}-{meter_start}` | `=IF(COUNT($G5,$F5)<2,"",$G5-$F5)` | existing in fuel template; named in catalogue |
+| Balance باقی‌مانده | `{total}-{paid}` | `=IF(COUNT($F5,$G5)<2,"",IFERROR($F5-$G5,""))` | existing; negative kept (overpayment = credit) |
+| Stock موجودی | `{opening}+{stock_in}-{stock_out}` | `=IF(COUNT($C5,$D5,$E5)<3,"",IFERROR($C5+$D5-$E5,""))` | `FormulaCatalogue.StockOnHand`; fuel tanks derive book stock, other templates still type stock by hand (gap) |
+| Fuel litres sold | `{meter_current}-{meter_start}` | `=IF(COUNT($G5,$F5)<2,"",IFERROR($G5-$F5,""))` | existing in fuel template; named in catalogue |
 | Tank book stock / variance | `{opening}+{received}-{sold}`, `{dip}-{book_stock}` | guarded arithmetic | catalogue + fuel template columns (موجودی دفتری، کسری/اضافه) |
 | Gold net weight وزن خالص | `{gross_weight}-{stone_weight}` | guarded arithmetic | existing in gold template |
 | اجرت مجموع | `{net_weight}*{making_per_gram}` | guarded arithmetic | catalogue + gold template derives `making_total` from `making_per_gram` |
@@ -144,7 +144,7 @@ nothing instead of 0/#DIV/0!.
 | SUMIF / COUNTIF summaries | summary metric `aggregate:sumif/countif` | `=SUMIF('فروش'!$G$5:$G$204,"قرضی",'فروش'!$F$5:$F$204)` | `FormulaCatalog`; shipped templates use them (حاضر/غایب counts, فروش پترول sumif, موجود counts) |
 | Lookup pull | `autoFrom` | `=IF($C5="","",IFERROR(INDEX('اجناس'!$E$5:$E$204,MATCH($C5,'اجناس'!$B$5:$B$204,0)),""))` | existing `LookupValue` |
 | Guarded average میانگین | summary metric `aggregate:average` | `=IF(COUNT('فروش'!$F$5:$F$204)=0,"",AVERAGE('فروش'!$F$5:$F$204))` | `AverageGuarded` wired into summary average; `FormulaCatalog.Average` emits the same guarded shape |
-| Reorder qty | — (no MAX in spec grammar) | `=IF(COUNT($H5,$F5)<2,"",MAX(0,$H5-$F5))` | **new** catalogue only |
+| Reorder qty | — (no MAX in spec grammar) | `=IF(COUNT($H5,$F5)<2,"",IFERROR(MAX(0,$H5-$F5),""))` | **new** catalogue only |
 | Line profit مفاد | `{qty}*({sell_price}-{buy_price})` | guarded arithmetic | **new** catalogue |
 
 `FormulaCatalogue.Patterns()` returns this table from code (examples are
@@ -183,7 +183,7 @@ and summary labels too; chained formulas and autoFrom pulls get exact
 postconditions (recursive evaluator); formula-column number formats follow
 the heading unit (فیصدی %, گرام decimals, افغانی label); build_database
 spec retries are capped at 3 per request in code (`SpecRetryBudget`); and
-the compiled-plan stage bound was raised 80 → 160
+the compiled-plan stage bound was raised 80 → 192
 (`DatabaseCompiler.MaxCompiledStages`, mirrored in
 `ExecutionPlan.SubmitCompiled`) — at 80, five shipped templates
 (fuel 113, gold 101, mobile 96, grocery 86, pharmacy 83 stages) compiled fine in tests but were rejected before any write

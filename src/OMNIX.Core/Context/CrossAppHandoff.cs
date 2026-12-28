@@ -270,9 +270,7 @@ namespace OMNIX.Core.Context
                     if (_default == null)
                     {
                         string dir = Path.Combine(
-                            Environment.GetFolderPath(
-                                Environment.SpecialFolder.LocalApplicationData),
-                            "OMNIX", "handoff");
+                            OmnixDataPaths.LocalOmnixDir, "handoff");
                         _default = new CrossAppHandoffStore(
                             Path.Combine(dir, "packet.dat"));
                     }
@@ -303,9 +301,19 @@ namespace OMNIX.Core.Context
                     string dir = Path.GetDirectoryName(_path);
                     if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
                     string tmp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                    File.WriteAllBytes(tmp, payload);
-                    if (File.Exists(_path)) File.Replace(tmp, _path, null);
-                    else File.Move(tmp, _path);
+                    try
+                    {
+                        File.WriteAllBytes(tmp, payload);
+                        if (File.Exists(_path)) File.Replace(tmp, _path, null);
+                        else File.Move(tmp, _path);
+                    }
+                    finally
+                    {
+                        // A failed write/replace must not orphan the
+                        // temp packet (it carries document content).
+                        try { if (File.Exists(tmp)) File.Delete(tmp); }
+                        catch { }
+                    }
                     return true;
                 }
                 catch { return false; }

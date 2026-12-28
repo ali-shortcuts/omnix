@@ -180,12 +180,12 @@ internal static class CompetitorLaneTests
             Story = "main", Text = "hello"
         };
         string key = WordReview.RevisionKey(revision);
-        Eq(16, key.Length, "competitor: revision key is a short fingerprint");
+        Eq(32, key.Length, "competitor: revision key is a short fingerprint");
         Check(WordReview.MatchesKey(revision, key),
             "competitor: revision matches its own key");
-        Check(WordReview.MatchesKey(revision, null) &&
-              WordReview.MatchesKey(revision, "  "),
-            "competitor: absent key means index-only targeting");
+        Check(!WordReview.MatchesKey(revision, null) &&
+              !WordReview.MatchesKey(revision, "  "),
+            "competitor: absent key fails closed (db2207)");
         var shifted = new WordRevisionInfo
         {
             Index = 3, Type = "delete", Author = "Ali",

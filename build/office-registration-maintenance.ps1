@@ -28,8 +28,13 @@
 
 [CmdletBinding()]
 param(
-    [string]$InstallDir = "$env:LOCALAPPDATA\Programs\OMNIX",
-    [string]$OutputPath = "$env:LOCALAPPDATA\OMNIX\logs\office-registration-maintenance.json",
+    # Defaults are resolved after binding, not in the param defaults:
+    # "$env:LOCALAPPDATA\Programs\OMNIX" with LOCALAPPDATA unset becomes
+    # the root-relative "\Programs\OMNIX", which -Remove would derive a
+    # manifest URI for and then pass having removed nothing, and the
+    # report would be written to \OMNIX\logs on the current drive.
+    [string]$InstallDir = '',
+    [string]$OutputPath = '',
     [switch]$AuditOnly,
     [switch]$Remove,
     [switch]$RequireInstalledHost,
@@ -38,6 +43,60 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA) -and -not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+    $env:LOCALAPPDATA = Join-Path $env:USERPROFILE 'AppData\Local'
+}
+# AuditOnly must never delete: the Remove branch did not check it.
+if ($AuditOnly -and $Remove) {
+    throw 'Contradictory switches: -AuditOnly and -Remove cannot be combined.'
+}
+
+# One scan at a time across logon task / installer / manual runs:
+# concurrent repairs raced each other's registry writes.
+$script:maintenanceMutex = New-Object System.Threading.Mutex(
+    $false, 'Local\OMNIX-Registration-Maintenance')
+$script:maintenanceMutexHeld = $false
+try {
+    $script:maintenanceMutexHeld =
+        $script:maintenanceMutex.WaitOne(30000)
+} catch [System.Threading.AbandonedMutexException] {
+    $script:maintenanceMutexHeld = $true
+}
+if (-not $script:maintenanceMutexHeld) {
+    Write-Host '{"OverallPass":false,"Failures":["Another OMNIX registration maintenance scan is running."]}'
+    exit 1
+}
+# With LOCALAPPDATA unset the parameter defaults above collapse to
+# root-relative \Programs\OMNIX / \OMNIX\logs paths on the current
+# drive. Rebuild them from USERPROFILE (the known-folder parent), and
+# fail closed when neither variable exists.
+# Known folder first (matches src/installer): env-derived
+# defaults split from the swept tree when LOCALAPPDATA was
+# overridden. Explicit custom paths are untouched.
+$knownLocalAppData = [Environment]::GetFolderPath('LocalApplicationData')
+# ui0907d27: fully-qualified (drive/UNC) only. IsPathRooted
+# accepts a root-relative known folder, and a relative or
+# drive-relative env LOCALAPPDATA/USERPROFILE rebuilt the
+# scan/report paths relative to the logon cwd.
+if (-not [string]::IsNullOrWhiteSpace($knownLocalAppData) -and
+    $knownLocalAppData -match '^[A-Za-z]:[\\/]|^\\\\') {
+    if ($InstallDir -eq "$env:LOCALAPPDATA\Programs\OMNIX" -or $InstallDir -like '\*') {
+        $InstallDir = Join-Path $knownLocalAppData 'Programs\OMNIX'
+    }
+    if ($OutputPath -eq "$env:LOCALAPPDATA\OMNIX\logs\office-registration-maintenance.json" -or $OutputPath -like '\*') {
+        $OutputPath = Join-Path $knownLocalAppData 'OMNIX\logs\office-registration-maintenance.json'
+    }
+}
+if (($env:LOCALAPPDATA -notmatch '^[A-Za-z]:[\\/]|^\\\\') -and
+    ($InstallDir -eq "$env:LOCALAPPDATA\Programs\OMNIX" -or $InstallDir -like '\*' -or
+     $OutputPath -eq "$env:LOCALAPPDATA\OMNIX\logs\office-registration-maintenance.json" -or $OutputPath -like '\*')) {
+    if ($env:USERPROFILE -notmatch '^[A-Za-z]:[\\/]|^\\\\') {
+        throw 'LOCALAPPDATA and USERPROFILE are both unset; cannot resolve OMNIX folders.'
+    }
+    $localAppData = Join-Path $env:USERPROFILE 'AppData\Local'
+    if ($InstallDir -eq "$env:LOCALAPPDATA\Programs\OMNIX" -or $InstallDir -like '\*') { $InstallDir = Join-Path $localAppData 'Programs\OMNIX' }
+    if ($OutputPath -eq "$env:LOCALAPPDATA\OMNIX\logs\office-registration-maintenance.json" -or $OutputPath -like '\*') { $OutputPath = Join-Path $localAppData 'OMNIX\logs\office-registration-maintenance.json' }
+}
 
 $SupportedVersions = @('16.0','15.0')
 $Hosts = @(
@@ -125,7 +184,12 @@ function Get-KnownOfficeExePaths([string]$Version, [string]$Exe) {
     $folder = if ($Version -eq '16.0') { 'Office16' } else { 'Office15' }
     $paths = @()
     foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
-        if ([string]::IsNullOrWhiteSpace($root)) { continue }
+        # ui0937d27: fully-qualified env only. A relative or
+        # root-relative ProgramFiles resolved against the logon
+        # cwd, so a planted Microsoft Office EXCEL.EXE there
+        # counted as installed Office and kept the registration.
+        if ([string]::IsNullOrWhiteSpace($root) -or
+            $root -notmatch '^[A-Za-z]:[\\/]|^\\\\') { continue }
         $paths += (Join-Path $root ("Microsoft Office\root\$folder\$Exe"))
         $paths += (Join-Path $root ("Microsoft Office\$folder\$Exe"))
     }
@@ -168,13 +232,17 @@ function Get-AppPathCandidates($OfficeHost) {
 function Get-ClickToRunMajor {
     # The installer reads VersionToReport; older/other C2R registrations
     # expose ClientVersionToReport. Accept either, both registry views.
+    # Highest Click-to-Run major across both values and views wins:
+    # returning the first positive let a stale 14.0 in one view hide a
+    # supported 16.0 in the other and delete the live registration.
+    $best = 0
     foreach ($valueName in @('VersionToReport','ClientVersionToReport')) {
         foreach ($value in @(Get-HklmStrings 'SOFTWARE\Microsoft\Office\ClickToRun\Configuration' $valueName)) {
             $major = Get-OfficeMajorFromVersion $value
-            if ($major -gt 0) { return $major }
+            if ($major -gt $best) { $best = $major }
         }
     }
-    0
+    $best
 }
 
 function Test-OfficeHostInstalled($OfficeHost) {
@@ -202,6 +270,19 @@ function Test-OfficeHostInstalled($OfficeHost) {
     $false
 }
 
+function ConvertFrom-ExtendedPath([string]$Path) {
+    # Extended-length / device forms of the SAME folder
+    # (\\?\UNC\server\share\OMNIX, \\?\C:\OMNIX, \\.\UNC\...)
+    # must canonicalize to the plain form the installer wrote:
+    # System.Uri throws on \\?\UNC\... (every logon scan failed),
+    # and the task-action ownership token / manifest URI derived
+    # from the extended form never matched the installer's, so
+    # repair looped and uninstall stranded the registration.
+    if ($Path -match '^\\\\[?.]\\UNC\\(.+)$') { return '\\' + $Matches[1] }
+    if ($Path -match '^\\\\[?.]\\([A-Za-z]:\\.*)$') { return $Matches[1] }
+    $Path
+}
+
 function Resolve-InstallDir([string]$Dir) {
     # Callers may pass a RELATIVE InstallDir (the hosted-runner audit in
     # build.yml passes .\installer\payload). System.Uri refuses a relative
@@ -223,8 +304,13 @@ function Resolve-InstallDir([string]$Dir) {
     if ([string]::IsNullOrWhiteSpace($trimmed)) {
         throw 'InstallDir is empty; pass the OMNIX installation directory.'
     }
-    $expanded = [Environment]::ExpandEnvironmentVariables($trimmed)
-    if ($expanded -match '(^|[\\/])%[^%\\/]+%') {
+    # A rooted absolute path is LITERAL: a real folder segment named
+    # %USERNAME% must not be rewritten to the username. Only a
+    # non-rooted %VAR% form expands.
+    $expanded = if ([IO.Path]::IsPathRooted($trimmed)) { $trimmed }
+        else { [Environment]::ExpandEnvironmentVariables($trimmed) }
+    if (-not [IO.Path]::IsPathRooted($trimmed) -and
+        $expanded -match '(^|[\\/])%[^%\\/]+%') {
         # ExpandEnvironmentVariables leaves an undefined %VAR% literal;
         # GetFullPath would silently turn it into a folder of that name
         # under the current directory, and -Remove would then derive a
@@ -232,7 +318,7 @@ function Resolve-InstallDir([string]$Dir) {
         # having removed nothing. Fail closed instead.
         throw "InstallDir contains an undefined environment variable: $trimmed"
     }
-    [IO.Path]::GetFullPath($expanded)
+    ConvertFrom-ExtendedPath ([IO.Path]::GetFullPath($expanded))
 }
 
 function Resolve-OutputPath([string]$Path) {
@@ -244,8 +330,10 @@ function Resolve-OutputPath([string]$Path) {
     if ([string]::IsNullOrWhiteSpace($trimmed)) {
         throw 'OutputPath is empty; pass the maintenance report path.'
     }
-    $expanded = [Environment]::ExpandEnvironmentVariables($trimmed)
-    if ($expanded -match '(^|[\\/])%[^%\\/]+%') {
+    $expanded = if ([IO.Path]::IsPathRooted($trimmed)) { $trimmed }
+        else { [Environment]::ExpandEnvironmentVariables($trimmed) }
+    if (-not [IO.Path]::IsPathRooted($trimmed) -and
+        $expanded -match '(^|[\\/])%[^%\\/]+%') {
         throw "OutputPath contains an undefined environment variable: $trimmed"
     }
     [IO.Path]::GetFullPath($expanded)
@@ -318,8 +406,15 @@ function Get-LegacyRegistrationPaths([string]$HostName) {
 
 function Get-RegistrationValues([string]$Path) {
     $values = [pscustomobject]@{ LoadBehavior=$null; Manifest=$null; FriendlyName=$null; Description=$null }
-    if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return $values }
-    $item = Get-ItemProperty -LiteralPath $Path -ErrorAction SilentlyContinue
+    # Absent is all-null; unreadable is a throw. Test-Path alone
+    # reads an ACL-denied key as absent, so repair overwrote it
+    # blind and the foreign-owner guard never saw it.
+    try { $null = Get-Item -LiteralPath $Path -ErrorAction Stop }
+    catch {
+        if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { return $values }
+        throw
+    }
+    $item = Get-ItemProperty -LiteralPath $Path -ErrorAction Stop
     # StrictMode: reading a missing registry value as a property throws, which
     # would turn a partially-written key into a permanent audit failure that
     # the repair path never reaches. Read through PSObject.Properties.
@@ -344,12 +439,37 @@ function Test-OwnedRegistrationKey([string]$Path, [string]$HostName, [string]$Ex
     # key whose pair was never written, survived every stale/remove
     # pass. A foreign add-in (different name shape, pair and manifest)
     # is still preserved: callers only ever pass OMNIX-named keys.
-    if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return $false }
+    # Get-RegistrationValues throws on unreadable, returns
+    # all-null only when truly absent (Test-Path read ACL-denied
+    # as absent and repair overwrote blind).
     $values = Get-RegistrationValues $Path
+    if ($null -eq $values.LoadBehavior -and $null -eq $values.Manifest -and
+        $null -eq $values.FriendlyName -and $null -eq $values.Description) {
+        try { $null = Get-Item -LiteralPath $Path -ErrorAction Stop }
+        catch {
+            if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { return $false }
+            throw
+        }
+    }
     $manifest = [string]$values.Manifest
+    # empty OMNIX.<Host> duplicate (exact VSTOInstaller add-in ID
+    # for this host, every value truly absent -- Get-RegistrationValues
+    # throws on unreadable, so all-null here is absence): loads
+    # nothing, no other owner path, yet DuplicateCount stayed 0
+    # and repair/remove claimed clean over it. Mirrors the
+    # installer IsOwnedDuplicateAddinKey empty clause.
+    $leaf = Split-Path -Leaf $Path
+    if ($null -eq $values.LoadBehavior -and
+        $null -eq $values.Manifest -and
+        $null -eq $values.FriendlyName -and
+        $null -eq $values.Description -and
+        ($leaf -eq "OMNIX.$HostName" -or $leaf -eq 'OMNIX')) {
+        return $true
+    }
     if (Test-ManifestMatches $manifest $ExpectedManifest) { return $true }
     if ($manifest.IndexOf("OMNIX.$HostName.vsto", [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
-    if ([string]::Equals([string]$values.FriendlyName, 'OMNIX', [StringComparison]::OrdinalIgnoreCase) -and
+    if ([string]::IsNullOrWhiteSpace($manifest) -and
+        [string]::Equals([string]$values.FriendlyName, 'OMNIX', [StringComparison]::OrdinalIgnoreCase) -and
         [string]::Equals([string]$values.Description, 'OMNIX AI Office', [StringComparison]::OrdinalIgnoreCase)) {
         return $true
     }
@@ -381,7 +501,11 @@ function Get-OwnedDuplicateRegistrationPaths([string]$HostName, [string]$Expecte
     $paths = @()
     foreach ($root in Get-AddinsRootPaths $HostName) {
         if (-not (Test-Path -LiteralPath $root -PathType Container)) { continue }
-        foreach ($child in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
+        # Enumeration error on an existing root is not absence:
+        # SilentlyContinue made DuplicateCount 0, so Correct and
+        # the -Remove read-back claimed clean while a duplicate
+        # survived. Throw: callers record a per-host failure.
+        foreach ($child in @(Get-ChildItem -LiteralPath $root -ErrorAction Stop)) {
             $name = [string]$child.PSChildName
             if (-not $name.StartsWith('OMNIX', [StringComparison]::OrdinalIgnoreCase)) { continue }
             if ([string]::Equals($name, 'OMNIX', [StringComparison]::OrdinalIgnoreCase) -and
@@ -426,16 +550,20 @@ function Get-MachineRegistrationKeyCount([string]$HostName, [string]$ExpectedMan
                             $manifest = [string]$child.GetValue('Manifest', $null)
                             $owned = (Test-ManifestMatches $manifest $ExpectedManifest) -or
                                 ($manifest.IndexOf("OMNIX.$HostName.vsto", [StringComparison]::OrdinalIgnoreCase) -ge 0) -or
-                                ([string]::Equals([string]$child.GetValue('FriendlyName', $null), 'OMNIX', [StringComparison]::OrdinalIgnoreCase) -and
+                                # Pair-only only when Manifest is truly
+                                # absent: pair + another copy's (or a
+                                # non-string) Manifest is not ours.
+                                ($null -eq $child.GetValue('Manifest', $null) -and
+                                 [string]::Equals([string]$child.GetValue('FriendlyName', $null), 'OMNIX', [StringComparison]::OrdinalIgnoreCase) -and
                                  [string]::Equals([string]$child.GetValue('Description', $null), 'OMNIX AI Office', [StringComparison]::OrdinalIgnoreCase))
                             if ($owned) { $count++ }
-                        } catch { }
+                        } catch { throw "HKLM add-in enumeration failed: $($_.Exception.Message)" }
                         finally { if ($null -ne $child) { $child.Dispose() } }
                     }
-                } catch { }
+                } catch { throw "HKLM add-in enumeration failed: $($_.Exception.Message)" }
                 finally { if ($null -ne $root) { $root.Dispose() } }
             }
-        } catch { }
+        } catch { throw "HKLM add-in enumeration failed: $($_.Exception.Message)" }
         finally { if ($null -ne $base) { $base.Dispose() } }
     }
     $count
@@ -459,6 +587,7 @@ function Get-RegistrationState([string]$HostName, [string]$ExpectedManifest) {
     if (-not (Test-Path -LiteralPath $path -PathType Container)) {
         return [pscustomobject]@{
             Exists=$false; Correct=$false; LoadBehavior=$null; Manifest=$null; Path=$path
+            ManifestMatches=$false
             LegacyCount=$legacyCount; DuplicateCount=$duplicateCount
         }
     }
@@ -466,14 +595,31 @@ function Get-RegistrationState([string]$HostName, [string]$ExpectedManifest) {
     # Correct means the full registration the installer writes -- not just
     # LoadBehavior/Manifest -- and no legacy or duplicate OMNIX key beside
     # it. Anything less is repaired (or fails audit) instead of passing.
-    $correct = ($values.LoadBehavior -eq 3 -and
-        (Test-ManifestMatches ([string]$values.Manifest) $ExpectedManifest) -and
+    # Value kinds: REG_SZ "3" -eq 3 in PowerShell, but Office
+    # expects DWORD LoadBehavior / string Manifest etc.
+    $kindsOk = $false
+    try {
+        $regKey = Get-Item -LiteralPath $path -ErrorAction Stop
+        $kindsOk = ($regKey.GetValueKind('LoadBehavior') -eq 'DWord' -and
+            $regKey.GetValueKind('Manifest') -eq 'String' -and
+            $regKey.GetValueKind('FriendlyName') -eq 'String' -and
+            $regKey.GetValueKind('Description') -eq 'String')
+    } catch { $kindsOk = $false }
+    # Compute once and reuse in the returned object: the return used
+    # an undefined $manifestMatches, which under StrictMode threw for
+    # every existing registration, so the immediate maintenance scan
+    # failed (maintenanceOk=no, setup exit 10) even when registration
+    # was exactly correct (CI round 14 Phase B).
+    $manifestMatches = Test-ManifestMatches ([string]$values.Manifest) $ExpectedManifest
+    $correct = ($kindsOk -and $values.LoadBehavior -eq 3 -and
+        $manifestMatches -and
         [string]::Equals([string]$values.FriendlyName, 'OMNIX', [StringComparison]::OrdinalIgnoreCase) -and
         [string]::Equals([string]$values.Description, 'OMNIX AI Office', [StringComparison]::OrdinalIgnoreCase) -and
         $legacyCount -eq 0 -and $duplicateCount -eq 0)
     [pscustomobject]@{
         Exists=$true; Correct=$correct; LoadBehavior=$values.LoadBehavior
         Manifest=[string]$values.Manifest; Path=$path
+        ManifestMatches=$manifestMatches
         LegacyCount=$legacyCount; DuplicateCount=$duplicateCount
     }
 }
@@ -481,10 +627,15 @@ function Get-RegistrationState([string]$HostName, [string]$ExpectedManifest) {
 function Ensure-Registration([string]$HostName, [string]$Manifest) {
     $path = Get-CanonicalRegistrationPath $HostName
     New-Item -Path $path -Force | Out-Null
+    # LoadBehavior=3 LAST (mirrors RegisterHost in installer.iss):
+    # Microsoft documents that a load error flips LoadBehavior 3 -> 2
+    # where it stays, so arming auto-load before the Manifest value is
+    # correct lets an Office start during this repair (logon race)
+    # fail the load and leave the repaired registration disabled.
+    New-ItemProperty -LiteralPath $path -Name 'Manifest' -Value $Manifest -PropertyType String -Force | Out-Null
     New-ItemProperty -LiteralPath $path -Name 'Description' -Value 'OMNIX AI Office' -PropertyType String -Force | Out-Null
     New-ItemProperty -LiteralPath $path -Name 'FriendlyName' -Value 'OMNIX' -PropertyType String -Force | Out-Null
     New-ItemProperty -LiteralPath $path -Name 'LoadBehavior' -Value 3 -PropertyType DWord -Force | Out-Null
-    New-ItemProperty -LiteralPath $path -Name 'Manifest' -Value $Manifest -PropertyType String -Force | Out-Null
 }
 
 function Remove-OmnixRegistration([string]$HostName, [string]$ExpectedManifest) {
@@ -507,6 +658,82 @@ function Get-OwnedRegistrationKeyCount([string]$HostName, [string]$ExpectedManif
     $count
 }
 
+function Invoke-PendingDevCertRetry {
+    # A pending rotated dev-cert line whose removal helper was
+    # missing or failed at upgrade waited for uninstall or the
+    # next upgrade: this logon task never retried it, so the old
+    # certificate stayed trusted in CurrentUser
+    # TrustedPublisher/Root indefinitely. Retry every line here
+    # (normal repair mode only; caller guards AuditOnly/Remove)
+    # through the same identity-checked helper the installer
+    # uses, in a child powershell process because the helper
+    # exits its host. A line is dropped only on verified absent
+    # (physical .Default registry keys gone in both stores),
+    # same-as-current marker, or invalid hex -- exactly the
+    # installer's rules; anything else stays and is reported.
+    $result = [pscustomobject]@{ Total = 0; Removed = 0; Remaining = 0 }
+    $pendingPath = Join-Path $InstallDir 'dev-cert-thumbprint.pending.txt'
+    if (-not (Test-Path -LiteralPath $pendingPath -PathType Leaf)) { return $result }
+    $current = ''
+    $markerPath = Join-Path $InstallDir 'dev-cert-thumbprint.txt'
+    if (Test-Path -LiteralPath $markerPath -PathType Leaf) {
+        try { $current = (Get-Content -LiteralPath $markerPath -Raw).Trim().Replace(' ', '').ToUpperInvariant() } catch { $current = '' }
+    }
+    $lines = @()
+    try { $lines = @(Get-Content -LiteralPath $pendingPath) } catch { $lines = @() }
+    $keep = @()
+    $helper = Join-Path $InstallDir 'remove-dev-cert.ps1'
+    $powershell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+    foreach ($line in $lines) {
+        $thumb = ([string]$line).Trim().Replace(' ', '').ToUpperInvariant()
+        if ($thumb -eq '') { continue }
+        $result.Total++
+        if ($thumb -notmatch '^[0-9A-F]{40}$' -or $thumb -eq $current) {
+            $result.Removed++
+            continue
+        }
+        if ((Test-Path -LiteralPath $helper -PathType Leaf) -and
+            (Test-Path -LiteralPath $powershell -PathType Leaf)) {
+            try {
+                $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+                $startInfo.FileName = $powershell
+                $startInfo.Arguments = '-NoProfile -NonInteractive -File "' + $helper +
+                    '" -InstallDir "' + $InstallDir + '" -Thumbprint ' + $thumb
+                $startInfo.UseShellExecute = $false
+                $startInfo.CreateNoWindow = $true
+                $startInfo.RedirectStandardOutput = $true
+                $startInfo.RedirectStandardError = $true
+                $process = New-Object System.Diagnostics.Process
+                $process.StartInfo = $startInfo
+                [void]$process.Start()
+                $outTask = $process.StandardOutput.ReadToEndAsync()
+                $errTask = $process.StandardError.ReadToEndAsync()
+                if (-not $process.WaitForExit(60000)) {
+                    try { $process.Kill() } catch { }
+                }
+                try { [void][System.Threading.Tasks.Task]::WaitAll(@($outTask, $errTask), 5000) } catch { }
+            } catch { }
+        }
+        $present = (Test-Path -LiteralPath ('HKCU:\Software\Microsoft\SystemCertificates\TrustedPublisher\Certificates\' + $thumb)) -or
+                   (Test-Path -LiteralPath ('HKCU:\Software\Microsoft\SystemCertificates\Root\Certificates\' + $thumb))
+        if ($present) {
+            $keep += $thumb
+            $result.Remaining++
+        } else {
+            # verified absent in both physical CurrentUser stores
+            $result.Removed++
+        }
+    }
+    try {
+        if ($keep.Count -eq 0) {
+            Remove-Item -LiteralPath $pendingPath -Force -ErrorAction Stop
+        } else {
+            [IO.File]::WriteAllLines($pendingPath, [string[]]$keep)
+        }
+    } catch { }
+    return $result
+}
+
 $report = [ordered]@{
     TestId = 'OFFICE-REGISTRATION-MAINTENANCE-002'
     EvidenceSchema = 5
@@ -524,6 +751,9 @@ $report = [ordered]@{
     DuplicateRemovedCount = 0
     StaleRemovedCount = 0
     MachineRegistrationCount = 0
+    PendingDevCertCount = 0
+    PendingDevCertRemovedCount = 0
+    PendingDevCertRemainingCount = 0
     Failures = @()
     Results = @()
     Safety = 'Executable-backed detection mirroring the installer; versionless Microsoft-documented VSTO Addins path; per-user OMNIX-owned keys only (canonical, legacy and duplicate under every HKCU Addins root incl. WOW6432Node); HKLM all-users OMNIX keys audited in both registry views and reported, never deleted by this limited per-user task; no Office Resiliency/Trust Center/document/network/provider-secret changes.'
@@ -534,6 +764,12 @@ $failures = @()
 $rows = @()
 
 try {
+    if ([string]::IsNullOrWhiteSpace($InstallDir)) {
+        if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+            throw 'LOCALAPPDATA is not set and no -InstallDir was given; refusing to guess a root-relative install folder.'
+        }
+        $InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\OMNIX'
+    }
     $InstallDir = Resolve-InstallDir $InstallDir
     if (-not $Remove -and -not (Test-Path -LiteralPath (Join-Path $InstallDir 'OMNIX.Core.dll') -PathType Leaf)) {
         throw 'OMNIX.Core.dll is missing from the configured installation directory.'
@@ -558,10 +794,18 @@ try {
                 $expectedManifest = Get-ManifestUriValue $officeHost.Name
                 $removed = Remove-OmnixRegistration $officeHost.Name $expectedManifest
                 $report.RemovedCount += $removed
+                # Read back, like the stale branch: Pass=$true was
+                # unconditional, so a key that survived/reappeared
+                # (concurrent scan, provider quirk) still exited 0.
+                $remaining = Get-OwnedRegistrationKeyCount $officeHost.Name $expectedManifest
+                $removePass = ($remaining -eq 0)
+                if (-not $removePass) {
+                    $failures += "$($officeHost.Name): removal left $remaining owned OMNIX registration key(s)."
+                }
                 $rows += [pscustomobject]@{
                     Host=$officeHost.Name; Installed=$null; CorrectBefore=$null
                     Changed=[bool]($removed -gt 0); RemovedKeyCount=$removed
-                    CorrectAfter=$null; Pass=$true
+                    CorrectAfter=[bool]$removePass; Pass=[bool]$removePass
                 }
             } catch {
                 $failures += "$($officeHost.Name): removal failed: $($_.Exception.Message)"
@@ -609,7 +853,72 @@ try {
             if ($before.Correct) { $report.CorrectBeforeCount++ }
             $changed = $false
 
+            # Another OMNIX installation owns the canonical key
+            # (manifest points at a different existing install):
+            # never overwrite its registration with this folder.
+            if ($before.Exists -and -not $before.ManifestMatches -and
+                $before.Manifest -match 'OMNIX\.' ) {
+                $otherPath = $null
+                try {
+                    $rawManifest = ([string]$before.Manifest) -replace '\|vstolocal$',''
+                    $otherPath = (New-Object System.Uri $rawManifest).LocalPath
+                } catch { }
+                if ($otherPath -and (Test-Path -LiteralPath $otherPath -PathType Leaf)) {
+                    throw "$($officeHost.Name) registration belongs to another OMNIX installation ($otherPath); leaving it unchanged."
+                }
+            }
+
+            # User disabled the add-in in Office (LoadBehavior=2
+            # with our manifest): respect it. Re-arming to 3 at
+            # every logon made disabling OMNIX impossible.
+            if ($before.Exists -and $before.ManifestMatches -and
+                $before.LoadBehavior -eq 2) {
+                if (-not $AuditOnly) {
+                    $removedLegacy = Remove-RegistrationPaths @(Get-OwnedLegacyRegistrationPaths $officeHost.Name $manifest)
+                    $removedDuplicates = Remove-RegistrationPaths @(Get-OwnedDuplicateRegistrationPaths $officeHost.Name $manifest)
+                    $report.DuplicateRemovedCount += $removedDuplicates
+                    $report.RemovedCount += ($removedLegacy + $removedDuplicates)
+                    $changed = (($removedLegacy + $removedDuplicates) -gt 0)
+                }
+                $report.CorrectAfterCount++
+                $rows += [pscustomobject]@{
+                    Host=$officeHost.Name; Installed=$true
+                    RegistrationPath=$before.Path
+                    CorrectBefore=$true; Changed=[bool]$changed
+                    CorrectAfter=$true; DisabledByUser=$true
+                    LegacyKeyCount=0; DuplicateKeyCount=0; Pass=$true
+                }
+                continue
+            }
+
             if (-not $AuditOnly -and -not $before.Correct) {
+                # Never adopt a foreign canonical key: repair used
+                # to overwrite all four values unconditionally, so
+                # a key whose manifest/pair prove another owner was
+                # silently stolen. Owned shapes (this install,
+                # OMNIX.<Host>.vsto anywhere, pair-only partial)
+                # still repair; anything else fails named.
+                $canonicalPath = Get-CanonicalRegistrationPath $officeHost.Name
+                if (-not (Test-OwnedRegistrationKey $canonicalPath $officeHost.Name $manifest)) {
+                    # Refuse only on positive foreign evidence. An
+                    # empty/partial canonical key (LoadBehavior
+                    # only, one pair value, no manifest) is our own
+                    # interrupted residue: refusing it deadlocked
+                    # repair at every logon forever. A non-empty
+                    # manifest that is not this host's OMNIX vsto,
+                    # or a contradictory non-empty pair, proves
+                    # another owner.
+                    $cv = Get-RegistrationValues $canonicalPath
+                    $cm = [string]$cv.Manifest
+                    $foreignManifest = (-not [string]::IsNullOrWhiteSpace($cm)) -and
+                        ($cm.IndexOf("OMNIX.$($officeHost.Name).vsto", [StringComparison]::OrdinalIgnoreCase) -lt 0)
+                    $pairContradicts =
+                        (([string]$cv.FriendlyName -ne '' -and [string]$cv.FriendlyName -ne 'OMNIX') -or
+                         ([string]$cv.Description -ne '' -and [string]$cv.Description -ne 'OMNIX AI Office'))
+                    if ($foreignManifest -or $pairContradicts) {
+                        throw "$($officeHost.Name) canonical OMNIX registration is owned by another installation; refusing to overwrite it."
+                    }
+                }
                 $removedLegacy = Remove-RegistrationPaths @(Get-OwnedLegacyRegistrationPaths $officeHost.Name $manifest)
                 $removedDuplicates = Remove-RegistrationPaths @(Get-OwnedDuplicateRegistrationPaths $officeHost.Name $manifest)
                 $report.DuplicateRemovedCount += $removedDuplicates
@@ -642,6 +951,20 @@ try {
         }
     }
 
+    if (-not $AuditOnly -and -not $Remove) {
+        try {
+            $pendingRetry = Invoke-PendingDevCertRetry
+            $report.PendingDevCertCount = [int]$pendingRetry.Total
+            $report.PendingDevCertRemovedCount = [int]$pendingRetry.Removed
+            $report.PendingDevCertRemainingCount = [int]$pendingRetry.Remaining
+            if ($pendingRetry.Remaining -gt 0) {
+                $failures += "$($pendingRetry.Remaining) pending rotated dev certificate(s) still trusted in CurrentUser stores; pending record kept for the next maintenance run."
+            }
+        } catch {
+            $failures += "pending dev certificate retry failed: $($_.Exception.Message)"
+        }
+    }
+
     $report.UniqueInstalledHostCount = $report.InstalledHostCount
     if ($RequireInstalledHost -and -not $Remove -and $report.InstalledHostCount -eq 0) {
         $failures += 'No supported Excel, Word or PowerPoint host was detected (RequireInstalledHost).'
@@ -656,14 +979,37 @@ $report.Failures = $failures
 $report.OverallPass = ($failures.Count -eq 0)
 
 try {
+    # Default report path resolved here, not in the param default (see
+    # param block): with LOCALAPPDATA unset there is no safe default, so
+    # skip the file report instead of writing \OMNIX\logs at the drive
+    # root. The scan/removal above and the exit code are unaffected.
+    if ([string]::IsNullOrWhiteSpace($OutputPath)) {
+        if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+            throw 'LOCALAPPDATA is not set and no -OutputPath was given; skipping the file report.'
+        }
+        $OutputPath = Join-Path $env:LOCALAPPDATA 'OMNIX\logs\office-registration-maintenance.json'
+    }
     $resolvedOutput = Resolve-OutputPath $OutputPath
     $dir = Split-Path -Parent $resolvedOutput
     # CreateDirectory, not New-Item -Path: -Path wildcard-expands, so a
     # profile folder containing [ ] would create the wrong directory.
     if ($dir) { [void][IO.Directory]::CreateDirectory($dir) }
     $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $resolvedOutput -Encoding UTF8
-} catch { }
+} catch {
+    # A swallowed write left the previous run's Pass=true report
+    # as the evidence of record. Fail the run instead -- except
+    # the intentional skip when LOCALAPPDATA is unset and no
+    # explicit OutputPath was given.
+    if (-not [string]::IsNullOrWhiteSpace($OutputPath) -or
+        -not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        [Console]::Error.WriteLine("maintenance report write failed: $($_.Exception.Message)")
+        $report.Failures = @($report.Failures) +
+            "Maintenance report could not be written: $($_.Exception.Message)"
+        $report.OverallPass = $false
+    }
+}
 
 if (-not $Quiet) { $report | ConvertTo-Json -Depth 8 }
+try { $script:maintenanceMutex.ReleaseMutex() } catch { }
 if (-not $report.OverallPass) { exit 1 }
 exit 0

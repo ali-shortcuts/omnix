@@ -28,6 +28,18 @@ namespace OMNIX.Core.AiGateway
         /// </summary>
         public bool UseNativeTools { get; set; }
 
+        /// <summary>Optional native-tool name filter (speed lane):
+        /// null = full whitelisted catalog (real Office turns); a
+        /// capability probe sets only read_office_access so it does
+        /// not ship ~19k chars of schemas per probed model. Never
+        /// widens the whitelist.</summary>
+        public List<string> NativeToolNames { get; set; }
+
+        /// <summary>Optional output cap; 0 = provider default.
+        /// Probes set a small cap so a rambling model cannot burn
+        /// the whole per-model timeout generating prose.</summary>
+        public int MaxOutputTokens { get; set; }
+
         /// <summary>Skill id the user pinned in the picker for this pane, or
         /// null for Auto routing. Validated against host-compatible packs by
         /// SkillPicker.Resolve before anything loads; never widens tools.</summary>
@@ -165,6 +177,9 @@ namespace OMNIX.Core.AiGateway
                     source.UserTurn != null ? source.UserTurn.Text : null),
                 UserTurn = CloneCurrentTurn(source.UserTurn, compact ? 16 * 1024 : MaxCurrentTurnChars),
                 UseNativeTools = source.UseNativeTools,
+                NativeToolNames = source.NativeToolNames == null
+                    ? null : new List<string>(source.NativeToolNames),
+                MaxOutputTokens = source.MaxOutputTokens,
                 PinnedSkillId = source.PinnedSkillId,
                 CrossAppHandoffText = source.CrossAppHandoffText == null ? null
                     : TruncatePreservingEnds(source.CrossAppHandoffText, compact ? 2000 : 6000)

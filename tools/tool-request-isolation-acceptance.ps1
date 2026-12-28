@@ -173,7 +173,7 @@ public static class ToolIsolationAcceptanceHarness
             RequestCancellationTokenProvider = () => previewCts.Token,
             RequestScopeValidator = () => true
         };
-        cancelAfterPreviewExecutor.WriteConfirmation = preview =>
+        cancelAfterPreviewExecutor.WriteConfirmation = (preview, token) =>
         {
             previewCts.Cancel();
             return Task.FromResult(true);
@@ -195,7 +195,7 @@ public static class ToolIsolationAcceptanceHarness
             RequestCancellationTokenProvider = () => CancellationToken.None,
             RequestScopeValidator = () => scopeValid
         };
-        scopeLossExecutor.WriteConfirmation = preview =>
+        scopeLossExecutor.WriteConfirmation = (preview, token) =>
         {
             scopeValid = false;
             return Task.FromResult(true);
@@ -219,7 +219,7 @@ public static class ToolIsolationAcceptanceHarness
         {
             RequestCancellationTokenProvider = () => CancellationToken.None,
             RequestScopeValidator = () => true,
-            WriteConfirmation = preview => Task.FromResult(true)
+            WriteConfirmation = (preview, token) => Task.FromResult(true)
         };
         ToolResult validResult = validExecutor.ExecuteAsync(WriteCall(), validHost).GetAwaiter().GetResult();
         result.ValidApprovedWritePass =

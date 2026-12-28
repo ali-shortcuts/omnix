@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 using OMNIX.Core.AiGateway;
 using OMNIX.Core.AiGateway.Http;
 
-// Settings model-flow tests (v0.1): one Test model(s) action for preset
+// Settings model-flow tests (v0.2): one Test model(s) action for preset
 // and Custom providers. The pipeline is exercised with a mocked provider
 // (no network/key/Office): connection + selected + every detected model,
 // exactly one probe each, bounded concurrency, per-model timeout, Stop
@@ -228,7 +228,7 @@ internal static class SettingsModelTests
             "settings-models: concurrency bounded at 3 (observed " +
             mock.MaxObservedConcurrency + ")");
 
-        // ---- Hard connection failure: no per-model paid calls ----
+        // ---- Catalog auth failure: probe selected only (net2207) ----
         mock = new MockProvider();
         mock.Connection = new ConnectionTestResult
         {
@@ -238,9 +238,11 @@ internal static class SettingsModelTests
             Summary = "bad key"
         };
         run = RunPipeline(mock, new[] { "a", "b" }, "a");
-        check(mock.ProbeCounts.Count == 0 && run.Results.Count == 2 &&
-              run.Results.All(r => r.State == ModelVerificationState.AccessDenied),
-            "settings-models: auth failure marks all rows without probing each");
+        check(mock.ProbeCounts.Count == 1 && run.Results.Count == 2 &&
+              run.Results.First(r => r.ModelId == "a").Working &&
+              run.Results.First(r => r.ModelId == "b").State ==
+                  ModelVerificationState.Unknown,
+            "settings-models: catalog auth failure probes selected only, others Unknown");
 
         // ---- Listing unsupported: manual model still tested/selectable ----
         check(ModelTestPipeline.IsListingUnsupportedStatus(404) &&
@@ -346,7 +348,9 @@ internal static class SettingsModelTests
             "settings: clean layout, count + names only, tested state per row");
         check(code.Contains("RememberModel(captured.ModelId, true, true)") &&
               code.Contains("bool select = false") &&
-              code.Contains("if (select) current = model;") &&
+              code.Contains("if (select)") &&
+              code.Contains("current = model;") &&
+              code.Contains("settings.Models[_displayedProviderId] = model;") &&
               code.IndexOf("ModelCombo.Text = captured.ModelId;") <
                   code.IndexOf("RememberModel(captured.ModelId, true, true)") &&
               code.Contains("settings.SelectedProviderId = _displayedProviderId") &&

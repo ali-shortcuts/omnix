@@ -5,7 +5,7 @@ using OMNIX.Core.Agent;
 using OMNIX.Core.Agent.Database;
 using OMNIX.Core.Tools;
 
-// Lane DATABASE/SKILL deepening (v0.1): composition completion
+// Lane DATABASE/SKILL deepening (v0.2): composition completion
 // correctness (right actor per transaction, gov-only registers get no
 // customer/payment sheet), new gov digits (cash_book / asset_register /
 // petition), weak-model compose wrappers + digit aliases, load_skill
@@ -116,8 +116,8 @@ internal static class LaneDbSkillTests
 
     private static void NewDigitTests()
     {
-        Eq(34, CompositionPrimitives.All.Length,
-            "dbskill catalogue: 34 primitives");
+        Eq(134, CompositionPrimitives.All.Length,
+            "dbskill catalogue: 134 primitives");
         foreach (string id in new[]
                  { "cash_book", "asset_register", "petition" })
         {

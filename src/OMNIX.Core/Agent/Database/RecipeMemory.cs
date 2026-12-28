@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using OMNIX.Core.Logging;
 
 namespace OMNIX.Core.Agent.Database
 {
@@ -462,7 +463,14 @@ namespace OMNIX.Core.Agent.Database
                 if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') sb.Append(c);
             string key = sb.ToString().Trim('_');
             if (key.Length == 0 || (key[0] >= '0' && key[0] <= '9')) return fallback;
-            return key.Length > 40 ? key.Substring(0, 40) : key;
+            if (key.Length > 40) key = key.Substring(0, 40);
+            // A secret pasted as an entity/field key must not
+            // persist lowercased in recipes or their export:
+            // secret-shaped or registered-secret keys fall back.
+            if (LogRedactor.ContainsSecretShape(key) ||
+                LogRedactor.ContainsKnownSecretVerbatim(key))
+                return fallback;
+            return key;
         }
 
         /// <summary>
@@ -594,12 +602,14 @@ namespace OMNIX.Core.Agent.Database
         internal static string SanitizeVersion(string value)
         {
             string version = (value ?? "").Trim();
-            if (version.Length == 0 || version.Length > 32) return "";
+            if (version.Length == 0 || version.Length > 48) return "";
             int suffixAt = version.IndexOfAny(new[] { '-', '+' });
             string core = suffixAt < 0 ? version : version.Substring(0, suffixAt);
             string suffix = suffixAt < 0 ? "" : version.Substring(suffixAt + 1);
             var parts = core.Split('.');
-            if (parts.Length > 4) return "";
+            // Aligned with KnowledgePack.ParseVersion: up
+            // to eight parts, each up to six digits.
+            if (parts.Length > 8) return "";
             foreach (string part in parts)
             {
                 if (part.Length == 0 || part.Length > 6) return "";
@@ -719,8 +729,8 @@ namespace OMNIX.Core.Agent.Database
     /// <summary>
     /// JSON-file recipe store at a caller-supplied path. DefaultPath lives under
     /// %AppData%\OMNIX\memory\ — outside the program folder, so it survives app
-    /// updates and uninstalling/reinstalling the program files (it is removed
-    /// only if the user deletes it or wipes their Windows profile). Bounded to
+    /// updates; complete uninstall removes it with the Roaming OMNIX tree.
+    /// Bounded to
     /// MaxRecipes, deduplicated by structural hash with success/failure counts.
     /// Load/save failures never throw into the host app; see LastError.
     /// </summary>
@@ -753,8 +763,8 @@ namespace OMNIX.Core.Agent.Database
             get
             {
                 return System.IO.Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                    "OMNIX", "memory", "recipes.json");
+                    OMNIX.Core.Logging.OmnixDataPaths.RoamingOmnixDir,
+                    "memory", "recipes.json");
             }
         }
 
@@ -777,8 +787,15 @@ namespace OMNIX.Core.Agent.Database
                 if (new FileInfo(Path).Length > MaxRecipeFileBytes)
                     throw new InvalidDataException(
                         "recipes file exceeds the " + (MaxRecipeFileBytes / (1024 * 1024)) + " MB safety limit");
+                byte[] rawBytes = File.ReadAllBytes(Path);
+                if (rawBytes.Length > MaxRecipeFileBytes)
+                    throw new InvalidDataException(
+                        "recipes file exceeds the " + (MaxRecipeFileBytes / (1024 * 1024)) + " MB safety limit");
+                string fileText = Util.TextFileDecoder.Decode(rawBytes);
+                if (fileText == null)
+                    throw new InvalidDataException("recipes file is not readable text");
                 JObject root;
-                using (var reader = new JsonTextReader(new StringReader(File.ReadAllText(Path))))
+                using (var reader = new JsonTextReader(new StringReader(fileText)))
                 {
                     reader.DateParseHandling = DateParseHandling.None;
                     reader.MaxDepth = 32;

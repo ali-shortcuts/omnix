@@ -130,6 +130,22 @@ namespace OMNIX.Core.Ui
             return Math.Abs(dip - baselineDip) > PersistToleranceDip;
         }
 
+        /// <summary>True when a clamp at the host-fraction cap is the
+        /// user's own drag into the cap (persist it), false when the
+        /// host window shrank around an already-wide pane (clamp for
+        /// now, keep the wider saved width). The old "last width
+        /// within 2px of the cap" test misread a gradual host-window
+        /// shrink (many small steps) as user growth and persisted
+        /// every step. Host width is the discriminator: if the host
+        /// got narrower since the last event, it was not a drag.</summary>
+        public static bool ClampIsUserChoice(int lastPanePx, int clampedPx,
+            int lastHostPx, int hostPx)
+        {
+            if (hostPx > 0 && lastHostPx > 0 && hostPx < lastHostPx)
+                return false;
+            return lastPanePx <= clampedPx + 2;
+        }
+
         private static int UpperBoundPx(int hostWindowWidthPx, double fraction, double scale)
         {
             int upperPx = DipToPx(MaxWidthDip, scale);

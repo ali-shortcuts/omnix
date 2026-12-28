@@ -19,6 +19,16 @@ namespace OMNIX.Excel
         public OmnixRibbon(ThisAddIn addIn)
         {
             _addIn = addIn;
+            EnsureSubscriptions();
+        }
+
+        // Idempotent (-= before +=). ThisAddIn reuses one ribbon
+        // object across an add-in reload in the same process, but
+        // Shutdown detaches these subscriptions — without a way to
+        // re-attach, a reloaded ribbon never relabelled on a
+        // language/settings change again.
+        internal void EnsureSubscriptions()
+        {
             // -= first: an add-in reload must not stack duplicate handlers.
             // Guarded like SettingsChanged below: the ribbon must load
             // (with its initial labels) even if this subscription fails.
@@ -182,6 +192,10 @@ namespace OMNIX.Excel
             OMNIX.Core.Localization.Strings.LanguageChanged -= OnLanguageChanged;
             try { OMNIX.Core.Settings.SettingsManager.Instance.SettingsChanged -= OnSettingsChanged; }
             catch { }
+            // Drop the stale COM reference so a queued tab-select
+            // retry or late language change cannot call into a
+            // torn-down ribbon UI after shutdown.
+            _ribbonUi = null;
         }
 
         private static string UiLanguage()
@@ -290,7 +304,11 @@ namespace OMNIX.Excel
                     OMNIX.Core.Diagnostics.CompatibilityGate.UnsupportedOfficeMessage(
                         fa, "Excel", _addIn.UnsupportedVersion),
                     "OMNIX", System.Windows.Forms.MessageBoxButtons.OK,
-                    System.Windows.Forms.MessageBoxIcon.Information);
+                    System.Windows.Forms.MessageBoxIcon.Information,
+                    System.Windows.Forms.MessageBoxDefaultButton.Button1,
+                    fa ? System.Windows.Forms.MessageBoxOptions.RightAlign |
+                         System.Windows.Forms.MessageBoxOptions.RtlReading
+                       : (System.Windows.Forms.MessageBoxOptions)0);
             }
             catch (Exception ex)
             {

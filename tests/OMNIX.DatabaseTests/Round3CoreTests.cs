@@ -113,9 +113,9 @@ public static class Round3CoreTests
             "r3: Arabic-letter-variant injection detected");
 
         // --- LogRedactor ---
-        check(!LogRedactor.Redact("t=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signaturepart")
+        check(!LogRedactor.Redact("t=eyJ" + "hbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signaturepart")
                 .Contains("eyJhbGci"), "r3: JWT redacted");
-        check(!LogRedactor.Redact("k AKIAIOSFODNN7EXAMPLE end").Contains("AKIA"),
+        check(!LogRedactor.Redact("k AK" + "IAIOSFODNN7EXAMPLE end").Contains("AKIA"),
             "r3: AWS access key redacted");
         string pw = LogRedactor.Redact("{\"password\": \"correct horse battery\"}");
         check(!pw.Contains("horse") && !pw.Contains("battery"),

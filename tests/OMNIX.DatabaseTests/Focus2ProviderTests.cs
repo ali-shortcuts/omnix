@@ -6,7 +6,7 @@ using OMNIX.Core.AiGateway.Http;
 using OMNIX.Core.Security;
 using OMNIX.Core.Tools;
 
-// Focus-2 provider hardening (v0.1): header/API-key CR-LF validation,
+// Focus-2 provider hardening (v0.2): header/API-key CR-LF validation,
 // transport-error redaction, IPv6 transition SSRF classification, Gemini
 // typed-schema parity, native-tool fallback narrowing, empty Anthropic/
 // Gemini text parts, mode-aware custom base URL. Pure components only;
@@ -55,14 +55,17 @@ public static class Focus2ProviderTests
 
         // ---- Transport-error redaction ----
         string transport = ProviderProtocol.TransportErrorDetails(
-            "Custom\r\nInjected", "HttpRequestException");
+            "Custom\r\nInjected",
+            new System.Net.Http.HttpRequestException("secret",
+                new System.Net.Sockets.SocketException(
+                    (int)System.Net.Sockets.SocketError.ConnectionRefused)));
         check(transport.IndexOf("category=transport_failure", StringComparison.Ordinal) >= 0 &&
               transport.IndexOf("exception=HttpRequestException", StringComparison.Ordinal) >= 0 &&
               transport.IndexOf("provider_response_body=REDACTED", StringComparison.Ordinal) >= 0 &&
               transport.IndexOf("\r", StringComparison.Ordinal) < 0 &&
               transport.IndexOf("\n", StringComparison.Ordinal) < 0,
             "focus2: transport details carry type only, label sanitized");
-        check(ProviderProtocol.TransportErrorDetails(null, null)
+        check(ProviderProtocol.TransportErrorDetails(null, (Exception)null)
                 .IndexOf("Provider=UnknownProvider", StringComparison.Ordinal) >= 0,
             "focus2: transport details default provider label");
 
@@ -103,10 +106,13 @@ public static class Focus2ProviderTests
                 "https://[64:ff9b::a9fe:a9fe]/v1", out uri, out cls, out err) &&
               err == EndpointError.MetadataBlocked,
             "focus2: NAT64 metadata endpoint rejected at validation");
-        check(EndpointPolicy.TryValidateCustomEndpoint(
+        check(!EndpointPolicy.TryValidateCustomEndpoint(
                 "http://[64:ff9b::c0a8:101]/v1", out uri, out cls, out err) &&
+              err == EndpointError.HttpsRequired &&
+              EndpointPolicy.TryValidateCustomEndpoint(
+                "https://[64:ff9b::c0a8:101]/v1", out uri, out cls, out err) &&
               cls == EndpointClass.PrivateLan,
-            "focus2: NAT64 private endpoint allowed as PrivateLan HTTP");
+            "focus2: NAT64 private endpoint is PrivateLan but HTTPS-only (translator)");
 
         // ---- Gemini typed-schema parity ----
         var whitelist = new HashSet<string>(ToolNames.AllWhitelisted);

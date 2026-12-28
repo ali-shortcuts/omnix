@@ -24,8 +24,9 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         private readonly OpenAiCompatibleClient _client;
         private readonly HttpClient _probeClient;
-        private ProviderCredentials _creds;
+        private volatile ProviderCredentials _creds;
         private HashSet<string> _visionModels;
+        private DateTime _visionModelsAtUtc;
 
         public OpenRouterAdapter()
         {
@@ -53,8 +54,32 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public void Configure(ProviderCredentials credentials)
         {
-            _creds = credentials ?? new ProviderCredentials();
+            var next = credentials ?? new ProviderCredentials();
+            // Vision evidence belongs to the account/catalog it was
+            // read from: a key rotation must not keep the previous
+            // account's vision set alive.
+            if (!string.Equals(_creds != null ? _creds.ApiKey : null,
+                    next.ApiKey, StringComparison.Ordinal))
+            {
+                _visionModels = null;
+                _visionModelsAtUtc = DateTime.MinValue;
+            }
+            _creds = next;
             _client.SetModel(Model);
+        }
+
+        private HashSet<string> FreshVisionModels
+        {
+            get
+            {
+                // Catalog evidence older than 12h is stale: model
+                // modalities change; re-Detect refreshes it. The
+                // known-model table in VisionCapability still applies.
+                if (_visionModels == null ||
+                    DateTime.UtcNow - _visionModelsAtUtc > TimeSpan.FromHours(12))
+                    return null;
+                return _visionModels;
+            }
         }
 
         private string Model { get { return _creds == null || string.IsNullOrEmpty(_creds.Model) ? "" : _creds.Model.Trim(); } }
@@ -62,6 +87,8 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public async Task<ChatResponse> SendAsync(ChatRequest request, Action<string> onDelta, CancellationToken ct)
         {
+            if (string.IsNullOrWhiteSpace(Model))
+                throw OmnixException.Model("Select an OpenRouter model from Load Models first (no model is selected).");
             if (request != null && request.HasImages && !SupportsVisionNow())
                 throw OmnixException.Model(
                     "OpenRouter model '" + Model + "' is not known to accept images (Vision). " +
@@ -80,7 +107,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                         throw OmnixException.Auth("OpenRouter API key contains invalid characters (spaces or line breaks). Re-enter the key in Settings." +
                             "; category=invalid_api_key_format");
                     if (catalogKey != null)
-                        req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", catalogKey);
+                        req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + catalogKey); // base64-style keys contain / and =
 
                     using (var response = await _probeClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
                     {
@@ -88,31 +115,54 @@ namespace OMNIX.Core.AiGateway.Adapters
                         {
                             string err = await SseLineReader.ReadErrorBodyAsync(response, ct).ConfigureAwait(false);
                             throw HttpStatusMapper.Map((int)response.StatusCode, err, "OpenRouter",
-                                OpenAiCompatibleClient.RetryAfterSeconds(response));
+                                OpenAiCompatibleClient.RetryAfterSeconds(response),
+                                false, false);
                         }
 
                         string json = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxCatalogBytes, ct).ConfigureAwait(false);
-                        var root = ProviderProtocol.ParseObjectBounded(json);
+                        var root = ProviderProtocol.ParseCatalogRoot(json);
+                        int? catalogError = ProviderProtocol.EmbeddedErrorStatus(root);
+                        if (catalogError.HasValue)
+                            throw HttpStatusMapper.Map(catalogError.Value, "", "OpenRouter",
+                                ProviderProtocol.EmbeddedRetryAfterSeconds(root),
+                                false, false);
+                        if (ProviderProtocol.HasEmbeddedError(root))
+                            throw OmnixException.Provider(
+                                "OpenRouter model catalog returned an embedded error." +
+                                "; category=embedded_error; provider_response_body=REDACTED");
                         var all = new List<string>();
                         var free = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                         var vision = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-                        var data = root["data"] as JArray;
+                        // {value}-wrapped data/entry/id is the
+                        // same catalog (HuggingFace shape).
+                        var data = ProviderProtocol.NavArray(root["data"]) ??
+                            ProviderProtocol.ValueArray(root["data"]);
+                        var seenIds = new HashSet<string>(StringComparer.Ordinal);
                         if (data != null)
-                        foreach (var m in data.OfType<JObject>())
+                        foreach (JToken entryToken in data)
                         {
+                            var m = ProviderProtocol.CatalogEntryObject(entryToken);
+                            if (m == null) continue;
                             if (all.Count >= MaxModels) break;
-                            string id = ProviderProtocol.SafeString(m["id"]);
-                            if (string.IsNullOrEmpty(id) ||
-                                id.Length > ProviderProtocol.MaxModelIdChars) continue;
-                            all.Add(id);
+                            string id = ProviderProtocol.NormalizeModelId(
+                                ProviderProtocol.CatalogEntryId(m));
+                            if (id == null) continue;
+                            // Duplicates must not consume the cap
+                            // before later unique models are read;
+                            // free/vision scan still runs per row.
+                            if (seenIds.Add(id)) all.Add(id);
 
                             if (IsFreeModel(m, id)) free.Add(id);
 
                             try
                             {
-                                var modalities = m.SelectToken("architecture.input_modalities") as JArray;
-                                if (modalities != null && modalities.Any(t => string.Equals(ProviderProtocol.SafeString(t), "image", StringComparison.OrdinalIgnoreCase)))
+                                var architecture = ProviderProtocol
+                                    .NavObject(m["architecture"]);
+                                var modalities = architecture == null
+                                    ? null : ProviderProtocol.NavArray(
+                                        architecture["input_modalities"]);
+                                if (modalities != null && modalities.Any(t => string.Equals(ProviderProtocol.ScalarText(t), "image", StringComparison.OrdinalIgnoreCase)))
                                     vision.Add(id);
                             }
                             catch { }
@@ -121,18 +171,37 @@ namespace OMNIX.Core.AiGateway.Adapters
                         // Official free-router alias may not always be emitted by /models; keep it as
                         // an explicit top-level choice. Capability selection can still fail at runtime
                         // if OpenRouter's current privacy/capacity policy has no eligible endpoint.
+                        // An empty/missing catalog is CatalogUnavailable
+                        // upstream, not "Connected with 1 model": the
+                        // alias must not invent a catalog (it also made
+                        // a rejected key look connected, since /models
+                        // is public).
+                        if (all.Count == 0)
+                        {
+                            _visionModels = null;
+                            _visionModelsAtUtc = DateTime.MinValue;
+                            return all;
+                        }
                         if (!all.Any(x => string.Equals(x, "openrouter/free", StringComparison.OrdinalIgnoreCase)))
                             all.Add("openrouter/free");
                         free.Add("openrouter/free");
-                        vision.Add("openrouter/free");
+                        // The free router substitutes varying underlying
+                        // models; claiming vision for the alias sends
+                        // images to whichever model it picks. Unknown
+                        // stays no-vision until a concrete model is
+                        // catalogued with image modality.
 
                         _visionModels = vision;
+                        _visionModelsAtUtc = DateTime.UtcNow;
+                        VisionCapability.RecordCatalogVision(
+                            Info.Id, ApiKey, vision);
 
                         return all
-                            .Distinct(StringComparer.OrdinalIgnoreCase)
+                            .Distinct(StringComparer.Ordinal)
                             .OrderByDescending(x => string.Equals(x, "openrouter/free", StringComparison.OrdinalIgnoreCase))
                             .ThenByDescending(x => free.Contains(x))
                             .ThenBy(x => x, StringComparer.OrdinalIgnoreCase)
+                            .Take(MaxModels)
                             .ToList();
                     }
                 }
@@ -146,11 +215,11 @@ namespace OMNIX.Core.AiGateway.Adapters
             catch (HttpRequestException ex)
             {
                 throw OmnixException.Network(
-                    ProviderProtocol.TransportErrorDetails("OpenRouter", ex.GetType().Name));
+                    ProviderProtocol.TransportErrorDetails("OpenRouter", ex));
             }
             catch (OmnixException) { throw; }
             catch (Exception ex)
-            { throw OmnixException.Provider(ProviderProtocol.TransportErrorDetails("OpenRouter", ex.GetType().Name)); }
+            { throw OmnixException.Provider(ProviderProtocol.TransportErrorDetails("OpenRouter", ex)); }
         }
 
         private static bool IsFreeModel(JToken model, string id)
@@ -160,18 +229,41 @@ namespace OMNIX.Core.AiGateway.Adapters
 
             try
             {
-                string prompt = ProviderProtocol.SafeString(model.SelectToken("pricing.prompt"));
-                string completion = ProviderProtocol.SafeString(model.SelectToken("pricing.completion"));
-                decimal p, c;
-                if (decimal.TryParse(prompt, System.Globalization.NumberStyles.Any,
-                        System.Globalization.CultureInfo.InvariantCulture, out p) &&
-                    decimal.TryParse(completion, System.Globalization.NumberStyles.Any,
-                        System.Globalization.CultureInfo.InvariantCulture, out c))
+                // Pricing arrives as strings today, numbers on some
+                // routes; a per-request fee also makes a model paid even
+                // when token prices are zero. Unknown/absent pricing is
+                // never "free".
+                decimal p, c, r;
+                var pricing = ProviderProtocol.NavObject(
+                    (model as JObject) == null ? null
+                        : ((JObject)model)["pricing"]);
+                if (pricing != null &&
+                    TryPrice(pricing["prompt"], out p) &&
+                    TryPrice(pricing["completion"], out c) &&
+                    (!TryPrice(pricing["request"], out r) || r == 0m))
                     return p == 0m && c == 0m;
             }
             catch { }
 
             return false;
+        }
+
+        private static bool TryPrice(JToken token, out decimal value)
+        {
+            value = 0m;
+            // {value:"0"} pricing is the same price;
+            // reading it unknown hid a free route.
+            token = ProviderProtocol.UnwrapValue(token);
+            if (token == null) return false;
+            if (token.Type == JTokenType.Integer || token.Type == JTokenType.Float)
+            {
+                try { value = (decimal)token; return true; }
+                catch { return false; }
+            }
+            string text = ProviderProtocol.SafeString(token);
+            return text != null && decimal.TryParse(text,
+                System.Globalization.NumberStyles.Any,
+                System.Globalization.CultureInfo.InvariantCulture, out value);
         }
 
         public async Task<bool> TestConnectionAsync(CancellationToken ct)
@@ -181,6 +273,13 @@ namespace OMNIX.Core.AiGateway.Adapters
                 var models = await ListModelsAsync(ct).ConfigureAwait(false);
                 return models != null && models.Count > 0;
             }
+            catch (OperationCanceledException)
+            {
+                // Stop/timeout of the caller is not "connection failed":
+                // swallowing it mislabels the model/provider as broken.
+                if (ct.IsCancellationRequested) throw;
+                return false;
+            }
             catch
             {
                 return false;
@@ -189,8 +288,12 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public bool SupportsVisionNow()
         {
-            bool flag = string.Equals(Model, "openrouter/free", StringComparison.OrdinalIgnoreCase) ||
-                (_visionModels != null && _visionModels.Contains(Model));
+            // The free-router alias substitutes varying models; it is
+            // vision-capable only if a concrete catalogued route
+            // proved image modality (net0937).
+            var fresh = FreshVisionModels;
+            bool flag = (fresh != null && fresh.Contains(Model)) ||
+                VisionCapability.CatalogSaysVision(Info.Id, ApiKey, Model);
             return VisionCapability.Effective(Info.Id, Model, flag, false);
         }
 

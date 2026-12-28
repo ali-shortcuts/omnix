@@ -5,7 +5,7 @@ using System.Text;
 using Newtonsoft.Json.Linq;
 using OMNIX.Core.Tools;
 
-// Salvage lane tests (v0.1): the two ideas recovered from the audit
+// Salvage lane tests (v0.2): the two ideas recovered from the audit
 // branches, adapted to main.
 //  1) search_document inside the shipped host adapters (the audit branch
 //     used decorator adapters; main must not grow that layer), bounded by

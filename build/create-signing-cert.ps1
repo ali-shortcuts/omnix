@@ -19,7 +19,8 @@ New-Item -ItemType Directory -Force -Path $certDir | Out-Null
 Remove-Item (Join-Path $certDir "OMNIX.pfx") -Force -ErrorAction SilentlyContinue
 
 $existing = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert |
-    Where-Object { $_.Subject -eq "CN=OMNIX, O=Mr Ali" -and $_.HasPrivateKey } |
+    Where-Object { $_.Subject -eq "CN=OMNIX, O=Mr Ali" -and $_.HasPrivateKey -and
+        $_.NotBefore -le (Get-Date) -and $_.NotAfter -gt (Get-Date).AddDays(30) } |
     Sort-Object NotAfter -Descending |
     Select-Object -First 1
 

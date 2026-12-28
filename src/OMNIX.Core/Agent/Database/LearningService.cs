@@ -4,6 +4,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Text;
 using Newtonsoft.Json.Linq;
+using OMNIX.Core.AiGateway.Http;
 
 namespace OMNIX.Core.Agent.Database
 {
@@ -48,8 +49,8 @@ namespace OMNIX.Core.Agent.Database
             get
             {
                 return Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                    "OMNIX", "memory", "knowledge-pack.json");
+                    OMNIX.Core.Logging.OmnixDataPaths.RoamingOmnixDir,
+                    "memory", "knowledge-pack.json");
             }
         }
 
@@ -145,7 +146,7 @@ namespace OMNIX.Core.Agent.Database
                     if (ms.Length + read > maxBytes) return null;
                     ms.Write(buffer, 0, read);
                 }
-                return Encoding.UTF8.GetString(ms.ToArray());
+                return Util.TextFileDecoder.Decode(ms.ToArray());
             }
         }
 
@@ -231,6 +232,7 @@ namespace OMNIX.Core.Agent.Database
         public BuildRecipe RecordBuild(DatabaseSpec spec, string templateName,
             bool verified, int corrections, int stageCount, string appVersion)
         {
+            InvalidateHintCache();
             if (IsPaused) return null;
             try
             {
@@ -244,6 +246,7 @@ namespace OMNIX.Core.Agent.Database
         /// <summary>Forget every local recipe. Knowledge pack is untouched.</summary>
         public bool DeleteAllRecipes()
         {
+            InvalidateHintCache();
             try { return OpenRecipes().Clear(); }
             catch { return false; }
         }
@@ -256,8 +259,10 @@ namespace OMNIX.Core.Agent.Database
         /// </summary>
         public int ImportRecipesJson(string json)
         {
+            InvalidateHintCache();
             try
             {
+                json = Util.TextFileDecoder.StripBom(json);
                 if (string.IsNullOrWhiteSpace(json) ||
                     json.Length > RecipeStore.MaxRecipeFileBytes) return -1;
                 JObject root;
@@ -336,15 +341,61 @@ namespace OMNIX.Core.Agent.Database
         }
 
         /// <summary>Bounded proven-template hint for the system prompt, or null.</summary>
+        private static readonly object HintCacheLock = new object();
+        private static string _cachedHintKey;
+        private static string _cachedHint;
+
         public string PromptHint()
         {
             if (IsPaused) return null;
             try
             {
-                return RecipeAdvisor.PromptHint(
+                // Round 16: the system prompt is rebuilt every
+                // gateway round, and this reloaded/reparsed the
+                // recipe store, JSON-cloned the pack and re-merged
+                // every recipe each time. Cache against the file
+                // stamps (path+length+mtime of recipes and pack);
+                // a recorded build, import, delete or pack update
+                // changes a stamp and recomputes. Pause is checked
+                // above on every call, never cached.
+                string key = HintStamp(_recipesPath) + "|" +
+                    HintStamp(_packPath);
+                lock (HintCacheLock)
+                {
+                    if (_cachedHintKey == key) return _cachedHint;
+                }
+                string hint = RecipeAdvisor.PromptHint(
                     OpenRecipes().Recipes, LoadCurrentPackCached());
+                lock (HintCacheLock)
+                {
+                    _cachedHintKey = key;
+                    _cachedHint = hint;
+                }
+                return hint;
             }
             catch { return null; }
+        }
+
+        private static void InvalidateHintCache()
+        {
+            lock (HintCacheLock)
+            {
+                _cachedHintKey = null;
+                _cachedHint = null;
+            }
+        }
+
+        private static string HintStamp(string path)
+        {
+            try
+            {
+                var info = new FileInfo(path);
+                return path + "|" + (info.Exists
+                    ? info.Length + "|" +
+                      info.LastWriteTimeUtc.Ticks
+                    : "absent");
+            }
+            catch { return path + "|unknown"; }
         }
 
         private static readonly object PackCacheLock = new object();
@@ -447,8 +498,12 @@ namespace OMNIX.Core.Agent.Database
                 uri.UserInfo.Length > 0 || uri.Fragment.Length > 0 ||
                 uri.Query.Length > 0)
                 throw new ArgumentException("knowledge pack URL must be https", "url");
+            // Same TLS 1.2 floor as every provider call: if this fetch is
+            // the process's first network call, the protocol floor must not
+            // depend on OS/.NET defaults (which may still allow TLS 1.0/1.1).
+            HttpClientFactory.EnsureTls();
             var handler = new HttpClientHandler { AllowAutoRedirect = false };
-            using (var client = new HttpClient(handler))
+            using (var client = new HttpClient(handler, disposeHandler: true))
             {
                 client.Timeout = TimeSpan.FromSeconds(20);
                 client.DefaultRequestHeaders.UserAgent.ParseAdd("OMNIX");
@@ -462,7 +517,13 @@ namespace OMNIX.Core.Agent.Database
                         throw new InvalidOperationException("knowledge pack too large");
                     using (var stream = response.Content.ReadAsStreamAsync().GetAwaiter().GetResult())
                     {
-                        // HttpClient.Timeout covers headers; bound body reads too.
+                        // HttpClient.Timeout covers headers and
+                        // ReadTimeout each single read: a slow-drip
+                        // body (a chunk every 19s up to the byte
+                        // cap) hung the update check indefinitely.
+                        // One overall deadline bounds the whole body.
+                        var overallDeadline =
+                            DateTime.UtcNow.AddSeconds(30);
                         try { if (stream.CanTimeout) stream.ReadTimeout = 20000; } catch { }
                     using (var ms = new MemoryStream())
                     {
@@ -470,12 +531,15 @@ namespace OMNIX.Core.Agent.Database
                         int read;
                         while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
                         {
+                            if (DateTime.UtcNow > overallDeadline)
+                                throw new InvalidOperationException(
+                                    "knowledge pack download timed out");
                             // Byte cap for a char-capped document (UTF-8).
                             if (ms.Length + read > KnowledgePack.MaxPackChars * 3L)
                                 throw new InvalidOperationException("knowledge pack too large");
                             ms.Write(buffer, 0, read);
                         }
-                        return Encoding.UTF8.GetString(ms.ToArray());
+                        return Util.TextFileDecoder.Decode(ms.ToArray());
                     }
                     }
                 }

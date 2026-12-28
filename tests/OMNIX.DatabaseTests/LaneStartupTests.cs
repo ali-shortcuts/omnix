@@ -5,7 +5,7 @@ using OMNIX.Core.Agent;
 using OMNIX.Core.Logging;
 using OMNIX.Core.Settings;
 
-// Startup/memory lane (v0.1): deterministic proxies, not wall-clock claims.
+// Startup/memory lane (v0.2): deterministic proxies, not wall-clock claims.
 //  - Info lifecycle milestones coalesce into ONE bug-document rewrite
 //    (before: one full read/parse/trim/write per milestone, on the Office
 //    UI thread, each able to wait 750 ms on another host's mutex).
@@ -133,15 +133,15 @@ internal static class LaneStartupTests
         try
         {
             BugMonitor.OverrideLogsDir = dir;
-            for (int i = 0; i < 200; i++)
+            for (int i = 0; i < 1200; i++)
                 BugMonitor.RecordLifecycle("startup", "flood " + i, "Excel", "16.0");
-            Check(BugMonitor.DeferredInfoCount <= 128,
-                "startup: deferred info queue bounded at 128");
-            Check(BugMonitor.DroppedDeferredInfoCount >= 72,
+            Check(BugMonitor.DeferredInfoCount <= 1024,
+                "startup: deferred info queue bounded at 1024");
+            Check(BugMonitor.DroppedDeferredInfoCount >= 176,
                 "startup: dropped deferred milestones counted, not silent");
             Check(BugMonitor.FlushPending(), "startup: flood flush succeeds");
             _eq(1L, BugMonitor.DocumentWriteCount,
-                "startup: 200-milestone flood = 1 rewrite");
+                "startup: 1200-milestone flood = 1 rewrite");
         }
         finally
         {

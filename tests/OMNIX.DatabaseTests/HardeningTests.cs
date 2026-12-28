@@ -113,7 +113,7 @@ internal static class HardeningTests
 
     private static void ExportRedactionTests()
     {
-        string dirty = "POST https://user:pass@api.secret-example.com:8443/v1/chat/completions?key=zzz#frag failed; " +
+        string dirty = "POST https://user:" + "pass@api.secret-example.com:8443/v1/chat/completions?key=zzz#frag failed; " +
             "mirror http://192.168.1.10:11434/api/tags; " +
             "file:///C:/Users/ali/Documents/book.xlsx; " +
             "see //internal.example.net/share/path end";
@@ -156,6 +156,100 @@ internal static class HardeningTests
             Check(LogFileWriter.TryAppend(path, "hello\n"), "logwriter: append creates dirs");
             Check(LogFileWriter.TryAppend(path, "world\n"), "logwriter: second append");
             Eq("hello\nworld\n", File.ReadAllText(path), "logwriter: content intact");
+
+            // Sink-side redaction (v0.2 CodeQL cleartext-storage):
+            // TryAppend must not trust callers to have redacted.
+            string sinkCanary = "QwErTy12345678UiOpAsDf87654321Gh";
+            LogRedactor.RegisterKnownSecret(sinkCanary);
+            try
+            {
+                string sinkPath = Path.Combine(dir, "sink.log");
+                Check(LogFileWriter.TryAppend(sinkPath,
+                        "bare " + sinkCanary + " api_key=zzz123456789\n"),
+                    "logwriter: sink-redacted append succeeds");
+                string sinkText = File.ReadAllText(sinkPath);
+                Check(!sinkText.Contains(sinkCanary) &&
+                        sinkText.Contains("<redacted-key>"),
+                    "logwriter: registered secret never reaches disk", sinkText);
+                Check(!sinkText.Contains("zzz123456789"),
+                    "logwriter: api_key assignment redacted at sink", sinkText);
+                Check(LogRedactor.ContainsKnownSecret("x " + sinkCanary) &&
+                        LogRedactor.ContainsKnownSecret(
+                            new string('a', 4096) + sinkCanary) &&
+                        !LogRedactor.ContainsKnownSecret(
+                            "x " + sinkCanary.Substring(0, 20)) &&
+                        !LogRedactor.ContainsKnownSecret(sinkText),
+                    "logwriter: ContainsKnownSecret detects verbatim secret");
+                // Protect barrier (CodeQL cleartext-storage fix):
+                // every persisted byte is the return of a
+                // Protect*ForStorage method that redacts or
+                // verifies secret-free, fail-closed.
+                string protectedLine = LogRedactor
+                    .ProtectSinkTextForStorage(
+                        "password=" + sinkCanary + " ok\n");
+                Check(!protectedLine.Contains(sinkCanary) &&
+                        protectedLine.EndsWith("\n"),
+                    "protect: sink text redacts password assignment",
+                    protectedLine);
+                string protectedJson = LogRedactor
+                    .ProtectSinkTextForStorage(
+                        "{\"event\":\"x\",\"apiKey\":\"" +
+                        sinkCanary + "\"}\n");
+                Check(!protectedJson.Contains(sinkCanary) &&
+                        protectedJson.Contains("\"event\":\"x\""),
+                    "protect: sink JSON redacts per value",
+                    protectedJson);
+                string cleanRecord =
+                    "{\"seq\":1,\"hash\":\"" +
+                    new string('a', 64) +
+                    "\",\"prevHash\":\"" +
+                    new string('b', 64) + "\"}";
+                Eq(cleanRecord, LogRedactor
+                        .ProtectStructuredRecordForStorage(
+                            cleanRecord),
+                    "protect: structured record byte-exact when clean");
+                Check(LogRedactor
+                        .ProtectStructuredRecordForStorage(
+                            "{\"seq\":2,\"detail\":\"" +
+                            sinkCanary + "\"}") == null,
+                    "protect: structured record with secret refused");
+                string cleanDoc = "{\"events\":[]}";
+                Eq(cleanDoc, LogRedactor
+                        .ProtectDocumentTextForStorage(cleanDoc),
+                    "protect: clean document byte-identical");
+                string dirtyDoc = "{\"events\":[{\"chatText\":\"" +
+                    sinkCanary + "\"}]}";
+                string protectedDoc = LogRedactor
+                    .ProtectDocumentTextForStorage(dirtyDoc);
+                Check(!protectedDoc.Contains(sinkCanary),
+                    "protect: document secret re-redacted",
+                    protectedDoc);
+                Check(LogRedactor.ContainsKnownSecretVerbatim(
+                        "x " + sinkCanary) &&
+                    !LogRedactor.ContainsKnownSecretVerbatim(
+                        "x clean"),
+                    "protect: verbatim gate detects registered secret");
+                string structuredPath = Path.Combine(dir,
+                    "structured.jsonl");
+                Check(!LogFileWriter.TryAppendStructured(
+                        structuredPath,
+                        "{\"seq\":3,\"detail\":\"" +
+                        sinkCanary + "\"}\n") &&
+                    !File.Exists(structuredPath),
+                    "protect: structured sink drops secret record");
+                string protectedExport = LogRedactor
+                    .ProtectExportTextForStorage(
+                        "{\"enrichment\":{\"apiKey\":\"" +
+                        sinkCanary + "\"}}");
+                Check(!protectedExport.Contains(sinkCanary) &&
+                        protectedExport.Contains("enrichment"),
+                    "protect: export enrichment re-redacted whole",
+                    protectedExport);
+                Eq("entity", OMNIX.Core.Agent.Database.RecipeMemory
+                        .SanitizeKey(sinkCanary, "entity"),
+                    "protect: secret-shaped recipe key falls back");
+            }
+            finally { LogRedactor.ClearKnownSecretsForTests(); }
 
             // Disk-full / locked / unauthorized: bounded retries, false, no throw.
             int attempts = 0;

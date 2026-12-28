@@ -6,6 +6,14 @@
 # ============================================================================
 $ErrorActionPreference = "Continue"
 
+# ui0937d27: fully-qualified env only. A relative/root-relative
+# ProgramFiles(x86) executed a planted vswhere.exe/setup.exe from
+# the caller's cwd instead of the real VS installer.
+if (${env:ProgramFiles(x86)} -notmatch '^[A-Za-z]:[\\/]|^\\\\') {
+    Write-Error "ProgramFiles(x86) is not fully qualified -- cannot locate the Visual Studio installer safely."
+    exit 1
+}
+
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 if (-not (Test-Path $vswhere)) {
     Write-Error "vswhere.exe not found -- is Visual Studio installed on this machine?"

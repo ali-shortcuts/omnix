@@ -8,7 +8,7 @@ dynamically where supported, surfaces free models first, and never silently fall
 back from a free model to a paid one. A `429` stays a quota error; a `402` is
 reported as empty credit.
 
-Runtime policy (v0.1): provider health/circuit state is per provider+model
+Runtime policy (v0.2): provider health/circuit state is per provider+model
 (free quotas are per model). A `402` and a long-`Retry-After` `429` open that
 model's circuit immediately (capped 1 h) so the next send does not burn a
 counted free-tier attempt; a short-refill `429` earns one retry. After a

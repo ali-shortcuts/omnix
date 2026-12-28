@@ -57,18 +57,21 @@ namespace OMNIX.Core.Ui
         /// the baseline, so neither the responsive default nor a clamp
         /// forced by a small host window is persisted as a user choice.
         /// The tracker is kept alive by the host control's events and
-        /// detaches itself when the host control is disposed.
+        /// detaches itself when the host control is disposed. The
+        /// returned handle (null when tracking could not start) lets
+        /// the host re-baseline it around a programmatic resize such
+        /// as ResetDefault; see ResizeTracker.ResetBaseline.
         /// </summary>
-        public static void TrackResize(TaskPaneHostControl hostControl, IntPtr hostWindow,
+        public static ResizeTracker TrackResize(TaskPaneHostControl hostControl, IntPtr hostWindow,
             Func<int> getPaneWidthPx, Action<int> setPaneWidthPx, int appliedWidthPx)
         {
             if (hostControl == null || getPaneWidthPx == null || setPaneWidthPx == null)
-                return;
-            new ResizeTracker(hostControl, hostWindow, getPaneWidthPx,
+                return null;
+            return new ResizeTracker(hostControl, hostWindow, getPaneWidthPx,
                 setPaneWidthPx, appliedWidthPx);
         }
 
-        private sealed class ResizeTracker
+        public sealed class ResizeTracker
         {
             private readonly TaskPaneHostControl _hostControl;
             private readonly IntPtr _hostWindow;
@@ -76,11 +79,17 @@ namespace OMNIX.Core.Ui
             private readonly Action<int> _setPaneWidthPx;
             private int _baselineDip;
             private int _lastPx;
+            private int _lastHostPx;
             private bool _settled;
             private bool _applying;
             private bool _detached;
+            // Width a programmatic reset is applying (0 = none). While
+            // set, a SizeChanged landing on that width is the reset
+            // arriving — whenever Office delivers it — not a user
+            // drag, and must never be persisted as a user choice.
+            private int _programmaticPx;
 
-            public ResizeTracker(TaskPaneHostControl hostControl, IntPtr hostWindow,
+            internal ResizeTracker(TaskPaneHostControl hostControl, IntPtr hostWindow,
                 Func<int> getPaneWidthPx, Action<int> setPaneWidthPx, int appliedWidthPx)
             {
                 _hostControl = hostControl;
@@ -92,6 +101,33 @@ namespace OMNIX.Core.Ui
                     DpiScale(hostControl, hostWindow));
                 _hostControl.SizeChanged += OnSizeChanged;
                 _hostControl.Disposed += OnDisposed;
+            }
+
+            /// <summary>
+            /// Re-baseline around a programmatic width change
+            /// (ResetDefault): call BEFORE assigning the new pane
+            /// width, and again with the pane's actual width after
+            /// the assign/show attempt. The baseline moves to the
+            /// applied width, so the SizeChanged the resize raises —
+            /// synchronously during the COM set or late, after the
+            /// caller has finished — is recognised as programmatic
+            /// and not persisted back as a user choice (which would
+            /// undo the caller's clearing of the saved width). The
+            /// marker stays until a width far from the applied one
+            /// arrives: that is a real user drag (or Office moving
+            /// the pane on its own), and normal persist rules resume
+            /// for it, so a drag after a reset is still remembered.
+            /// UI thread only, like every other tracker entry point.
+            /// </summary>
+            public void ResetBaseline(int appliedWidthPx)
+            {
+                if (appliedWidthPx <= 0) return;
+                _programmaticPx = appliedWidthPx;
+                _lastPx = appliedWidthPx;
+                _lastHostPx = HostWindowWidthPx(_hostWindow);
+                _baselineDip = TaskPaneWidth.PersistDipForPx(appliedWidthPx,
+                    DpiScale(_hostControl, _hostWindow));
+                _settled = true;
             }
 
             private void OnDisposed(object sender, EventArgs e)
@@ -112,6 +148,23 @@ namespace OMNIX.Core.Ui
                     double scale = DpiScale(_hostControl, _hostWindow);
                     int hostPx = HostWindowWidthPx(_hostWindow);
 
+                    // Programmatic reset still landing? Landing on
+                    // (within jitter of) the applied width is the
+                    // reset, however late Office delivers it; a far
+                    // width means the user (or Office) has taken
+                    // over, so the marker clears and the normal
+                    // persist rules below decide.
+                    // Anchored on the applied width itself, never
+                    // moved by arriving events: a slow user drag in
+                    // small steps must drift away from the anchor and
+                    // start persisting, not creep the baseline along.
+                    bool programmatic = _programmaticPx > 0 &&
+                        Math.Abs(px - _programmaticPx)
+                            <= TaskPaneWidth.DipToPx(
+                                TaskPaneWidth.PersistToleranceDip, scale);
+                    if (_programmaticPx > 0 && !programmatic)
+                        _programmaticPx = 0;
+
                     int clamped = TaskPaneWidth.ClampResizeWidthPx(px, hostPx, scale);
                     if (clamped < px)
                     {
@@ -120,19 +173,40 @@ namespace OMNIX.Core.Ui
                         // window shrinking around an already-wide pane is
                         // not a choice: clamp for now, keep the wider
                         // saved width for the next roomy window.
-                        bool userGrewIntoCap = _lastPx <= clamped + 2;
+                        bool userGrewIntoCap = TaskPaneWidth.ClampIsUserChoice(
+                            _lastPx, clamped, _lastHostPx, hostPx);
+                        _lastHostPx = hostPx;
                         _applying = true;
                         try { _setPaneWidthPx(clamped); }
                         finally { _applying = false; }
                         _lastPx = clamped;
                         _settled = true;
-                        if (userGrewIntoCap)
+                        if (userGrewIntoCap && !programmatic)
                             Persist(clamped, scale);
                         else
+                        {
+                            // Host shrink or a programmatic reset
+                            // meeting the cap: clamp for now, persist
+                            // nothing, and keep recognising the
+                            // clamped width as the applied one.
                             _baselineDip = TaskPaneWidth.PersistDipForPx(clamped, scale);
+                            if (programmatic) _programmaticPx = clamped;
+                        }
                         return;
                     }
 
+                    _lastHostPx = hostPx;
+                    if (programmatic)
+                    {
+                        // The reset arriving (sync or late): persist
+                        // nothing, and leave anchor/baseline where
+                        // ResetBaseline put them (see above). The
+                        // saved width stays cleared, so the next pane
+                        // also opens at the responsive default.
+                        _settled = true;
+                        _lastPx = px;
+                        return;
+                    }
                     if (!_settled)
                     {
                         // First layout after creation: Office may adjust

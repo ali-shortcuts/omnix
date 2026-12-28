@@ -52,14 +52,17 @@ internal static class ModelSelfAccessTests
             check(settings.SelectedProviderId == "kilo" &&
                   settings.PendingProviderId == "groq" &&
                   settings.UiLanguage == "fa" &&
-                  settings.AgentMode == AgentMode.Edit &&
+                  settings.AgentMode == AgentMode.Plan &&
+                  settings.PendingAgentMode == "Edit" &&
                   settings.ExecutionStepDelayMs == 100 &&
                   selectedSkill == null,
-                "self-access: provider pending, general settings applied");
+                "self-access: provider/mode-loosening pending, general applied");
             check(ModelSelfAccess.ApplyPending(settings) &&
                   settings.SelectedProviderId == "groq" &&
                   settings.Models["groq"] == "openai/gpt-oss-120b" &&
-                  settings.PendingProviderId == null,
+                  settings.AgentMode == AgentMode.Edit &&
+                  settings.PendingProviderId == null &&
+                  settings.PendingAgentMode == null,
                 "self-access: pending applies at next request");
         }
     }

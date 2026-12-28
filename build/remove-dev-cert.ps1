@@ -75,7 +75,8 @@
 # Windows PowerShell 5.1 compatible, ASCII only.
 # ============================================================================
 [CmdletBinding()]
-param([Parameter(Mandatory=$true)][string]$InstallDir)
+param([Parameter(Mandatory=$true)][string]$InstallDir,
+      [string]$Thumbprint)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -84,7 +85,12 @@ function Write-RemovalLine([string]$Text) {
     $line = "DEV_CERT_REMOVAL $Text"
     Write-Output $line
     try {
-        $logRoot = if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        # Known folder first (matches src/installer), env fallback.
+        $knownLocalAppData = [Environment]::GetFolderPath('LocalApplicationData')
+        $logRoot = if (-not [string]::IsNullOrWhiteSpace($knownLocalAppData) -and $knownLocalAppData -match '^[A-Za-z]:[\\/]|^\\\\') {
+            Join-Path $knownLocalAppData 'OMNIX\logs'
+        } elseif ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA) -or
+            $env:LOCALAPPDATA -notmatch '^[A-Za-z]:[\\/]|^\\\\') { # ui0837d27 fully-qualified env only
             Join-Path $InstallDir 'logs'
         } else { Join-Path $env:LOCALAPPDATA 'OMNIX\logs' }
         [void][IO.Directory]::CreateDirectory($logRoot)
@@ -194,7 +200,8 @@ function Remove-ViaCertutil([string]$StoreName, [string]$Thumbprint) {
     # Direct absolute-path invocation, bounded wait, captured output.
     # The thumbprint is validated hex before this point, so it can never
     # smuggle extra arguments; no shell quoting layer is involved at all.
-    $certutil = Join-Path $env:SystemRoot 'System32\certutil.exe'
+    # SystemDirectory, not spoofable $env:SystemRoot.
+    $certutil = Join-Path ([Environment]::SystemDirectory) 'certutil.exe'
     if (-not (Test-Path -LiteralPath $certutil -PathType Leaf)) { return 'certutil-missing' }
     $startInfo = New-Object System.Diagnostics.ProcessStartInfo
     $startInfo.FileName = $certutil
@@ -219,19 +226,81 @@ function Remove-ViaCertutil([string]$StoreName, [string]$Thumbprint) {
 try {
     $InstallDir = $InstallDir.Trim().Trim('"').Trim()
     if ([string]::IsNullOrWhiteSpace($InstallDir)) { throw 'InstallDir is empty.' }
-    $InstallDir = [Environment]::ExpandEnvironmentVariables($InstallDir)
-    if ($InstallDir -match '(^|[\\/])%[^%\\/]+%') { throw "InstallDir contains an undefined environment variable: $InstallDir" }
+    if (-not [IO.Path]::IsPathRooted($InstallDir)) {
+        $InstallDir = [Environment]::ExpandEnvironmentVariables($InstallDir)
+        if ($InstallDir -match '(^|[\\/])%[^%\\/]+%') { throw "InstallDir contains an undefined environment variable: $InstallDir" }
+    }
     $InstallDir = [IO.Path]::GetFullPath($InstallDir)
 
+    if (-not [string]::IsNullOrWhiteSpace($Thumbprint)) {
+        # Pending/rotated mode: the thumbprint comes from the
+        # pending record / previous marker, NOT the current
+        # OMNIX.cer, so identity is proven against the store copy
+        # itself: present copies must be the self-signed CN=OMNIX
+        # dev certificate or nothing is touched. Absent in both
+        # stores is verified-absent (nothing to delete). The
+        # installer used to certutil-delete any hex thumbprint
+        # planted in the user-writable pending file.
+        $thumbprint = $Thumbprint.Trim().Replace(' ', '').ToUpperInvariant()
+        if ($thumbprint -notmatch '^[0-9A-F]{40}$') {
+            Write-RemovalLine 'FAILED skipped=invalid-pending-thumbprint (not a hex thumbprint; no store touched)'
+            exit 10
+        }
+        foreach ($storeName in @('TrustedPublisher', 'Root')) {
+            if (-not (Test-PhysicalCertPresent $storeName $thumbprint)) { continue }
+            $opened = Open-PhysicalCurrentUserStore $storeName $true
+            if ($null -eq $opened.Store) {
+                Write-RemovalLine "FAILED skipped=identity-mismatch-pending store=CurrentUser\$storeName (store copy unreadable; no store touched)"
+                exit 10
+            }
+            $store = $opened.Store
+            try {
+                $found = $store.Certificates.Find('FindByThumbprint', $thumbprint, $false)
+                if ($found.Count -eq 0) {
+                    Write-RemovalLine "FAILED skipped=identity-mismatch-pending store=CurrentUser\$storeName (registry present, store copy missing; no store touched)"
+                    exit 10
+                }
+                $candidate = $found[0]
+                $selfSigned = [string]::Equals($candidate.Subject, $candidate.Issuer, [StringComparison]::OrdinalIgnoreCase)
+                $isOmnixSubject = ($candidate.Subject -match '(^|,\s*)CN=OMNIX(,|$)')
+                if (-not $selfSigned -or -not $isOmnixSubject) {
+                    Write-RemovalLine ("FAILED skipped=identity-mismatch-pending store=CurrentUser\$storeName subject=" + $candidate.Subject + " selfSigned=$selfSigned omnixSubject=$isOmnixSubject (no store touched)")
+                    exit 10
+                }
+            } finally { $store.Close() }
+        }
+        Write-RemovalLine "note=pending-thumbprint identity verified (self-signed CN=OMNIX or already absent: $thumbprint)"
+    } else {
     $markerPath = Join-Path $InstallDir 'dev-cert-thumbprint.txt'
+    $cerPathEarly = Join-Path $InstallDir 'OMNIX.cer'
     if (-not (Test-Path -LiteralPath $markerPath -PathType Leaf)) {
-        Write-RemovalLine 'skipped=no-dev-cert-marker (production certificate or already cleaned; no store touched)'
-        exit 0
-    }
-    $thumbprint = (Get-Content -LiteralPath $markerPath -Raw).Trim().Replace(' ', '').ToUpperInvariant()
-    if ($thumbprint -notmatch '^[0-9A-F]{40}$') {
-        Write-RemovalLine 'FAILED skipped=invalid-marker (not a hex thumbprint; no store touched)'
-        exit 10
+        # Marker deleted/quarantined but OMNIX.cer present: the
+        # bundled cer still identifies the dev certificate
+        # exactly. Deriving its thumbprint (self-signed CN=OMNIX
+        # only; a production/CA cer stays untouched) removes a
+        # cert that previously stranded silently in
+        # TrustedPublisher+Root with a clean uninstall report.
+        if (Test-Path -LiteralPath $cerPathEarly -PathType Leaf) {
+            $bundledEarly = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($cerPathEarly)
+            $selfSignedEarly = [string]::Equals($bundledEarly.Subject, $bundledEarly.Issuer, [StringComparison]::OrdinalIgnoreCase)
+            $isOmnixEarly = ($bundledEarly.Subject -match '(^|,\s*)CN=OMNIX(,|$)')
+            if ($selfSignedEarly -and $isOmnixEarly) {
+                $thumbprint = $bundledEarly.Thumbprint.ToUpperInvariant()
+                Write-RemovalLine "note=marker-missing (deriving thumbprint from bundled self-signed CN=OMNIX cer: $thumbprint)"
+            } else {
+                Write-RemovalLine 'skipped=no-dev-cert-marker (bundled cer is not the self-signed CN=OMNIX dev certificate; no store touched)'
+                exit 0
+            }
+        } else {
+            Write-RemovalLine 'skipped=no-dev-cert-marker (production certificate or already cleaned; no store touched)'
+            exit 0
+        }
+    } else {
+        $thumbprint = (Get-Content -LiteralPath $markerPath -Raw).Trim().Replace(' ', '').ToUpperInvariant()
+        if ($thumbprint -notmatch '^[0-9A-F]{40}$') {
+            Write-RemovalLine 'FAILED skipped=invalid-marker (not a hex thumbprint; no store touched)'
+            exit 10
+        }
     }
 
     $cerPath = Join-Path $InstallDir 'OMNIX.cer'
@@ -245,12 +314,39 @@ try {
             exit 10
         }
     } else {
-        # Partial install: OMNIX.cer is gone but the packaging-staged
-        # marker remains. The marker is only ever staged for the OMNIX
-        # development certificate, so exact-thumbprint removal proceeds.
-        Write-RemovalLine 'note=bundled-cer-missing (removing by exact staged marker thumbprint only)'
+        # Partial install: OMNIX.cer is gone but the marker
+        # remains. The marker is user-writable, so a planted
+        # thumbprint must not delete somebody else's certificate:
+        # prove identity against the store copy itself, exactly
+        # like the pending/rotated -Thumbprint path. Absent in
+        # both stores is verified-absent (nothing to delete).
+        foreach ($storeName in @('TrustedPublisher', 'Root')) {
+            if (-not (Test-PhysicalCertPresent $storeName $thumbprint)) { continue }
+            $opened = Open-PhysicalCurrentUserStore $storeName $true
+            if ($null -eq $opened.Store) {
+                Write-RemovalLine "FAILED skipped=identity-mismatch-marker-cer-missing store=CurrentUser\$storeName (store copy unreadable; no store touched)"
+                exit 10
+            }
+            $store = $opened.Store
+            try {
+                $found = $store.Certificates.Find('FindByThumbprint', $thumbprint, $false)
+                if ($found.Count -eq 0) {
+                    Write-RemovalLine "FAILED skipped=identity-mismatch-marker-cer-missing store=CurrentUser\$storeName (registry present, store copy missing; no store touched)"
+                    exit 10
+                }
+                $candidate = $found[0]
+                $selfSigned = [string]::Equals($candidate.Subject, $candidate.Issuer, [StringComparison]::OrdinalIgnoreCase)
+                $isOmnixSubject = ($candidate.Subject -match '(^|,\s*)CN=OMNIX(,|$)')
+                if (-not $selfSigned -or -not $isOmnixSubject) {
+                    Write-RemovalLine ("FAILED skipped=identity-mismatch-marker-cer-missing store=CurrentUser\$storeName subject=" + $candidate.Subject + " selfSigned=$selfSigned omnixSubject=$isOmnixSubject (no store touched)")
+                    exit 10
+                }
+            } finally { $store.Close() }
+        }
+        Write-RemovalLine "note=bundled-cer-missing (marker thumbprint identity verified against store copy: $thumbprint)"
     }
 
+    }
     $failures = @()
     foreach ($storeName in @('TrustedPublisher', 'Root')) {
         # Per-store isolation: an exception in one store leg must never

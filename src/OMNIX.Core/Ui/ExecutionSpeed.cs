@@ -49,6 +49,9 @@ namespace OMNIX.Core.Ui
         public static string FormatElapsed(TimeSpan elapsed)
         {
             if (elapsed < TimeSpan.Zero) elapsed = TimeSpan.Zero;
+            // Clamp before the int cast: a huge span overflowed.
+            if (elapsed.TotalSeconds > 359999)
+                elapsed = TimeSpan.FromSeconds(359999);
             int totalSeconds = (int)elapsed.TotalSeconds;
             int hours = totalSeconds / 3600;
             int minutes = (totalSeconds % 3600) / 60;

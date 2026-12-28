@@ -47,8 +47,112 @@ namespace OMNIX.Core.Agent.Database
 
         public static string FormatSheetRange(string sheet, string address, bool persian)
         {
-            string quoted = persian ? "«" + sheet + "»" : "\"" + sheet + "\"";
-            return string.IsNullOrEmpty(address) ? quoted : quoted + " " + address;
+            // Sheet names come from the host/spec and labels from the
+            // model: a quote, newline or bidi override inside them
+            // forged extra citation lines ("Fake" Z9) in the report
+            // the user trusts to locate what was built. Flatten and
+            // de-quote display text; drop a malformed address rather
+            // than echoing it as a location.
+            string safeSheet = SafeDisplayText(sheet, false);
+            string quoted = persian ? "«" + safeSheet + "»"
+                                    : "\"" + safeSheet + "\"";
+            return IsDisplayAddress(address)
+                ? quoted + " " + address.Trim() : quoted;
+        }
+
+        /// <summary>One-line display text: control/bidi/BOM/lone-
+        /// surrogate characters removed, whitespace collapsed, and
+        /// (unless <paramref name="keepQuotes"/>) quote delimiters
+        /// replaced so embedded text cannot close its own quoting.</summary>
+        internal static string SafeDisplayText(string text, bool keepQuotes)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            var sb = new StringBuilder();
+            bool pendingSpace = false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (char.IsHighSurrogate(c))
+                {
+                    if (i + 1 < text.Length &&
+                        char.IsLowSurrogate(text[i + 1]))
+                    {
+                        if (pendingSpace && sb.Length > 0) sb.Append(' ');
+                        pendingSpace = false;
+                        sb.Append(c).Append(text[i + 1]);
+                        i++;
+                    }
+                    continue; // lone surrogate: drop
+                }
+                if (char.IsLowSurrogate(c)) continue;
+                if (char.IsWhiteSpace(c)) { pendingSpace = true; continue; }
+                if (char.IsControl(c) ||
+                    (c >= '\u202A' && c <= '\u202E') ||
+                    (c >= '\u2066' && c <= '\u2069') ||
+                    c == '\u200E' || c == '\u200F' || c == '\u061C' ||
+                    c == '\uFEFF' || c == '\u00AD')
+                    continue;
+                if (pendingSpace && sb.Length > 0) sb.Append(' ');
+                pendingSpace = false;
+                if (!keepQuotes && c == '"') sb.Append('\'');
+                else if (!keepQuotes && c == '«') sb.Append('‹');
+                else if (!keepQuotes && c == '»') sb.Append('›');
+                else sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>A1 cell/range (absolute $ allowed), whole-column
+        /// or whole-row range, inside Excel bounds.</summary>
+        internal static bool IsDisplayAddress(string address)
+        {
+            if (string.IsNullOrWhiteSpace(address)) return false;
+            string[] parts = address.Trim().Split(':');
+            if (parts.Length > 2) return false;
+            foreach (string part in parts)
+            {
+                string cell = part.Trim().Replace("$", "");
+                int split = 0;
+                while (split < cell.Length &&
+                       cell[split] >= 'A' && cell[split] <= 'Z' ||
+                       split < cell.Length &&
+                       cell[split] >= 'a' && cell[split] <= 'z')
+                    split++;
+                string letters = cell.Substring(0, split);
+                string digits = cell.Substring(split);
+                if (letters.Length > 3 || digits.Length > 7) return false;
+                if (letters.Length == 0 && digits.Length == 0) return false;
+                if (digits.Length > 0 &&
+                    !digits.All(ch => ch >= '0' && ch <= '9')) return false;
+                if (letters.Length > 0 && ColumnNumberBounded(letters) == 0)
+                    return false;
+                int row;
+                if (digits.Length > 0 &&
+                    (!int.TryParse(digits, out row) ||
+                     row < 1 || row > 1048576)) return false;
+            }
+            // A single bare column/row is not a location.
+            if (parts.Length == 1)
+            {
+                string cell = parts[0].Trim().Replace("$", "");
+                if (!cell.Any(char.IsLetter) || !cell.Any(char.IsDigit))
+                    return false;
+            }
+            return true;
+        }
+
+        internal static int ColumnNumberBounded(string letters)
+        {
+            if (string.IsNullOrEmpty(letters) || letters.Length > 3)
+                return 0;
+            int number = 0;
+            foreach (char c in letters)
+            {
+                char upper = char.ToUpperInvariant(c);
+                if (upper < 'A' || upper > 'Z') return 0;
+                number = number * 26 + (upper - 'A' + 1);
+            }
+            return number <= 16384 ? number : 0; // XFD
         }
 
         public override string ToString()
@@ -66,24 +170,84 @@ namespace OMNIX.Core.Agent.Database
         /// sheets whose create stage already completed are cited, so a failed
         /// build never claims locations that do not exist yet.
         /// </summary>
+        /// <summary>True when an A1 range address (B5:D204 or B5:B204)
+        /// spans the given column letter.</summary>
+        private static bool AddressCoversColumn(string address, string column)
+        {
+            int first, last;
+            if (!TryAddressColumns(address, out first, out last))
+                return false;
+            int columnNumber = CellCitation.ColumnNumberBounded(column);
+            return columnNumber > 0 &&
+                   first <= columnNumber && columnNumber <= last;
+        }
+
+        /// <summary>Strict A1 range columns. The old letter-prefix
+        /// parse overflowed int on long letter runs (a pending fill
+        /// stopped covering its column) and accepted sheet-qualified
+        /// or row-less shapes as coverage.</summary>
+        private static bool TryAddressColumns(string address,
+            out int first, out int last)
+        {
+            first = last = 0;
+            if (string.IsNullOrWhiteSpace(address)) return false;
+            string[] parts = address.Trim().Split(':');
+            if (parts.Length > 2) return false;
+            int[] columns = new int[parts.Length];
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string cell = parts[i].Trim();
+                int split = 0;
+                while (split < cell.Length &&
+                       (cell[split] == '$' ||
+                        (cell[split] >= 'A' && cell[split] <= 'Z') ||
+                        (cell[split] >= 'a' && cell[split] <= 'z')))
+                    split++;
+                string letters = cell.Substring(0, split).Replace("$", "");
+                string digits = cell.Substring(split).Replace("$", "");
+                int row;
+                if (digits.Length == 0 || digits.Length > 7 ||
+                    !digits.All(ch => ch >= '0' && ch <= '9') ||
+                    !int.TryParse(digits, out row) ||
+                    row < 1 || row > 1048576)
+                    return false;
+                columns[i] = CellCitation.ColumnNumberBounded(letters);
+                if (columns[i] == 0) return false;
+            }
+            first = columns[0];
+            last = columns[columns.Length - 1];
+            return first <= last;
+        }
+
         public static List<CellCitation> Build(DatabaseSpec spec, CompiledDatabasePlan plan,
             int completedStages = int.MaxValue)
         {
             var citations = new List<CellCitation>();
             if (spec == null || plan == null) return citations;
             bool fa = spec.IsPersian;
-            int dataEnd = DatabaseCompiler.DataStartRow + spec.Capacity - 1;
+            var stages = plan.Stages ?? new List<CompiledStage>();
+            int dataEnd = DatabaseCompiler.DataEndFor(spec);
 
+            // Long entity/field keys hash-rename stage ids past
+            // 40 chars; match the pre-normalization id too or the
+            // table citation (and its Reject sheet) vanishes.
             bool Created(string stageId)
             {
-                int index = plan.Stages.FindIndex(s => s.Id == stageId);
+                int index = stages.FindIndex(s => s != null &&
+                    (s.Id == stageId || s.OriginalId == stageId));
                 return index >= 0 && index < completedStages;
+            }
+            bool Planned(string stageId)
+            {
+                return stages.Any(s => s != null &&
+                    (s.Id == stageId || s.OriginalId == stageId));
             }
 
             // Reference-lists sheet (long choice lists such as provinces).
             if (Created("db-lists"))
             {
-                var stage = plan.Stages.First(s => s.Id == "db-lists");
+                var stage = stages.First(s => s != null &&
+                    (s.Id == "db-lists" || s.OriginalId == "db-lists"));
                 citations.Add(new CellCitation
                 {
                     Sheet = stage.RevealSheet,
@@ -93,11 +257,20 @@ namespace OMNIX.Core.Agent.Database
                 });
             }
 
-            foreach (var entity in DatabaseSpecParser.DependencyOrder(spec))
+            var ordered = DatabaseSpecParser.DependencyOrder(spec) ??
+                          new List<DbEntity>();
+            foreach (var entity in ordered)
             {
+                // A zero-field/null-fields entity has no table to
+                // cite; ColumnLetter(0) threw and killed the whole
+                // report for one malformed entity.
+                if (entity == null || string.IsNullOrEmpty(entity.Key) ||
+                    entity.Fields == null || entity.Fields.Count == 0)
+                    continue;
                 if (!Created("db-create-" + entity.Key)) continue;
                 string lastCol = DatabaseCompiler.ColumnLetter(entity.Fields.Count);
-                int tableRows = Math.Max(1, entity.Rows.Count);
+                int tableRows = Math.Max(1,
+                    entity.Rows == null ? 0 : entity.Rows.Count);
                 citations.Add(new CellCitation
                 {
                     Sheet = entity.Sheet,
@@ -109,7 +282,7 @@ namespace OMNIX.Core.Agent.Database
                 // Ready range / formula columns are only true once the
                 // freeze / fill stages ran; a build that stopped right
                 // after creating the table must not cite them as ready.
-                bool freezePlanned = plan.Stages.Any(s => s.Id == "db-freeze-" + entity.Key);
+                bool freezePlanned = Planned("db-freeze-" + entity.Key);
                 if (!freezePlanned || Created("db-freeze-" + entity.Key))
                     citations.Add(new CellCitation
                     {
@@ -121,9 +294,58 @@ namespace OMNIX.Core.Agent.Database
                 for (int c = 0; c < entity.Fields.Count; c++)
                 {
                     var field = entity.Fields[c];
-                    if (!field.IsComputed) continue;
+                    if (field == null || !field.IsComputed) continue;
+                    // Aggregate fields fill via db-aggregate-fill-*,
+                    // not db-fill-*: gating only on the latter cited
+                    // a blank aggregate column as a live formula.
                     string fillId = "db-fill-" + entity.Key + "-" + field.Key;
-                    if (plan.Stages.Any(s => s.Id == fillId) && !Created(fillId))
+                    string aggregateFillId = "db-aggregate-fill-" +
+                        entity.Key + "-" + field.Key;
+                    // Grouped fill: one db-fill stage covers a run of
+                    // contiguous computed columns (id = first field);
+                    // a column is ready only when the stage whose
+                    // address covers it has applied.
+                    string columnLetter = DatabaseCompiler.ColumnLetter(c + 1);
+                    // A pending grouped fill blocks the citation when
+                    // it covers this column OR when its sheet/address
+                    // shape is malformed: coverage cannot be disproven
+                    // then, and the old cast-based probe threw (or the
+                    // overflowed column parse missed) and the blank
+                    // column was cited as a live formula.
+                    var coveringFill = stages.FirstOrDefault(s =>
+                    {
+                        if (s == null) return false;
+                        string stageId = s.OriginalId ?? s.Id;
+                        if (stageId == null || !stageId.StartsWith(
+                                "db-fill-" + entity.Key + "-"))
+                            return false;
+                        var args = s.Args == null ? null
+                            : s.Args["args"] as Newtonsoft.Json.Linq.JObject;
+                        var sheetToken = args == null ? null : args["sheet"];
+                        var addressToken = args == null ? null
+                            : args["address"];
+                        string sheet = sheetToken != null &&
+                            sheetToken.Type ==
+                                Newtonsoft.Json.Linq.JTokenType.String
+                            ? (string)sheetToken : null;
+                        if (sheet != null && sheet != entity.Sheet)
+                            return false;
+                        string address = addressToken != null &&
+                            addressToken.Type ==
+                                Newtonsoft.Json.Linq.JTokenType.String
+                            ? (string)addressToken : null;
+                        int fillFirst, fillLast;
+                        return address == null ||
+                            !TryAddressColumns(address,
+                                out fillFirst, out fillLast) ||
+                            AddressCoversColumn(address, columnLetter);
+                    });
+                    if ((coveringFill != null &&
+                         !Created(coveringFill.OriginalId ??
+                                  coveringFill.Id)) ||
+                        (Planned(fillId) && !Created(fillId)) ||
+                        (Planned(aggregateFillId) &&
+                         !Created(aggregateFillId)))
                         continue;
                     string column = DatabaseCompiler.ColumnLetter(c + 1);
                     citations.Add(new CellCitation
@@ -137,7 +359,8 @@ namespace OMNIX.Core.Agent.Database
                 }
             }
 
-            if (spec.Summary != null && spec.Summary.Metrics.Count > 0 && Created("db-summary"))
+            if (spec.Summary != null && spec.Summary.Metrics != null &&
+                spec.Summary.Metrics.Count > 0 && Created("db-summary"))
             {
                 int rows = spec.Summary.Metrics.Count + (spec.SampleData ? 1 : 0);
                 citations.Add(new CellCitation
@@ -151,6 +374,7 @@ namespace OMNIX.Core.Agent.Database
                 for (int i = 0; i < spec.Summary.Metrics.Count; i++)
                 {
                     var metric = spec.Summary.Metrics[i];
+                    if (metric == null) continue;
                     citations.Add(new CellCitation
                     {
                         Sheet = spec.Summary.Sheet,
@@ -177,10 +401,17 @@ namespace OMNIX.Core.Agent.Database
             sb.AppendLine(persian ? "نشانی‌های دقیق:" : "Exact locations:");
             foreach (var citation in citations)
             {
+                if (citation == null) continue;
+                // One citation, one line: a newline/bidi override in
+                // a label or explanation forged extra locations.
                 sb.Append("• ").Append(citation.Format(persian))
-                  .Append(" — ").Append(citation.Label);
-                if (!string.IsNullOrEmpty(citation.Explanation))
-                    sb.Append(persian ? "؛ " : "; ").Append(citation.Explanation);
+                  .Append(" — ")
+                  .Append(CellCitation.SafeDisplayText(
+                      citation.Label, false));
+                string explanation = CellCitation.SafeDisplayText(
+                    citation.Explanation, true);
+                if (explanation.Length > 0)
+                    sb.Append(persian ? "؛ " : "; ").Append(explanation);
                 sb.AppendLine();
             }
             return sb.ToString().TrimEnd();

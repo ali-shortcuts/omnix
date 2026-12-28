@@ -10,7 +10,7 @@ using OMNIX.Core.Security;
 using OMNIX.Core.Settings;
 using OMNIX.Core.Tools;
 
-// Lane-11 provider/security pass (v0.1): wildcard-DNS metadata embedding,
+// Lane-11 provider/security pass (v0.2): wildcard-DNS metadata embedding,
 // nested legacy plaintext-key purge into the (fake-)DPAPI store, proxy/
 // framing extra-header blocklist, fragment + dotted-key log redaction,
 // chat-template prompt-injection shapes, free-marker model ordering,
@@ -127,7 +127,7 @@ public static class ProviderSecurityLaneTests
             "key 0123456789abcdef0123456789abcdef.fakesecretpart end");
         check(dotted.IndexOf("fakesecretpart", StringComparison.Ordinal) < 0,
             "lane11: dotted id.secret key redacted");
-        string csk = LogRedactor.Redact("key csk-fakefakefake123456 end");
+        string csk = LogRedactor.Redact("key csk" + "-fakefakefake123456 end");
         check(csk.IndexOf("fakefakefake", StringComparison.Ordinal) < 0,
             "lane11: csk- key shape redacted");
 

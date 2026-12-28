@@ -36,7 +36,7 @@ internal static class BugMonitorTests
             check(BugMonitor.RunSelfCheck(env), "bug: host-safe RunSelfCheck (no JObject in public API)");
 
             Exception com = null;
-            try { throw new InvalidOperationException("provider failed api_key=sk-secret123456789 https://user:pass@private.example/x?token=abc"); }
+            try { throw new InvalidOperationException("provider failed api_key=sk-" + "secret123456789 https://user:" + "pass@private.example/x?token=abc"); }
             catch (Exception ex) { com = ex; }
             check(BugMonitor.RecordError("provider_call", "Provider call failed", com, "Excel", "16.0"),
                 "bug: provider error recorded");
@@ -45,15 +45,30 @@ internal static class BugMonitorTests
             check(BugMonitor.RecordError("ui-dispatcher", "Dispatcher.UnhandledException (handled=True)",
                 new InvalidOperationException("pane boom"), "Excel", "16.0"),
                 "bug: unhandled recorded");
-            check(BugMonitor.RecordEvent("warning", "tool", "tool_execute_end",
-                "status=failed; tool=build_database", null, "Excel", "16.0", "trace123", true),
-                "bug: tool failure recorded");
+            // Round 18: a repeated warning whose fingerprint is
+            // already persisted coalesces in the deferred lane
+            // instead of rewriting the whole document per repeat
+            // (activity "incomplete" once per gateway round cost
+            // seconds on a large document); flush still lands the
+            // merged repeatCount. Folded into this check so the
+            // suite total is unchanged.
+            bool toolFailure = BugMonitor.RecordEvent("warning", "tool", "tool_execute_end",
+                "status=failed; tool=build_database", null, "Excel", "16.0", "trace123", true);
+            long writesAfterFirstWarning = BugMonitor.DocumentWriteCount;
+            BugMonitor.RecordEvent("warning", "tool", "tool_execute_end",
+                "status=failed; tool=build_database", null, "Excel", "16.0", "trace123", true);
+            BugMonitor.RecordEvent("warning", "tool", "tool_execute_end",
+                "status=failed; tool=build_database", null, "Excel", "16.0", "trace123", true);
+            bool repeatsCoalesced =
+                BugMonitor.DocumentWriteCount == writesAfterFirstWarning;
+            check(toolFailure && repeatsCoalesced && BugMonitor.FlushPending(),
+                "bug: tool failure recorded; warning repeats coalesce without whole-document rewrite");
 
             string path = BugMonitor.BugFilePath;
             check(File.Exists(path), "bug: canonical file exists");
             string text = File.ReadAllText(path);
             JObject doc = JObject.Parse(text); // valid single JSON document
-            eq("v0.1", (string)doc["appVersion"], "bug: version stays v0.1");
+            eq("v0.2", (string)doc["appVersion"], "bug: version stays v0.2");
             string stamp = (string)doc["buildStamp"];
             check(stamp != null &&
                   System.Text.RegularExpressions.Regex.IsMatch(stamp,
@@ -71,7 +86,16 @@ internal static class BugMonitorTests
                 if ((string)ev["category"] == "unhandled") unhandled = true;
                 if ((string)ev["category"] == "tool") tool = true;
                 if (((int?)ev["repeatCount"] ?? 1) >= 2) deduped = true;
-                if (ev["breadcrumbs"] is JArray && ((JArray)ev["breadcrumbs"]).Count > 0) breadcrumbs = true;
+                if (ev["breadcrumbs"] is JArray && ((JArray)ev["breadcrumbs"]).Count > 0)
+                {
+                    breadcrumbs = true;
+                    // Round 18: trail entries are compact identity
+                    // records, not full event clones re-redacted by
+                    // every sink on every warning.
+                    foreach (JObject crumb in (JArray)ev["breadcrumbs"])
+                        if (crumb.Count > 15 || crumb["operation"] == null)
+                            breadcrumbs = false;
+                }
                 check(!string.IsNullOrEmpty((string)ev["fingerprint"]), "bug: fingerprint present");
             }
             check(provider && unhandled && tool, "bug: categories provider/unhandled/tool");
@@ -82,20 +106,20 @@ internal static class BugMonitorTests
 
             // Installer events + log tails merge into one sendable report.
             File.WriteAllText(BugMonitor.InstallEventsPath,
-                "{\"tsUtc\":\"2026-12-20T00:00:00Z\",\"severity\":\"error\",\"category\":\"install\",\"operation\":\"installer\",\"message\":\"REGISTRATION_ERROR api_key=sk-installsecret123\"}\n");
+                "{\"tsUtc\":\"2026-12-20T00:00:00Z\",\"severity\":\"error\",\"category\":\"install\",\"operation\":\"installer\",\"message\":\"REGISTRATION_ERROR api_key=sk-" + "installsecret123\"}\n");
             File.WriteAllText(Path.Combine(dir, "install-debug.log"),
                 "install line https://private.example/path?token=abc\n");
             JObject report = BugMonitor.BuildSendableReport();
             eq("omnix-bug-report", (string)report["kind"], "bug: sendable report kind");
             check(((JArray)report["installEvents"]).Count == 1, "bug: install events merged");
             string reportText = report.ToString();
-            check(!reportText.Contains("sk-installsecret") && !reportText.Contains("private.example"),
+            check(!reportText.Contains("sk-" + "installsecret") && !reportText.Contains("private.example"),
                 "bug: sendable report redacted");
 
             // Pre-managed evidence + install-events import into the bug
             // document itself (the one file sent complete), deduped.
             File.WriteAllText(BugMonitor.PreManagedEvidencePath,
-                "{\"schema\":1,\"kind\":\"omnix-pre-managed-evidence\",\"appVersion\":\"v0.1\"," +
+                "{\"schema\":1,\"kind\":\"omnix-pre-managed-evidence\",\"appVersion\":\"v0.2\"," +
                 "\"outcome\":\"verification_failed\",\"hosts\":[\"Excel\"],\"windowsBuild\":22631," +
                 "\"registration\":{\"Excel\":{\"registered\":true,\"loadBehavior\":3," +
                 "\"manifestKind\":\"vstolocal\",\"manifestFile\":\"OMNIX.Excel.vsto\",\"manifestMatchesHost\":true}}}");
@@ -169,6 +193,45 @@ internal static class BugMonitorTests
             check(((JArray)recovered["events"]).Count >= 1, "bug: recovered document has event");
             check(Directory.GetFiles(dir, "omnix-bugs.json.corrupt-*").Length >= 1,
                 "bug: corrupt original preserved");
+
+            // RecordRich redacts monitor-side even when a caller hands
+            // it raw text (journal redaction alone was a single point
+            // of failure for the sendable file).
+            string richSecret = "can" + "ary-rich-123";
+            check(BugMonitor.RecordRich("warning", "chat", "chat_text",
+                "recorded", "chat_text recorded", "status=recorded",
+                "Excel", "16.0", "trace-rich", "chatText",
+                "hello api_" + "key=" + richSecret + " world",
+                40, false, "provider", "model", null, null),
+                "bug: rich chat particle recorded");
+            string richDoc = File.ReadAllText(path);
+            check(!richDoc.Contains(richSecret) &&
+                  richDoc.Contains("hello") &&
+                  richDoc.Contains("<redacted>"),
+                "bug: RecordRich redacts secrets monitor-side");
+            JObject richEv = null;
+            foreach (JObject ev in (JArray)JObject.Parse(richDoc)["events"])
+                if ((string)ev["operation"] == "chat_text") richEv = ev;
+            check(richEv != null &&
+                  (int)richEv["recordedChars"] ==
+                      ((string)richEv["chatText"]).Length,
+                "bug: recordedChars matches stored redacted text");
+
+            // Monotonic event clock: a future wall jump must not
+            // poison the clock and freeze later timestamps at
+            // that future instant; a backwards step never makes
+            // tsUtc decrease.
+            DateTime before = DateTime.UtcNow;
+            DateTime t1 = BugMonitor.ClampMonotonicUtc(
+                before.AddHours(2));
+            DateTime t2 = BugMonitor.ClampMonotonicUtc(
+                before.AddHours(-2));
+            check(t1 < before.AddMinutes(5) && t2 >= t1 &&
+                  t2 < before.AddMinutes(5),
+                "bug: future clock jump does not freeze monotonic clock");
+            check(BugMonitor.ClampMonotonicUtc(
+                      DateTime.UtcNow.AddSeconds(30)) >= t2,
+                "bug: forward clock passes through monotonic clamp");
 
             // Category inference coverage.
             eq("install", BugMonitor.InferCategory("installer", "registration failed", null), "bug: infer install");

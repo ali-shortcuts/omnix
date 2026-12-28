@@ -6,6 +6,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using Newtonsoft.Json.Linq;
 using OMNIX.Core.Security;
+using OMNIX.Core.Logging;
 using Excel = Microsoft.Office.Interop.Excel;
 using Word = Microsoft.Office.Interop.Word;
 using Ppt = Microsoft.Office.Interop.PowerPoint;
@@ -55,6 +56,34 @@ namespace OMNIX.Core.Context
             if (lengthBytes <= 0) throw new ArgumentException("Picture file is empty: " + path);
             if (lengthBytes > MaxPictureBytes)
                 throw new ArgumentException("Picture file is " + lengthBytes + " bytes; the limit is " + MaxPictureBytes + " bytes (20 MB).");
+            // Content must match the extension (renamed non-images and
+            // active/external-reference SVG never reach an Office parser),
+            // and a symlink/junction must not redirect the read outside
+            // the path the user confirmed.
+            var info = new FileInfo(path);
+            if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new ArgumentException("Picture path is a link/junction; use the real local file path.");
+            // SVG is text: script/external references can hide past any
+            // head window (comment padding), so validate the whole file
+            // (already capped at 20 MB above). Raster formats only need
+            // their signature head.
+            bool isSvg = string.Equals(Path.GetExtension(path), ".svg",
+                StringComparison.OrdinalIgnoreCase);
+            byte[] head = new byte[isSvg
+                ? (int)Math.Min(lengthBytes, MaxPictureBytes)
+                : PictureContentPolicy.HeadBytes];
+            int read = 0;
+            using (var stream = new FileStream(path, FileMode.Open,
+                       FileAccess.Read, FileShare.Read))
+            {
+                int chunk;
+                while (read < head.Length &&
+                       (chunk = stream.Read(head, read, head.Length - read)) > 0)
+                    read += chunk;
+            }
+            if (read < head.Length) Array.Resize(ref head, read);
+            string contentError = PictureContentPolicy.Validate(path, head);
+            if (contentError != null) throw new ArgumentException(contentError);
         }
 
         public sealed class ChartSeriesSpec
@@ -79,7 +108,7 @@ namespace OMNIX.Core.Context
             if (type != "column" && type != "bar" && type != "line" && type != "pie" && type != "area")
                 throw new ArgumentException("type must be column, bar, line, pie or area.");
             string title = CapabilityArgs.S(a, "title", "").Trim();
-            if (title.Length > 200) throw new ArgumentException("title must be at most 200 characters.");
+            if (title.Length > 200 || title.Any(char.IsControl)) throw new ArgumentException("title must be at most 200 characters with no control characters.");
 
             var cats = a["categories"] as JArray;
             if (cats == null || cats.Count < 1 || cats.Count > MaxChartCategories)
@@ -87,8 +116,15 @@ namespace OMNIX.Core.Context
             var categories = new string[cats.Count];
             for (int i = 0; i < cats.Count; i++)
             {
-                categories[i] = (cats[i] == null ? "" : cats[i].ToString()).Trim();
-                if (categories[i].Length == 0 || categories[i].Length > 80)
+                // Composite tokens stringified to JSON text labels.
+                if (cats[i] == null ||
+                    (cats[i].Type != JTokenType.String &&
+                     cats[i].Type != JTokenType.Integer &&
+                     cats[i].Type != JTokenType.Float))
+                    throw new ArgumentException(
+                        "categories must be text labels (strings or numbers).");
+                categories[i] = cats[i].ToString().Trim();
+                if (categories[i].Length == 0 || categories[i].Length > 80 || categories[i].Any(char.IsControl))
                     throw new ArgumentException("Each category label must be 1..80 characters.");
             }
 
@@ -105,7 +141,7 @@ namespace OMNIX.Core.Context
                 var item = seriesArray[i] as JObject;
                 if (item == null) throw new ArgumentException("Each series must be an object {name, values}.");
                 string name = CapabilityArgs.S(item, "name", "").Trim();
-                if (name.Length == 0 || name.Length > 80)
+                if (name.Length == 0 || name.Length > 80 || name.Any(char.IsControl))
                     throw new ArgumentException("Each series name must be 1..80 characters.");
                 if (!names.Add(name)) throw new ArgumentException("Duplicate series name: " + name);
                 var values = item["values"] as JArray;
@@ -115,7 +151,7 @@ namespace OMNIX.Core.Context
                 for (int j = 0; j < values.Count; j++)
                 {
                     double v;
-                    if (!double.TryParse(values[j].ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out v)
+                    if (!HostGuards.TryParseDoubleArg(values[j].ToString(), out v)
                         || double.IsNaN(v) || double.IsInfinity(v))
                         throw new ArgumentException("Series '" + name + "' value " + (j + 1) + " is not a finite number.");
                     numbers[j] = v;
@@ -164,8 +200,9 @@ namespace OMNIX.Core.Context
         public static PivotSpec ValidatePivot(JObject a)
         {
             string name = CapabilityArgs.S(a, "name", "").Trim();
-            if (name.Length == 0 || name.Length > 255 || name.IndexOfAny(new[] { '[', ']', '\'', '!' }) >= 0)
-                throw new ArgumentException("name is required (max 255 characters, no [ ] ' !).");
+            if (name.Length == 0 || name.Length > 255 || name.IndexOfAny(new[] { '[', ']', '\'', '!' }) >= 0 ||
+                name.Any(char.IsControl))
+                throw new ArgumentException("name is required (max 255 characters, no [ ] ' ! or control characters).");
             var rows = FieldList(a, "rowFields");
             var cols = FieldList(a, "columnFields");
             var filters = FieldList(a, "filterFields");
@@ -243,6 +280,7 @@ namespace OMNIX.Core.Context
             string n = (name ?? "").Trim();
             if (required && n.Length == 0) throw new ArgumentException("name is required.");
             if (n.Length > 255) throw new ArgumentException("name must be at most 255 characters.");
+            if (n.Any(char.IsControl)) throw new ArgumentException("name contains control characters.");
             return n;
         }
     }
@@ -268,22 +306,22 @@ namespace OMNIX.Core.Context
                 "Delete a worksheet shape or picture by name.", "sheet,shape");
             Add(x, HostType.Excel, "pivot.create", "PivotTable",
                 "Create a pivot table from a range or named table with row/column/filter/value fields.",
-                "sheet,address|table,destinationSheet(optional),destinationAddress,name,rowFields[],columnFields[],filterFields[],valueFields[{field,function=sum|count|average|max|min|product}],style(optional),grandTotals(optional)");
+                "sheet,address|table,destinationSheet(optional),destinationAddress,name,rowFields[],columnFields[],filterFields[],valueFields[{field,function=sum|count|average|max|min|product}],style(optional, default PivotStyleMedium9),grandTotals(optional, default true)");
             Add(x, HostType.Excel, "pivot.refresh", "PivotTable",
                 "Refresh an existing pivot table from its source data.", "sheet,name");
             Add(x, HostType.Excel, "sparkline.add", "Sparklines",
                 "Add line/column/win-loss sparklines for a source range into a destination column or row.",
-                "sheet,address,sourceAddress,sourceSheet(optional),type=line|column|winLoss");
+                "sheet,address,sourceAddress,sourceSheet(optional, default the destination sheet),type=line|column|winLoss (default line)");
             Add(x, HostType.Excel, "page.paper", "Page Layout",
                 "Set paper size and optionally print gridlines/headings.",
-                "sheet,paper=a4|a3|a5|letter|legal|tabloid,printGridlines(optional),printHeadings(optional)");
+                "sheet,paper=a4|a3|a5|letter|legal|tabloid (default a4),printGridlines(optional, unchanged when omitted),printHeadings(optional, unchanged when omitted)");
 
             Add(x, HostType.Word, "picture.insert", "Pictures",
                 "Insert a local picture file inline at the current selection, with optional size and alt text.",
                 "path,width(optional,points),height(optional,points),altText(optional)");
             Add(x, HostType.Word, "chart.insert", "Charts",
                 "Insert a native Word chart with embedded data at the current selection.",
-                "type=column|bar|line|pie|area,title,categories[],series[{name,values[]}],width(optional,points),height(optional,points)");
+                "type=column|bar|line|pie|area (default column),title(optional),categories[],series[{name,values[]}],width(optional,points),height(optional,points)");
             Add(x, HostType.Word, "style.create", "Styles",
                 "Create a new paragraph style (refuses to overwrite an existing style).",
                 "name,fontName(optional),fontSize(optional),bold(optional),color(optional #RRGGBB),spaceAfter(optional,points)");
@@ -292,15 +330,15 @@ namespace OMNIX.Core.Context
 
             Add(x, HostType.PowerPoint, "picture.insert", "Pictures",
                 "Insert a local picture file on a slide, with optional position, size, name and alt text.",
-                "slide,path,left(optional),top(optional),width(optional,points),height(optional,points),name(optional),altText(optional)");
+                "slide,path,left(optional, default 50),top(optional, default 50),width(optional,points),height(optional,points),name(optional),altText(optional)");
             Add(x, HostType.PowerPoint, "chart.insert", "Charts",
                 "Insert a native PowerPoint chart with embedded data on a slide.",
-                "slide,type=column|bar|line|pie|area,title,categories[],series[{name,values[]}],left(optional),top(optional),width(optional,points),height(optional,points)");
+                "slide,type=column|bar|line|pie|area (default column),title(optional),categories[],series[{name,values[]}],left(optional, default 50),top(optional, default 50),width(optional, default 600),height(optional, default 350)");
             Add(x, HostType.PowerPoint, "section.add", "Sections",
                 "Add a named section starting at a slide.", "slide,name");
             Add(x, HostType.PowerPoint, "transition.set", "Transitions",
                 "Set a slide transition type and duration.",
-                "slide,type=none|fade|push|wipe|split|blinds|checkerboard|cover|dissolve,seconds(optional)");
+                "slide,type=none|fade|push|wipe|split|blinds|checkerboard|cover|dissolve (default fade),seconds(optional, duration unchanged when omitted)");
             return x;
         }
 
@@ -347,14 +385,30 @@ namespace OMNIX.Core.Context
                            spec.Series.Length + " series over " + spec.Categories.Length +
                            " categories. Embedded chart data is written in a brief visible Excel window.";
                 }
+                case "section.add":
+                {
+                    string name = PowerPointFidelity.ValidateBoundedName(
+                        CapabilityArgs.S(a, "name", ""), "name", 255);
+                    int slide = CapabilityArgs.I(a, "slide", 1, 1, 10000);
+                    return "Add section '" + name + "' starting at slide " +
+                        slide + ".";
+                }
+                case "transition.set":
+                {
+                    string type = PowerPointFidelity.ValidateTransitionType(
+                        CapabilityArgs.S(a, "type", "fade"));
+                    int slide = CapabilityArgs.I(a, "slide", 1, 1, 10000);
+                    if (CapabilityArgs.Has(a, "seconds"))
+                        CapabilityArgs.D(a, "seconds", 1, 0, 60);
+                    return "Set slide " + slide + " transition to " + type +
+                        ".";
+                }
                 case "sparkline.add":
                 case "page.paper":
                 case "pivot.refresh":
                 case "shape.delete":
                 case "style.create":
                 case "table.style":
-                case "section.add":
-                case "transition.set":
                     return "Execute " + id + " with validated Office Object Model arguments.";
                 default:
                     return null;
@@ -382,7 +436,7 @@ namespace OMNIX.Core.Context
             if (wb == null) throw new InvalidOperationException("No active workbook.");
             Func<Excel.Worksheet> sheet = () =>
             {
-                string n = CapabilityArgs.S(a, "sheet", "");
+                string n = CapabilityArgs.S(a, "sheet", "").Trim();
                 var ws = string.IsNullOrWhiteSpace(n) ? app.ActiveSheet as Excel.Worksheet
                                                        : wb.Worksheets[n] as Excel.Worksheet;
                 if (ws == null) throw new InvalidOperationException("Worksheet not found.");
@@ -443,11 +497,30 @@ namespace OMNIX.Core.Context
                         default: throw new ArgumentException("paper must be a4, a3, a5, letter, legal or tabloid.");
                     }
                     var setup = ws.PageSetup;
-                    setup.PaperSize = size;
-                    if (a["printGridlines"] != null) setup.PrintGridlines = CapabilityArgs.B(a, "printGridlines");
-                    if (a["printHeadings"] != null) setup.PrintHeadings = CapabilityArgs.B(a, "printHeadings");
-                    if (setup.PaperSize != size)
-                        throw new InvalidOperationException("Paper size read-back verification failed.");
+                    var specs = new List<PageSetupSpec>
+                    {
+                        new PageSetupSpec("PaperSize",
+                            PageSetupValue.Enum, size,
+                            () => setup.PaperSize,
+                            v => setup.PaperSize =
+                                (Excel.XlPaperSize)v)
+                    };
+                    if (CapabilityArgs.Has(a, "printGridlines"))
+                        specs.Add(new PageSetupSpec("PrintGridlines",
+                            PageSetupValue.Bool,
+                            CapabilityArgs.B(a, "printGridlines"),
+                            () => setup.PrintGridlines,
+                            v => setup.PrintGridlines =
+                                Convert.ToBoolean(v)));
+                    if (CapabilityArgs.Has(a, "printHeadings"))
+                        specs.Add(new PageSetupSpec("PrintHeadings",
+                            PageSetupValue.Bool,
+                            CapabilityArgs.B(a, "printHeadings"),
+                            () => setup.PrintHeadings,
+                            v => setup.PrintHeadings =
+                                Convert.ToBoolean(v)));
+                    PageSetupGuard.Execute("execute_office_capability",
+                        "page_setup", ws.Name, "unknown", id, true, specs);
                     return true;
                 }
                 default: return false;
@@ -474,15 +547,15 @@ namespace OMNIX.Core.Context
                 anchor = ws.Range[address];
                 if (anchor.Areas.Count != 1 || Convert.ToInt64(anchor.Cells.CountLarge) != 1)
                     throw new ArgumentException("address must be a single anchor cell.");
-                double left = a["left"] != null ? CapabilityArgs.D(a, "left", 0, 0, 10000) : Convert.ToDouble(anchor.Left);
-                double top = a["top"] != null ? CapabilityArgs.D(a, "top", 0, 0, 10000) : Convert.ToDouble(anchor.Top);
+                double left = CapabilityArgs.Has(a, "left") ? CapabilityArgs.D(a, "left", 0, 0, 10000) : Convert.ToDouble(anchor.Left);
+                double top = CapabilityArgs.Has(a, "top") ? CapabilityArgs.D(a, "top", 0, 0, 10000) : Convert.ToDouble(anchor.Top);
                 // -1 keeps the picture's native size on that axis; resize afterwards so a
                 // single supplied dimension preserves the aspect ratio.
                 shape = ws.Shapes.AddPicture(path, Office.MsoTriState.msoFalse, Office.MsoTriState.msoTrue,
                     (float)left, (float)top, -1f, -1f);
                 shape.LockAspectRatio = Office.MsoTriState.msoTrue;
-                if (a["width"] != null) shape.Width = (float)CapabilityArgs.D(a, "width", shape.Width, 1, 3000);
-                if (a["height"] != null) shape.Height = (float)CapabilityArgs.D(a, "height", shape.Height, 1, 3000);
+                if (CapabilityArgs.Has(a, "width")) shape.Width = (float)CapabilityArgs.D(a, "width", shape.Width, 1, 3000);
+                if (CapabilityArgs.Has(a, "height")) shape.Height = (float)CapabilityArgs.D(a, "height", shape.Height, 1, 3000);
                 shape.Placement = Excel.XlPlacement.xlMoveAndSize;
                 if (name.Length > 0) shape.Name = name;
                 if (alt.Length > 0) shape.AlternativeText = alt;
@@ -736,8 +809,8 @@ namespace OMNIX.Core.Context
                     {
                         shape = doc.InlineShapes.AddPicture(path, false, true, sel.Range);
                         shape.LockAspectRatio = Office.MsoTriState.msoTrue;
-                        if (a["width"] != null) shape.Width = (float)CapabilityArgs.D(a, "width", shape.Width, 1, 2000);
-                        if (a["height"] != null) shape.Height = (float)CapabilityArgs.D(a, "height", shape.Height, 1, 2000);
+                        if (CapabilityArgs.Has(a, "width")) shape.Width = (float)CapabilityArgs.D(a, "width", shape.Width, 1, 2000);
+                        if (CapabilityArgs.Has(a, "height")) shape.Height = (float)CapabilityArgs.D(a, "height", shape.Height, 1, 2000);
                         if (alt.Length > 0) shape.AlternativeText = alt;
                         if (doc.InlineShapes.Count != before + 1
                             || shape.Type != Word.WdInlineShapeType.wdInlineShapePicture)
@@ -759,8 +832,8 @@ namespace OMNIX.Core.Context
                     try
                     {
                         shape = doc.InlineShapes.AddChart2(-1, OfficeChartType(spec.Type), sel.Range);
-                        if (a["width"] != null) shape.Width = (float)CapabilityArgs.D(a, "width", shape.Width, 50, 2000);
-                        if (a["height"] != null) shape.Height = (float)CapabilityArgs.D(a, "height", shape.Height, 50, 2000);
+                        if (CapabilityArgs.Has(a, "width")) shape.Width = (float)CapabilityArgs.D(a, "width", shape.Width, 50, 2000);
+                        if (CapabilityArgs.Has(a, "height")) shape.Height = (float)CapabilityArgs.D(a, "height", shape.Height, 50, 2000);
                         FillChartData(shape.Chart, spec);
                         if (doc.InlineShapes.Count != before + 1
                             || shape.Type != Word.WdInlineShapeType.wdInlineShapeChart
@@ -786,19 +859,20 @@ namespace OMNIX.Core.Context
                     // argument cannot leave an orphan style behind.
                     string colorCheck = CapabilityArgs.S(a, "color", "");
                     if (colorCheck.Length > 0) CapabilityArgs.ColorOle(colorCheck);
-                    if (a["fontSize"] != null) CapabilityArgs.D(a, "fontSize", 11, 6, 96);
-                    if (a["spaceAfter"] != null) CapabilityArgs.D(a, "spaceAfter", 6, 0, 500);
+                    if (CapabilityArgs.Has(a, "fontSize")) CapabilityArgs.D(a, "fontSize", 11, 6, 96);
+                    if (CapabilityArgs.Has(a, "bold")) CapabilityArgs.B(a, "bold");
+                    if (CapabilityArgs.Has(a, "spaceAfter")) CapabilityArgs.D(a, "spaceAfter", 6, 0, 500);
                     Word.Style style = null;
                     try
                     {
                         style = doc.Styles.Add(name, Word.WdStyleType.wdStyleTypeParagraph);
                         string fontName = CapabilityArgs.S(a, "fontName", "").Trim();
-                        if (fontName.Length > 0) style.Font.Name = fontName;
-                        if (a["fontSize"] != null) style.Font.Size = (float)CapabilityArgs.D(a, "fontSize", 11, 6, 96);
-                        if (a["bold"] != null) style.Font.Bold = CapabilityArgs.B(a, "bold") ? -1 : 0;
+                        if (fontName.Length > 0) { style.Font.Name = fontName; style.Font.NameBi = fontName; }
+                        if (CapabilityArgs.Has(a, "fontSize")) { style.Font.Size = (float)CapabilityArgs.D(a, "fontSize", 11, 6, 96); style.Font.SizeBi = style.Font.Size; }
+                        if (CapabilityArgs.Has(a, "bold")) { style.Font.Bold = CapabilityArgs.B(a, "bold") ? -1 : 0; style.Font.BoldBi = style.Font.Bold; }
                         string color = CapabilityArgs.S(a, "color", "");
                         if (color.Length > 0) style.Font.Color = (Word.WdColor)CapabilityArgs.ColorOle(color);
-                        if (a["spaceAfter"] != null)
+                        if (CapabilityArgs.Has(a, "spaceAfter"))
                             style.ParagraphFormat.SpaceAfter = (float)CapabilityArgs.D(a, "spaceAfter", 6, 0, 500);
                         if (!doc.Styles.Cast<Word.Style>().Any(s =>
                                 string.Equals(s.NameLocal, name, StringComparison.OrdinalIgnoreCase)))
@@ -862,8 +936,8 @@ namespace OMNIX.Core.Context
                         shape = target.Shapes.AddPicture(path, Office.MsoTriState.msoFalse,
                             Office.MsoTriState.msoTrue, left, top, -1f, -1f);
                         shape.LockAspectRatio = Office.MsoTriState.msoTrue;
-                        if (a["width"] != null) shape.Width = (float)CapabilityArgs.D(a, "width", shape.Width, 1, 3000);
-                        if (a["height"] != null) shape.Height = (float)CapabilityArgs.D(a, "height", shape.Height, 1, 3000);
+                        if (CapabilityArgs.Has(a, "width")) shape.Width = (float)CapabilityArgs.D(a, "width", shape.Width, 1, 3000);
+                        if (CapabilityArgs.Has(a, "height")) shape.Height = (float)CapabilityArgs.D(a, "height", shape.Height, 1, 3000);
                         if (name.Length > 0) shape.Name = name;
                         if (alt.Length > 0) shape.AlternativeText = alt;
                         try { shape.Select(); } catch { /* slide may not be active; picture is inserted */ }
@@ -910,13 +984,27 @@ namespace OMNIX.Core.Context
                 }
                 case "section.add":
                 {
-                    string name = OfficeCapabilityInputValidation.ValidateShapeName(CapabilityArgs.S(a, "name", ""), true);
+                    string name = PowerPointFidelity.ValidateBoundedName(
+                        CapabilityArgs.S(a, "name", ""), "name", 255);
                     int slideIndex = CapabilityArgs.I(a, "slide", 1, 1, pres.Slides.Count);
                     int before = pres.SectionProperties.Count;
                     int sectionIndex = pres.SectionProperties.AddSection(slideIndex, name);
                     if (pres.SectionProperties.Count != before + 1
                         || !string.Equals(pres.SectionProperties.Name(sectionIndex), name, StringComparison.Ordinal))
+                    {
+                        // Remove the half-added section header
+                        // (slides stay) instead of leaving it behind.
+                        try
+                        {
+                            pres.SectionProperties.GetType().InvokeMember(
+                                "Delete",
+                                System.Reflection.BindingFlags.InvokeMethod,
+                                null, pres.SectionProperties,
+                                new object[] { sectionIndex, false });
+                        }
+                        catch { }
                         throw new InvalidOperationException("Section add read-back verification failed.");
+                    }
                     return true;
                 }
                 case "transition.set":
@@ -938,12 +1026,35 @@ namespace OMNIX.Core.Context
                         default:
                             throw new ArgumentException("type must be none, fade, push, wipe, split, blinds, checkerboard, cover or dissolve.");
                     }
+                    float? duration = CapabilityArgs.Has(a, "seconds")
+                        ? (float?)CapabilityArgs.D(a, "seconds", 1, 0, 60)
+                        : null;
+                    if (duration.HasValue && duration.Value <= 0)
+                        throw new ArgumentException(
+                            "seconds must be greater than 0 (a zero-duration transition is no transition).");
                     var transition = target.SlideShowTransition;
-                    transition.EntryEffect = effect;
-                    if (a["seconds"] != null)
-                        transition.Duration = (float)CapabilityArgs.D(a, "seconds", 1, 0, 60);
-                    if (transition.EntryEffect != effect)
-                        throw new InvalidOperationException("Transition read-back verification failed.");
+                    var oldEffect = transition.EntryEffect;
+                    float oldDuration = transition.Duration;
+                    try
+                    {
+                        transition.EntryEffect = effect;
+                        if (duration.HasValue)
+                            transition.Duration = duration.Value;
+                        if (transition.EntryEffect != effect ||
+                            (duration.HasValue &&
+                             Math.Abs(transition.Duration - duration.Value) > 0.05))
+                            throw new InvalidOperationException("Transition read-back verification failed.");
+                    }
+                    catch
+                    {
+                        try
+                        {
+                            transition.EntryEffect = oldEffect;
+                            transition.Duration = oldDuration;
+                        }
+                        catch { }
+                        throw;
+                    }
                     return true;
                 }
                 default: return false;

@@ -8,19 +8,29 @@ using OMNIX.Core.Util;
 
 namespace OMNIX.Core.ContextLimiter
 {
-    /// <summary>Spec Layer 4: rough token estimation (chars/4 heuristic, CJK-aware).</summary>
+    /// <summary>Spec Layer 4: rough token estimation. Latin chars/4,
+    /// CJK ~1 token/char, and dense scripts (Arabic/Persian, Hebrew,
+    /// Indic, Thai) ~1 token/2 chars: counting Persian at chars/4
+    /// underestimated a Dari selection by roughly half, so the
+    /// token cap silently admitted about twice the intended payload
+    /// for exactly the users this product serves.</summary>
     public static class TokenEstimator
     {
         public static int EstimateTokens(string text)
         {
             if (string.IsNullOrEmpty(text)) return 0;
-            int cjk = 0;
+            int cjk = 0, dense = 0;
             foreach (char c in text)
             {
                 if (c >= 0x2E80 && c <= 0x9FFF) cjk++;
+                else if ((c >= 0x0590 && c <= 0x08FF) ||   // Hebrew/Arabic
+                         (c >= 0x0900 && c <= 0x0DFF) ||   // Indic scripts
+                         (c >= 0x0E00 && c <= 0x0E7F))     // Thai
+                    dense++;
             }
-            int other = text.Length - cjk;
-            return cjk + other / 4;
+            int other = text.Length - cjk - dense;
+            // Round the Latin part up: 1-3 chars are still a token.
+            return cjk + dense / 2 + (other + 3) / 4;
         }
     }
 
@@ -50,6 +60,14 @@ namespace OMNIX.Core.ContextLimiter
             int lineCount = 1;
             for (int i = 0; i < text.Length; i++) if (text[i] == '\n') lineCount++;
             string marker = "…[SUMMARY MODE: " + lineCount + markerTail;
+            // A cap in [80, marker.Length) previously returned the
+            // marker alone, longer than the cap it was enforcing.
+            if (marker.Length > maxChars)
+            {
+                int cut = maxChars;
+                if (cut > 0 && char.IsHighSurrogate(text[cut - 1])) cut--;
+                return text.Substring(0, cut);
+            }
             int budget = Math.Max(0, maxChars - marker.Length - Environment.NewLine.Length);
             var keep = new StringBuilder();
             int pos = 0;
@@ -66,7 +84,31 @@ namespace OMNIX.Core.ContextLimiter
                     if (structural || keep.Length < maxChars / 3)
                     {
                         int pieceLength = (lineEnd - pos) + Environment.NewLine.Length;
-                        if (pieceLength > budget) break;
+                        if (pieceLength > budget)
+                        {
+                            // One huge first line (a single-cell /
+                            // single-paragraph selection) previously
+                            // produced a marker with no content at
+                            // all. Keep a surrogate-safe prefix of
+                            // it; later oversized lines are skipped
+                            // so shorter structural lines still fit.
+                            if (keep.Length == 0 && budget >
+                                Environment.NewLine.Length)
+                            {
+                                int take = budget -
+                                    Environment.NewLine.Length;
+                                if (take > 0 &&
+                                    char.IsHighSurrogate(text[pos + take - 1]))
+                                    take--;
+                                keep.Append(text, pos, take);
+                                keep.Append(Environment.NewLine);
+                                budget = 0;
+                                break;
+                            }
+                            if (nl < 0) break;
+                            pos = nl + 1;
+                            continue;
+                        }
                         keep.Append(text, pos, lineEnd - pos);
                         keep.Append(Environment.NewLine);
                         budget -= pieceLength;
@@ -106,22 +148,31 @@ namespace OMNIX.Core.ContextLimiter
             int contextMaxTokens = Math.Max(250, Math.Min(128 * 1024, settings.ContextMaxTokens));
             var sb = new StringBuilder();
 
-            sb.AppendLine("Host: " + adapter.HostDisplayName);
-            sb.AppendLine("Document: " + (ctx.DocumentName ?? "(unnamed)"));
-            if (!string.IsNullOrEmpty(ctx.ContainerName)) sb.AppendLine("Container: " + ctx.ContainerName);
+            // Header fields are document-controlled text (file name,
+            // sheet name, slide title, Word selection preview): cap
+            // each one so a hostile/huge title cannot crowd out the
+            // selection or smuggle unbounded bare prompt text past
+            // the caps the rest of the payload obeys.
+            sb.AppendLine("Host: " + TextUtil.Truncate(adapter.HostDisplayName ?? "", 100));
+            sb.AppendLine("Document: " + TextUtil.Truncate(ctx.DocumentName ?? "(unnamed)", 500));
+            if (!string.IsNullOrEmpty(ctx.ContainerName)) sb.AppendLine("Container: " + TextUtil.Truncate(ctx.ContainerName, 500));
             if (ctx.Host == HostType.PowerPoint)
             {
                 sb.AppendLine("Slide: " + ctx.CurrentSlideIndex + " / " + ctx.SlideCount);
-                if (!string.IsNullOrEmpty(ctx.SlideTitle)) sb.AppendLine("Slide title: " + ctx.SlideTitle);
+                if (!string.IsNullOrEmpty(ctx.SlideTitle)) sb.AppendLine("Slide title: " + TextUtil.Truncate(ctx.SlideTitle, 500));
             }
             if (!string.IsNullOrEmpty(ctx.SelectionAddress))
-                sb.AppendLine("Current selection: " + ctx.SelectionAddress);
+                sb.AppendLine("Current selection: " + TextUtil.Truncate(ctx.SelectionAddress, 500));
 
             // 1) Selection is the most relevant signal — full detail within caps.
             string selection = adapter.ReadSelection();
             if (!string.IsNullOrEmpty(selection))
             {
-                int selTokens = TokenEstimator.EstimateTokens(selection);
+                // Bounded estimate: scanning a whole-workbook-sized
+                // selection char by char just to decide it is over
+                // half the token cap is wasted UI-thread work.
+                int selTokens = EstimateTokensBounded(selection,
+                    contextMaxTokens / 2);
                 if (selTokens > contextMaxTokens / 2)
                     selection = Summarizer.Summarize(selection, contextMaxChars / 2);
                 sb.AppendLine();
@@ -132,8 +183,13 @@ namespace OMNIX.Core.ContextLimiter
             if (ctx.Host == HostType.Excel)
             {
                 sb.AppendLine();
-                sb.AppendLine("Named ranges: " + TextUtil.Truncate(ctx.NamedRanges ?? "(none)", 2000));
-                sb.AppendLine("Charts: " + TextUtil.Truncate(ctx.ChartsInfo ?? "(none)", 2000));
+                // Named-range/chart names are document content too:
+                // wrap as untrusted like every other document field,
+                // never bare prompt text a crafted name can steer.
+                sb.AppendLine(UntrustedData.Wrap("NAMED RANGES",
+                    TextUtil.Truncate(ctx.NamedRanges ?? "(none)", 2000)));
+                sb.AppendLine(UntrustedData.Wrap("CHARTS",
+                    TextUtil.Truncate(ctx.ChartsInfo ?? "(none)", 2000)));
                 if (!string.IsNullOrEmpty(ctx.ValuesPreview))
                     sb.AppendLine(UntrustedData.Wrap("SELECTION VALUES",
                         TextUtil.Truncate(ctx.ValuesPreview, 4000)));

@@ -19,7 +19,10 @@ namespace OMNIX.Core.Tools
         public int Start;          // char offset in its story
         public int End;
         public string Story;       // main|primaryheader|... or null
+        public int StoryType = -1; // raw WdStoryType, -1 = unread
+        public string FormatDescription; // property revisions: Bold/Italic/...
         public string Text;        // revision range text (may be capped by caller)
+        public string TextHash;    // hash of the FULL range text, chunked by caller
     }
 
     /// <summary>One read of the document's tracked changes for the pane
@@ -45,6 +48,7 @@ namespace OMNIX.Core.Tools
         public const int MaxListedRevisions = 50;
         public const int MaxRevisionTextChars = 120;
         public const int MaxFindChars = 255;        // Word's own Find limit
+        public const int MaxReplaceChars = 255;     // Word's Replacement limit
         public const int MaxReplaceSnapshotChars = 20000;
         public const int MaxSnapshotMatches = 500;
         /// <summary>Above this main-story size OMNIX does not materialize the
@@ -92,10 +96,17 @@ namespace OMNIX.Core.Tools
             var sb = new StringBuilder(Math.Min(text.Length, maxChars + 8));
             foreach (char c in text)
             {
-                if (c == '\r' || c == '\n') sb.Append('¶');
+                // \v manual line break / \f page break are
+                // structure too: dropping them glued words in
+                // previews ("firstsecond").
+                if (c == '\r' || c == '\n' || c == '\v' ||
+                    c == '\f') sb.Append('¶');
                 else if (c == '\t') sb.Append(' ');
                 else if (c == '\a') sb.Append('¤'); // table cell mark
-                else if (!char.IsControl(c)) sb.Append(c);
+                else if (c == '\u200C' || c == '\u200D') sb.Append(c);
+                else if (!char.IsControl(c) &&
+                    CharUnicodeInfo.GetUnicodeCategory(c) !=
+                        UnicodeCategory.Format) sb.Append(c);
                 if (sb.Length > maxChars) break;
             }
             string value = sb.ToString();
@@ -167,26 +178,76 @@ namespace OMNIX.Core.Tools
         public static string RevisionKey(WordRevisionInfo revision)
         {
             if (revision == null) return "";
-            string material = string.Join("|", new[]
+            // Length-prefixed parts: a plain "|" join let author/type
+            // values containing "|" collide two different revisions
+            // onto one identity key.
+            var parts = new[]
             {
                 revision.Type ?? "", (revision.Author ?? "").Trim(),
-                revision.DateText ?? "", revision.Story ?? "main",
+                revision.DateText ?? "",
+                // Null story is UNKNOWN, not main: collapsing it
+                // onto "main" merged separator-story revisions with
+                // main-story ones at the same offsets. Raw story
+                // type and format description separate property
+                // revisions (bold vs italic, same author/range).
+                revision.Story ?? "",
+                revision.StoryType.ToString(CultureInfo.InvariantCulture),
+                (revision.FormatDescription ?? "").Trim(),
                 revision.Start.ToString(CultureInfo.InvariantCulture),
                 revision.End.ToString(CultureInfo.InvariantCulture),
-                GuardHash(revision.Text ?? "")
-            });
-            return GuardHash(material).Substring(0, 16);
+                // Full-text hash when the caller computed one: Text
+                // is capped at 400 chars for display, so two
+                // revisions differing only after char 400 shared a
+                // key and the guard accepted the wrong revision.
+                revision.TextHash ?? GuardHash(revision.Text ?? "")
+            };
+            string material = string.Join("|", parts.Select(p =>
+                p.Length.ToString(CultureInfo.InvariantCulture) + ":" + p));
+            return GuardHash(material).Substring(0, 32);
         }
 
-        /// <summary>True when <paramref name="expectedKey"/> is absent
-        /// (caller accepts index-only targeting, e.g. the model naming a
-        /// revision from a just-read list) or matches this revision.</summary>
+        /// <summary>True only when <paramref name="expectedKey"/>
+        /// matches this revision. Absent key fails CLOSED: indexes
+        /// shift after every decision/edit, so index-only targeting
+        /// consumed whatever revision shifted into that index. A
+        /// degraded re-read (COM failures left type-? with no
+        /// author/date/range) never matches, even its own key —
+        /// two unreadable revisions share that empty fingerprint.</summary>
         public static bool MatchesKey(WordRevisionInfo revision, string expectedKey)
         {
-            if (string.IsNullOrWhiteSpace(expectedKey)) return revision != null;
-            return revision != null && string.Equals(
+            if (revision == null ||
+                string.IsNullOrWhiteSpace(expectedKey)) return false;
+            if ((revision.Type == null || revision.Type == "type-?") &&
+                string.IsNullOrWhiteSpace(revision.Author) &&
+                string.IsNullOrWhiteSpace(revision.DateText) &&
+                revision.Start == 0 && revision.End == 0)
+                return false;
+            return string.Equals(
                 RevisionKey(revision), expectedKey.Trim(),
                 StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>Accept/reject-all guard: the preview pins the
+        /// revision count it listed into _expectedCount; a revision
+        /// arriving between preview and apply must not be consumed
+        /// unseen. Absent pin (apply without preview) also refuses.</summary>
+        public static void CheckExpectedCount(
+            Newtonsoft.Json.Linq.JObject args, int actualCount)
+        {
+            var token = args == null ? null : args["_expectedCount"];
+            int expected;
+            if (token == null ||
+                !int.TryParse(token.ToString(),
+                    NumberStyles.Integer, CultureInfo.InvariantCulture,
+                    out expected))
+                throw new ArgumentException(
+                    "review accept/reject-all requires the previewed " +
+                    "revision count; re-run so the preview lists them.");
+            if (expected != actualCount)
+                throw new InvalidOperationException(
+                    "Revision count changed since preview (" + expected +
+                    " -> " + actualCount + "); nothing was decided. " +
+                    "Re-read the review list and try again.");
         }
 
         /// <summary>fa/en label for a revision type name (review list
@@ -269,6 +330,119 @@ namespace OMNIX.Core.Tools
             }
         }
 
+        /// <summary>The exact header/footer text apply will land.
+        /// ALL six stories go through WordLane.CleanField (trimmed,
+        /// 2000-char cap, control/bidi-free): primary/first-page
+        /// used to land verbatim, so unlimited length and bidi-
+        /// override spoofing that even-page refuses entered the
+        /// header, and preview showed only its first 600 chars.
+        /// Preview and the journal AfterText must store THIS text.</summary>
+        public static string AppliedHeaderFooterText(string capability,
+            string text)
+        {
+            return WordLane.CleanField(text ?? "", "text", 2000, false);
+        }
+
+        /// <summary>Surrounding-text anchor for a WordRangeText
+        /// revert: up to 64 chars either side of the target range in
+        /// the BEFORE document. The after-text alone cannot prove
+        /// identity — an identical user paragraph shifted onto the
+        /// stored offset (or any offset, when after-text is empty)
+        /// passed the guard and Reject clobbered the user's text.</summary>
+        public const int AnchorChars = 64;
+
+        public static void CaptureAnchors(string documentText, int start,
+            int length, out string anchorBefore, out string anchorAfter)
+        {
+            string text = documentText ?? "";
+            int from = Math.Max(0, Math.Min(start, text.Length));
+            int beforeFrom = Math.Max(0, from - AnchorChars);
+            anchorBefore = text.Substring(beforeFrom, from - beforeFrom);
+            int afterFrom = Math.Min(text.Length,
+                Math.Max(from, from + Math.Max(0, length)));
+            anchorAfter = text.Substring(afterFrom,
+                Math.Min(AnchorChars, text.Length - afterFrom));
+        }
+
+        /// <summary>True when the live document still carries the
+        /// captured anchors around [start, start+afterLength). A
+        /// null anchor is a legacy entry: identity is unprovable
+        /// for an empty after-text, so that refuses; a non-empty
+        /// exact after-text keeps the legacy guard.</summary>
+        public static bool AnchorMatches(string documentText, int start,
+            string afterText, string anchorBefore, string anchorAfter)
+        {
+            string text = documentText ?? "";
+            string after = afterText ?? "";
+            if (anchorBefore == null && anchorAfter == null)
+                return after.Length > 0;
+            if (start < 0 || start + after.Length > text.Length)
+                return false;
+            string before = anchorBefore ?? "";
+            if (start < before.Length ||
+                !string.Equals(text.Substring(start - before.Length,
+                        before.Length), before, StringComparison.Ordinal))
+                return false;
+            string following = anchorAfter ?? "";
+            int afterEnd = start + after.Length;
+            if (afterEnd + following.Length > text.Length ||
+                !string.Equals(text.Substring(afterEnd, following.Length),
+                    following, StringComparison.Ordinal))
+                return false;
+            return true;
+        }
+
+        /// <summary>Preview-to-apply identity pin for a header/
+        /// footer write: section index + story + before-text +
+        /// link/odd-even/first-page flags. Preview resolved the
+        /// section from the selection, apply re-resolved the live
+        /// selection with no pin, so a click into another section
+        /// (or linking it) during confirmation wrote a section
+        /// the approver never saw and Reject pointed elsewhere.</summary>
+        public static string HeaderFooterPin(int sectionIndex,
+            string story, string beforeText, bool linkToPrevious,
+            bool oddEvenOn, bool differentFirstPageOn)
+        {
+            using (var sha = SHA256.Create())
+            {
+                string material = sectionIndex + "\u0001" +
+                    (story ?? "") + "\u0001" + (beforeText ?? "") +
+                    "\u0001" + (linkToPrevious ? "1" : "0") +
+                    (oddEvenOn ? "1" : "0") +
+                    (differentFirstPageOn ? "1" : "0");
+                byte[] hash = sha.ComputeHash(
+                    Encoding.UTF8.GetBytes(material));
+                return BitConverter.ToString(hash)
+                    .Replace("-", "").ToLowerInvariant();
+            }
+        }
+
+        /// <summary>Refuse when the live header/footer no longer
+        /// matches the previewed pin. No pin (direct apply
+        /// without preview) keeps the old behaviour.</summary>
+        public static void CheckHeaderFooterPin(
+            Newtonsoft.Json.Linq.JObject a, int sectionIndex,
+            string story, string beforeText, bool linkToPrevious,
+            bool oddEvenOn, bool differentFirstPageOn)
+        {
+            var token = a == null ? null
+                : a["_expectedHeaderFooterPin"];
+            if (token == null ||
+                token.Type != Newtonsoft.Json.Linq.JTokenType.String)
+                return;
+            string expected = (string)token;
+            if (expected.Length == 0) return;
+            string live = HeaderFooterPin(sectionIndex, story,
+                beforeText, linkToPrevious, oddEvenOn,
+                differentFirstPageOn);
+            if (!string.Equals(expected, live,
+                    StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(
+                    "The header/footer changed since preview " +
+                    "(section, link or text); nothing was written. " +
+                    "Re-read the document and try again.");
+        }
+
         public sealed class FindReplacePlan
         {
             public int MatchCount;
@@ -287,6 +461,11 @@ namespace OMNIX.Core.Tools
             /// exact after-state.</summary>
             public bool Reversible;
             public string NotReversibleReason;    // null when Reversible
+            // ^^ unescaped to the literal ^ Word actually
+            // matches/writes: the journal snapshot must store
+            // these, never the raw ^^ spelling.
+            public string LiteralFind;
+            public string LiteralReplace;
         }
 
         /// <summary>
@@ -300,6 +479,271 @@ namespace OMNIX.Core.Tools
         /// non-letter/digit/underscore, Word's approximation for the
         /// scripts OMNIX targets (Latin + Dari/Arabic letters).
         /// </summary>
+        /// <summary>Header/footer identity blocker: a
+        /// LinkToPrevious story is shared with earlier sections, so
+        /// a one-section snapshot cannot prove Reject restores every
+        /// affected section; first/even-page writes enable a
+        /// PageSetup setting Reject does not restore when it was
+        /// off. Returns the reason, or null when text-only revert
+        /// is faithful.</summary>
+        /// <summary>Why the before-text alone cannot be restored by
+        /// writing Range.Text back, or null when it can. Reject
+        /// stores only the text: a multi-paragraph header (internal
+        /// paragraph/manual-break marks) would come back as one
+        /// paragraph in the after-text's formatting, and the
+        /// per-paragraph styles/alignments are gone either way.
+        /// Preview and journal must not claim reversible then.</summary>
+        public static string HeaderFooterTextBlocker(string before)
+        {
+            string text = before ?? "";
+            // Trailing marks are the story's implicit final
+            // paragraph mark, already trimmed by callers; any
+            // mark left inside is real structure.
+            string core = text.TrimEnd('\r', '\a');
+            if (core.IndexOf('\r') >= 0 || core.IndexOf('\v') >= 0 ||
+                core.IndexOf('\n') >= 0 || core.IndexOf('\a') >= 0)
+                return "it spans multiple paragraphs, whose " +
+                    "formatting Reject cannot restore";
+            return null;
+        }
+        /// <summary>Uniform header/footer format particles
+        /// (db0507d27): style + paragraph format + font of a
+        /// verified single-paragraph uniform header/footer,
+        /// encoded for the journal snapshot so Reject restores
+        /// the rich look (all bold/red/underlined/centred), not
+        /// just the text in whatever format apply left behind.
+        /// Fixed particle count and a unit-separator join; a
+        /// particle carrying the separator (or a wrong count)
+        /// refuses instead of encoding an ambiguous snapshot
+        /// restore would misparse.</summary>
+        public const int HeaderFooterFormatParticleCount = 50;
+        // 49-particle entries (pre-db0807d27) never captured
+        // LanguageIDBi, the complex-script proofing language;
+        // they decode and restore exactly what they captured.
+        public const int HeaderFooterFormatLegacyParticleCount
+            = 49;
+
+        public static string HeaderFooterFormatEncode(
+            string[] particles)
+        {
+            if (particles == null ||
+                (particles.Length !=
+                    HeaderFooterFormatParticleCount &&
+                 particles.Length !=
+                    HeaderFooterFormatLegacyParticleCount))
+                return null;
+            foreach (string particle in particles)
+                if (particle == null ||
+                    particle.IndexOf('\u001f') >= 0)
+                    return null;
+            // Particle validation (db0807d27): encode used to
+            // accept any garbage, so a mixed/undefined value
+            // (9999999) or a corrupt journal particle threw
+            // into COM mid-restore after earlier particles had
+            // already mutated the range. Refuse here, so
+            // capture stays null / decode fails closed.
+            // Indices follow HeaderFooterUniformFormat order;
+            // 47 = LanguageID, 48 = NoProofing, 49 =
+            // LanguageIDBi (db0807d27).
+            var inv = CultureInfo.InvariantCulture;
+            Func<int, int, int, bool> intIn = (i, lo, hi) =>
+            {
+                int v;
+                return int.TryParse(particles[i],
+                        NumberStyles.Integer, inv, out v) &&
+                    v >= lo && v <= hi;
+            };
+            Func<int, bool> tri = i => intIn(i, -1, 0);
+            Func<int, double, double, bool> numIn =
+                (i, lo, hi) =>
+            {
+                double v;
+                return double.TryParse(particles[i],
+                        NumberStyles.Float, inv, out v) &&
+                    !double.IsNaN(v) &&
+                    !double.IsInfinity(v) &&
+                    v >= lo && v <= hi;
+            };
+            if (!intIn(1, 0, 8) ||      // alignment
+                !intIn(2, 0, 1) ||      // reading order
+                !numIn(3, 0, 10000) ||  // space before
+                !numIn(4, 0, 10000) ||  // space after
+                !intIn(5, 0, 5) ||      // line spacing rule
+                !numIn(6, 0, 10000) ||  // line spacing
+                !numIn(7, -10000, 10000) ||
+                !numIn(8, -10000, 10000) ||
+                !numIn(9, -10000, 10000) ||
+                !tri(10) || !tri(11) || !tri(12) ||
+                !tri(13) ||
+                !intIn(14, 1, 10) ||    // outline level
+                !tri(15) || !tri(16) ||
+                !numIn(22, 0.01, 999) || // size (mixed=9999999)
+                !numIn(23, 0.01, 999) || // size Bi
+                !tri(24) || !tri(25) || !tri(26) ||
+                !tri(27) ||
+                !intIn(28, int.MinValue, 16777215) ||
+                particles[28] == "9999999" ||
+                !intIn(29, 0, 100) ||   // underline style
+                !intIn(30, int.MinValue, 16777215) ||
+                particles[30] == "9999999" ||
+                !intIn(31, 0, 16) ||    // highlight index
+                !tri(32) || !tri(33) || !tri(34) ||
+                !tri(35) || !tri(36) || !tri(37) ||
+                !tri(38) || !tri(39) || !tri(40) ||
+                !tri(41) || !tri(42) ||
+                !numIn(43, 0, 10000) || // kerning threshold
+                !numIn(44, -10000, 10000) || // spacing
+                !intIn(45, 1, 1000) ||  // scaling percent
+                !intIn(46, -10000, 10000) || // position
+                particles[46] == "9999999" ||
+                !intIn(47, 0, 99999) || // LanguageID
+                !tri(48))               // NoProofing
+                return null;
+            if (particles.Length ==
+                    HeaderFooterFormatParticleCount &&
+                !intIn(49, 0, 99999))   // LanguageIDBi
+                return null;
+            return string.Join("\u001f", particles);
+        }
+
+        public static bool TryHeaderFooterFormatDecode(
+            string encoded, out string[] particles)
+        {
+            particles = null;
+            if (string.IsNullOrEmpty(encoded)) return false;
+            string[] parts = encoded.Split('\u001f');
+            if (HeaderFooterFormatEncode(parts) == null)
+                return false;
+            particles = parts;
+            return true;
+        }
+
+        /// <summary>Legacy-aware header/footer format match
+        /// (db0807d27): a 49-particle entry never captured
+        /// LanguageIDBi, so exact equality made the guard
+        /// refuse and the read-back fail every legacy restore.
+        /// Compare exactly the particles the shorter side
+        /// captured; both sides must decode first.</summary>
+        public static bool HeaderFooterFormatMatches(
+            string live, string expected)
+        {
+            string[] a, b;
+            if (!TryHeaderFooterFormatDecode(live, out a) ||
+                !TryHeaderFooterFormatDecode(expected, out b))
+                return false;
+            int n = Math.Min(a.Length, b.Length);
+            for (int i = 0; i < n; i++)
+                if (!string.Equals(a[i], b[i],
+                        StringComparison.Ordinal))
+                    return false;
+            return true;
+        }
+
+        /// <summary>Word underline-colour none semantics
+        /// (db0707d27): wdColorBlack (0) captured while
+        /// Underline is wdUnderlineNone (0) is a dormant/none
+        /// colour, not an explicit black underline colour;
+        /// writing it back paints dormant black where none
+        /// was set. wdColorAutomatic (-16777216) is the
+        /// explicit none and is written, as are a real dormant
+        /// colour and black on an active underline; the
+        /// caller's exact re-capture read-back proves the
+        /// none state.</summary>
+        public static bool UnderlineColorShouldWrite(
+            int wdUnderline, int wdColor)
+        { return wdUnderline != 0 || wdColor != 0; }
+
+        public static string HeaderFooterIdentityBlocker(
+            bool linkToPrevious, string capability,
+            bool differentFirstPageOn, bool oddEvenOn)
+        {
+            if (linkToPrevious)
+                return "it is linked to the previous section";
+            string id = (capability ?? "").Trim().ToLowerInvariant();
+            if (id.EndsWith("first_page", StringComparison.Ordinal) &&
+                !differentFirstPageOn)
+                return "applying enables Different First Page, " +
+                    "which Reject does not restore";
+            if (id.EndsWith("even_page", StringComparison.Ordinal) &&
+                !oddEvenOn)
+                return "applying enables Different Odd/Even " +
+                    "headers, which Reject does not restore";
+            return null;
+        }
+
+        /// <summary>Section identity beyond LinkToPrevious: the
+        /// header/footer snapshot addressed its section by 1-based
+        /// index only, so inserting/deleting a section before it
+        /// (or replacing it) made Reject write the before-text into
+        /// a DIFFERENT section whose story happened to hold the
+        /// after-text, and the read-back on that same wrong section
+        /// passed. Capture therefore also records the section count
+        /// and a page-setup fingerprint (start type, page size,
+        /// orientation, margins, header/footer distance, first/
+        /// even settings); Reject refuses when either differs.
+        /// Legacy entries (no count/fingerprint captured) keep the
+        /// old index+after-text guard only.</summary>
+        public static bool SectionIdentityMatches(
+            int capturedCount, string capturedFingerprint,
+            int liveCount, string liveFingerprint)
+        {
+            if (capturedCount < 1 ||
+                string.IsNullOrEmpty(capturedFingerprint))
+                return true; // legacy entry: nothing captured
+            if (liveCount != capturedCount) return false;
+            return string.Equals(capturedFingerprint,
+                liveFingerprint, StringComparison.Ordinal);
+        }
+
+        /// <summary>Find/replace revert preflight: validate every
+        /// occurrence position (bounds, exact replacement text,
+        /// no duplicates/overlaps except repeated deletions at one
+        /// point) BEFORE mutating, and compute the exact expected
+        /// reverted text for read-back verification. A tampered
+        /// journal previously double-wrote occurrences and the
+        /// revert reported success with no read-back at all.</summary>
+        public static bool FindReplaceRevertPreflight(
+            string current, IList<int> positions, string replace,
+            string find, out string expectedReverted)
+        {
+            expectedReverted = null;
+            current = current ?? "";
+            replace = replace ?? "";
+            find = find ?? "";
+            if (positions == null || positions.Count == 0 ||
+                find.Length == 0) return false;
+            var sorted = new List<int>(positions);
+            sorted.Sort();
+            for (int i = 0; i < sorted.Count; i++)
+            {
+                int pos = sorted[i];
+                if (pos < 0 || pos + replace.Length > current.Length)
+                    return false;
+                if (replace.Length > 0 && !string.Equals(
+                        current.Substring(pos, replace.Length),
+                        replace, StringComparison.Ordinal))
+                    return false;
+                if (i > 0)
+                {
+                    int prev = sorted[i - 1];
+                    // Empty replacement = deletion: repeated
+                    // insertions at the same point are the exact
+                    // inverse. Anything else must not overlap.
+                    if (replace.Length == 0)
+                    { if (pos < prev) return false; }
+                    else if (pos < prev + replace.Length) return false;
+                }
+            }
+            var sb = new StringBuilder(current);
+            for (int i = sorted.Count - 1; i >= 0; i--)
+            {
+                sb.Remove(sorted[i], replace.Length);
+                sb.Insert(sorted[i], find);
+            }
+            expectedReverted = sb.ToString();
+            return true;
+        }
+
         public static FindReplacePlan SimulateFindReplace(
             string beforeText, string find, string replace,
             bool matchCase, bool wholeWord)
@@ -307,31 +751,49 @@ namespace OMNIX.Core.Tools
             beforeText = beforeText ?? "";
             find = find ?? "";
             replace = replace ?? "";
+            // ^^ is Word's sanctioned literal caret (the safety
+            // gate allows exactly that): simulate the literal ^
+            // it matches/writes, not the two-character spelling.
+            bool findCaretCode, replaceCaretCode;
+            string literalFind = UnescapeCarets(find, out findCaretCode);
+            string literalReplace = UnescapeCarets(replace,
+                out replaceCaretCode);
             var plan = new FindReplacePlan
             {
                 AfterText = beforeText,
-                AfterPositions = new List<int>()
+                AfterPositions = new List<int>(),
+                LiteralFind = literalFind,
+                LiteralReplace = literalReplace
             };
             string reason = null;
             if (find.Length == 0) reason = "find is empty";
             else if (find.Length > MaxFindChars)
                 reason = "find exceeds Word's " + MaxFindChars + "-character limit";
-            else if (string.Equals(find, replace, StringComparison.Ordinal))
-                reason = "find and replace are identical (no change to revert)";
-            else if (find.IndexOf('^') >= 0 || replace.IndexOf('^') >= 0)
+            else if (findCaretCode || replaceCaretCode)
                 reason = "Word ^ codes (e.g. ^p, ^&) cannot be snapshotted exactly";
             else if (HasStructuralMark(find) || HasStructuralMark(replace))
                 reason = "paragraph/cell/section marks cannot be snapshotted exactly";
             else if (replace.Length > MaxReplaceSnapshotChars)
                 reason = "replacement exceeds the journal snapshot cap";
-            if (find.IndexOf('^') >= 0 || HasStructuralMark(find))
+            // Identical find/replace is decided after matching:
+            // case-insensitive casing variants (Cat -> cat) do
+            // change the text, so "no change" would be false.
+            if (findCaretCode || HasStructuralMark(find))
                 plan.MatchCountReliable = false;
+            find = literalFind;
+            replace = literalReplace;
             if (find.Length == 0) { plan.NotReversibleReason = reason; return plan; }
 
             var comparison = matchCase
                 ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-            var after = new StringBuilder(beforeText.Length);
+            // Count first, materialize only a journal-sized result:
+            // building the after-text unconditionally let a preview
+            // allocate matches x replacement chars (100k matches x a
+            // 20k replacement = a 2-billion-char string) before the
+            // >500-match non-reversible reason was even computed.
+            var beforePositions = new List<int>();
             int cursor = 0;
+            bool casingVariant = false;
             while (cursor <= beforeText.Length - find.Length)
             {
                 int hit = beforeText.IndexOf(find, cursor, comparison);
@@ -341,21 +803,84 @@ namespace OMNIX.Core.Tools
                     cursor = hit + 1;
                     continue;
                 }
-                after.Append(beforeText, cursor, hit - cursor);
-                plan.AfterPositions.Add(after.Length);
-                after.Append(replace);
+                if (beforePositions.Count <= MaxSnapshotMatches)
+                    beforePositions.Add(hit);
+                // Reject writes the literal find string back at every
+                // occurrence: a case-insensitive match whose casing
+                // differs (Cat/CAT for find=cat) would be destroyed.
+                if (!matchCase && !string.Equals(
+                        beforeText.Substring(hit, find.Length), find,
+                        StringComparison.Ordinal))
+                    casingVariant = true;
                 plan.MatchCount++;
                 cursor = hit + find.Length;
             }
-            after.Append(beforeText, cursor, beforeText.Length - cursor);
-            plan.AfterText = after.ToString();
+            long projected = (long)beforeText.Length +
+                (long)plan.MatchCount * (replace.Length - find.Length);
+            if (plan.MatchCount <= MaxSnapshotMatches &&
+                projected <= MaxSimulatedChars)
+            {
+                var after = new StringBuilder(beforeText.Length);
+                int from = 0;
+                foreach (int hit in beforePositions)
+                {
+                    after.Append(beforeText, from, hit - from);
+                    plan.AfterPositions.Add(after.Length);
+                    after.Append(replace);
+                    from = hit + find.Length;
+                }
+                after.Append(beforeText, from, beforeText.Length - from);
+                plan.AfterText = after.ToString();
+            }
+            if (reason == null && casingVariant)
+                reason = "case-insensitive matches have differing casing " +
+                    "that Reject cannot restore exactly";
+            if (reason == null &&
+                string.Equals(find, replace, StringComparison.Ordinal))
+                reason = "find and replace are identical (no change to revert)";
             if (reason == null && plan.MatchCount == 0)
                 reason = "no matches (nothing would change)";
             if (reason == null && plan.MatchCount > MaxSnapshotMatches)
                 reason = "more than " + MaxSnapshotMatches + " matches";
+            if (reason == null && projected > MaxSimulatedChars)
+                reason = "the replaced text would exceed the journal snapshot cap";
             plan.Reversible = reason == null;
             plan.NotReversibleReason = reason;
             return plan;
+        }
+
+        /// <summary>^^ -> literal ^; any other ^ code (mirroring
+        /// OfficeWriteSafety's list) flags hasCode and stays raw.
+        /// A trailing lone ^ is literal text.</summary>
+        private static string UnescapeCarets(string text, out bool hasCode)
+        {
+            hasCode = false;
+            var sb = new StringBuilder((text ?? "").Length);
+            for (int i = 0; i < (text ?? "").Length; i++)
+            {
+                char c = text[i];
+                if (c != '^' || i + 1 >= text.Length)
+                {
+                    sb.Append(c);
+                    continue;
+                }
+                char next = text[i + 1];
+                if (next == '^') { sb.Append('^'); i++; continue; }
+                // ^? any character, ^= en dash, ^% section mark:
+                // missing here, simulation promised an exact 0
+                // while ReplaceAll rewrote every character.
+                // ^<digit> is literal math text ("2^3"), not a
+                // Word code: the safety gate allows it, so the
+                // simulation must count/revert it exactly too.
+                if (char.IsLetter(next) ||
+                    next == '&' || next == '#' || next == '_' ||
+                    next == '$' || next == '+' || next == '~' ||
+                    next == '-' || next == '?' || next == '=' ||
+                    next == '%')
+                    hasCode = true;
+                sb.Append(c);
+            }
+            return sb.ToString();
         }
 
         private static bool HasStructuralMark(string text)
@@ -368,10 +893,35 @@ namespace OMNIX.Core.Tools
 
         private static bool IsWholeWord(string text, int start, int length)
         {
-            if (start > 0 && IsWordChar(text[start - 1])) return false;
+            // Code-point aware: an astral letter (surrogate pair)
+            // beside the match is part of the word; its halves alone
+            // are neither letter nor mark, so char checks read them
+            // as boundaries and matched inside a word.
+            if (start > 0)
+            {
+                int before = start - 1;
+                if (char.IsLowSurrogate(text[before]) && before > 0 &&
+                    char.IsHighSurrogate(text[before - 1])) before--;
+                if (IsWordChar(text, before)) return false;
+            }
             int end = start + length;
-            if (end < text.Length && IsWordChar(text[end])) return false;
+            if (end < text.Length && IsWordChar(text, end)) return false;
             return true;
+        }
+
+        private static bool IsWordChar(string text, int index)
+        {
+            UnicodeCategory category =
+                CharUnicodeInfo.GetUnicodeCategory(text, index);
+            return category == UnicodeCategory.UppercaseLetter ||
+                   category == UnicodeCategory.LowercaseLetter ||
+                   category == UnicodeCategory.TitlecaseLetter ||
+                   category == UnicodeCategory.ModifierLetter ||
+                   category == UnicodeCategory.OtherLetter ||
+                   category == UnicodeCategory.DecimalDigitNumber ||
+                   category == UnicodeCategory.LetterNumber ||
+                   category == UnicodeCategory.OtherNumber ||
+                   IsWordChar(text[index]);
         }
 
         private static bool IsWordChar(char c)
@@ -390,6 +940,40 @@ namespace OMNIX.Core.Tools
         /// <summary>SHA-256 hex of a text, the find/replace revert guard:
         /// the current main-story text must hash to the expected after-text
         /// before any occurrence is touched.</summary>
+        /// <summary>SHA-256 over text fed in chunks (UTF-16LE code
+        /// units, so a chunk boundary inside a surrogate pair still
+        /// hashes exactly like the whole). Lets the COM reader hash
+        /// a huge revision range in bounded slices instead of
+        /// materializing it or keying only its first 400 chars.</summary>
+        public static string HashTextChunks(
+            IEnumerable<string> chunks)
+        {
+            using (var sha = SHA256.Create())
+            {
+                if (chunks != null)
+                    foreach (string chunk in chunks)
+                    {
+                        // Manual UTF-16LE code units: Encoding.Unicode
+                        // replaces a lone surrogate half at a chunk
+                        // boundary with U+FFFD, changing the hash.
+                        string text = chunk ?? "";
+                        byte[] bytes = new byte[text.Length * 2];
+                        for (int i = 0; i < text.Length; i++)
+                        {
+                            bytes[i * 2] = (byte)text[i];
+                            bytes[i * 2 + 1] = (byte)(text[i] >> 8);
+                        }
+                        sha.TransformBlock(bytes, 0, bytes.Length,
+                            null, 0);
+                    }
+                sha.TransformFinalBlock(new byte[0], 0, 0);
+                var sb = new StringBuilder(sha.Hash.Length * 2);
+                foreach (byte b in sha.Hash)
+                    sb.Append(b.ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
         public static string GuardHash(string text)
         {
             using (var sha = SHA256.Create())

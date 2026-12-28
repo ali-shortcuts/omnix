@@ -85,7 +85,14 @@ internal static class WordReviewTests
             "cat Cat CAT scatter", "cat", "dog", false, false);
         Eq(4, plan.MatchCount, "findreplace: case-insensitive count");
         Eq("dog dog dog sdogter", plan.AfterText, "findreplace: after text");
-        Check(plan.Reversible, "findreplace: plain plan reversible");
+        // Cat/CAT casing cannot be restored by writing "cat" back.
+        Check(!plan.Reversible &&
+              plan.NotReversibleReason.Contains("casing"),
+            "findreplace: casing variants not reversible",
+            plan.NotReversibleReason);
+        Check(WordReview.SimulateFindReplace(
+                "cat scatter cat", "cat", "dog", false, false).Reversible,
+            "findreplace: plain plan reversible");
         Eq("0,4,8,13", string.Join(",", plan.AfterPositions),
             "findreplace: after positions");
 
@@ -165,10 +172,15 @@ internal static class WordReviewTests
         // --- journal policy for the new snapshot kinds ---
         var header = new JournalEntry
         {
+            DocumentKey = JournalEntry.DocumentKeyFor(
+                @"C:\docs\letter.docx"),
             Snapshot = new JournalSnapshot
             {
                 Kind = JournalRevertKind.WordHeaderFooterText,
                 WordSectionIndex = 2, WordStory = "primaryheader",
+                WordHeaderFooterFormatVerified = true,
+                WordHeaderFooterBeforeFormat = "fmt-old",
+                WordHeaderFooterAfterFormat = "fmt-new",
                 BeforeText = "old", AfterText = "new"
             }
         };
@@ -181,6 +193,8 @@ internal static class WordReviewTests
 
         var findReplace = new JournalEntry
         {
+            DocumentKey = JournalEntry.DocumentKeyFor(
+                @"C:\docs\letter.docx"),
             Snapshot = new JournalSnapshot
             {
                 Kind = JournalRevertKind.WordFindReplace,

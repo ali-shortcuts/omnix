@@ -106,7 +106,13 @@ namespace OMNIX.Word
                 Adapter = new WordHostAdapter(Application,
                     () => SettingsManager.Instance.Settings.ContextMaxChars);
 
-                if (Ribbon != null) Ribbon.BindAdapterIfReady();
+                if (Ribbon != null)
+                {
+                    // Reload on the same instance: Shutdown detached
+                    // the ribbon's language/settings subscriptions.
+                    Ribbon.EnsureSubscriptions();
+                    Ribbon.BindAdapterIfReady();
+                }
 
                 EnsureSharedServices();
 
@@ -262,7 +268,11 @@ namespace OMNIX.Word
             // would stack duplicate LanguageChanged/SettingsChanged
             // subscriptions (instance handlers, so -= in the ctor
             // cannot remove the previous instance's) and leak it.
-            if (Ribbon != null) return Ribbon;
+            if (Ribbon != null)
+            {
+                Ribbon.EnsureSubscriptions();
+                return Ribbon;
+            }
             try
             {
                 Ribbon = new OmnixRibbon(this);

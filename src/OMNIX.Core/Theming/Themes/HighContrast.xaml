@@ -18,6 +18,8 @@
     <x:Static x:Key="C.ForegroundDim" Member="SystemColors.WindowTextColor" />
     <x:Static x:Key="C.Accent" Member="SystemColors.HighlightColor" />
     <x:Static x:Key="C.AccentForeground" Member="SystemColors.HighlightTextColor" />
+    <x:Static x:Key="C.Selection" Member="SystemColors.HighlightColor" />
+    <x:Static x:Key="C.SelectionForeground" Member="SystemColors.HighlightTextColor" />
     <x:Static x:Key="C.Border" Member="SystemColors.WindowTextColor" />
     <x:Static x:Key="C.BubbleUser" Member="SystemColors.HighlightColor" />
     <x:Static x:Key="C.BubbleUserForeground" Member="SystemColors.HighlightTextColor" />
@@ -38,6 +40,8 @@
     <SolidColorBrush x:Key="B.ForegroundDim" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
     <SolidColorBrush x:Key="B.Accent" Color="{DynamicResource {x:Static SystemColors.HighlightColorKey}}" />
     <SolidColorBrush x:Key="B.AccentForeground" Color="{DynamicResource {x:Static SystemColors.HighlightTextColorKey}}" />
+    <SolidColorBrush x:Key="B.Selection" Color="{DynamicResource {x:Static SystemColors.HighlightColorKey}}" />
+    <SolidColorBrush x:Key="B.SelectionForeground" Color="{DynamicResource {x:Static SystemColors.HighlightTextColorKey}}" />
     <SolidColorBrush x:Key="B.Border" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
     <SolidColorBrush x:Key="B.BubbleUser" Color="{DynamicResource {x:Static SystemColors.HighlightColorKey}}" />
     <SolidColorBrush x:Key="B.BubbleUserForeground" Color="{DynamicResource {x:Static SystemColors.HighlightTextColorKey}}" />

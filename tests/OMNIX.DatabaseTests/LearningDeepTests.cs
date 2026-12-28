@@ -5,7 +5,7 @@ using System.Linq;
 using Newtonsoft.Json.Linq;
 using OMNIX.Core.Agent.Database;
 
-// Deep learning round (v0.1): evidence confidence, idempotent merges,
+// Deep learning round (v0.2): evidence confidence, idempotent merges,
 // structural traits, cross-process store merge, corrupt quarantine,
 // failure-preserving eviction, user pause/delete/import, prompt hint.
 internal static class LearningDeepTests

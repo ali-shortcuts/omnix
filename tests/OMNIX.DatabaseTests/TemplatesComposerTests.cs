@@ -3,7 +3,7 @@ using System.IO;
 using System.Linq;
 using OMNIX.Core.Agent;
 
-// Templates/composer lane (Ali's real-Excel photo of v0.1): the chat
+// Templates/composer lane (Ali's real-Excel photo of v0.2): the chat
 // bottom was cluttered with ready-action chips, Share/Receive context
 // and a Skill selector, and Send was cramped beside the input. Ready
 // actions now live under ONE short top tab (Templates / قالب‌ها),
@@ -135,7 +135,7 @@ internal static class TemplatesComposerTests
             "<!-- Context strip:");
         check(composer.Contains("x:Name=\"InputBox\"") &&
               composer.Contains("x:Name=\"SendButton\"") &&
-              composer.Contains("x:Name=\"StopButton\"") &&
+              !composer.Contains("x:Name=\"StopButton\"") &&
               composer.IndexOf("x:Name=\"InputBox\"", StringComparison.Ordinal) <
               composer.IndexOf("x:Name=\"SendButton\"", StringComparison.Ordinal),
             "composer: Send/Stop inside the input frame");
@@ -147,7 +147,7 @@ internal static class TemplatesComposerTests
               inputTag.Contains("BorderThickness=\"0\""),
             "composer: input spans full frame width, no side column");
         check(composer.Contains("x:Name=\"SendButton\" Grid.Column=\"2\"") &&
-              composer.Contains("x:Name=\"StopButton\" Grid.Column=\"2\"") &&
+              !composer.Contains("StopButton") &&
               !chatXaml.Contains("Orientation=\"Vertical\" VerticalAlignment=\"Bottom\""),
             "composer: Send at frame bottom-end (right LTR, left RTL)");
         check(composer.Contains("x:Name=\"AttachMenuButton\"") &&
@@ -167,8 +167,7 @@ internal static class TemplatesComposerTests
             "composer: Enter sends, Shift+Enter newline");
         check(composer.Contains(
                   "AutomationProperties.Name=\"{DynamicResource S.Chat.Send}\"") &&
-              composer.Contains(
-                  "AutomationProperties.Name=\"{DynamicResource S.Chat.Stop}\"") &&
+              !composer.Contains("S.Chat.Stop") &&
               composer.Contains("OMNIX.AttachMenuButton") &&
               composer.Contains("OMNIX.AgentMode"),
             "composer: localized a11y labels, automation ids kept");

@@ -69,7 +69,7 @@ function Registry-Fingerprint([string]$path){
             $p=Get-ItemProperty -Path $key.PSPath -ErrorAction Stop
             $names=@($p.PSObject.Properties|Where-Object{$_.Name -notin @('PSPath','PSParentPath','PSChildName','PSDrive','PSProvider')}|Select-Object -ExpandProperty Name|Sort-Object)
             foreach($name in $names){$lines.Add('V|'+$key.Name+'|'+$name+'|'+(Stable-Value $p.$name))}
-        }catch{}
+        }catch{$lines.Add('E|'+[string]$key.Name+'|unreadable')}
     }
     return [pscustomobject]@{Exists=$true;Sha256=(Text-Hash ([string]::Join("`n",$lines)));EntryCount=$lines.Count}
 }
@@ -108,14 +108,44 @@ function Resolve-Manifest([string]$value){
     }catch{return $null}
 }
 function Registrations {
+    # Canonical versionless key is the registration the installer
+    # writes; legacy 16.0/15.0 keys are removed by it. Enumerating
+    # only the legacy paths made Baseline/AfterRepair fail on a
+    # healthy install and AfterUninstall pass vacuously even when
+    # the canonical key survived.
     $rows=@()
-    foreach($version in @('16.0','15.0')){
-        foreach($officeHostName in @('Excel','Word','PowerPoint')){
-            $path="HKCU:\Software\Microsoft\Office\$version\$officeHostName\Addins\OMNIX"
+    foreach($officeHostName in @('Excel','Word','PowerPoint')){
+        foreach($version in @('canonical','16.0','15.0')){
+            $path=if($version -eq 'canonical'){"HKCU:\Software\Microsoft\Office\$officeHostName\Addins\OMNIX"}else{"HKCU:\Software\Microsoft\Office\$version\$officeHostName\Addins\OMNIX"}
             if(Test-Path $path){
-                $p=Get-ItemProperty -Path $path
-                $m=Resolve-Manifest ([string]$p.Manifest)
-                $rows += [ordered]@{Version=$version;Host=$officeHostName;Exists=$true;LoadBehavior=[int]$p.LoadBehavior;ManifestExists=[bool]($m -and (Test-Path -LiteralPath $m -PathType Leaf));FriendlyName=[string]$p.FriendlyName}
+                # Partial key (missing/non-DWORD value) is exactly
+                # the state this evidence exists to catch: record
+                # it, never crash StrictMode/cast with no report.
+                $p=Get-ItemProperty -Path $path -ErrorAction Stop
+                $get={param($n) if($null -ne $p.PSObject.Properties[$n]){$p.$n}else{$null}}
+                $lb=& $get 'LoadBehavior'
+                $m=Resolve-Manifest ([string](& $get 'Manifest'))
+                $rows += [ordered]@{Version=$version;Host=$officeHostName;Exists=$true;LoadBehavior=if($lb -is [int]){$lb}else{-1};ManifestExists=[bool]($m -and (Test-Path -LiteralPath $m -PathType Leaf));FriendlyName=[string](& $get 'FriendlyName')}
+            }
+        }
+    }
+    # Duplicate OMNIX.* keys (dual deployment) in canonical,
+    # legacy, WOW and HKLM roots: AfterUninstall passed with
+    # them present when only the exact OMNIX key was enumerated.
+    foreach($officeHostName in @('Excel','Word','PowerPoint')){
+        foreach($root in @(
+            "HKCU:\Software\Microsoft\Office\$officeHostName\Addins",
+            "HKCU:\Software\Microsoft\Office\16.0\$officeHostName\Addins",
+            "HKCU:\Software\Microsoft\Office\15.0\$officeHostName\Addins",
+            "HKCU:\Software\WOW6432Node\Microsoft\Office\$officeHostName\Addins",
+            "HKLM:\SOFTWARE\Microsoft\Office\$officeHostName\Addins",
+            "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Office\$officeHostName\Addins")){
+            if(-not(Test-Path $root)){continue}
+            foreach($child in @(Get-ChildItem -Path $root -ErrorAction Stop)){
+                $name=[string]$child.PSChildName
+                if($name -eq 'OMNIX' -and $root -notlike '*WOW6432Node*' -and $root -notlike 'HKLM:*'){continue}
+                if(-not $name.StartsWith('OMNIX',[StringComparison]::OrdinalIgnoreCase)){continue}
+                $rows += [ordered]@{Version='duplicate:'+$root+'\'+$name;Host=$officeHostName;Exists=$true;LoadBehavior=-1;ManifestExists=$false;FriendlyName=''}
             }
         }
     }
@@ -125,7 +155,8 @@ function Registration-Errors($rows){
     $errors=New-Object System.Collections.Generic.List[string]
     foreach($officeHostName in @('Excel','Word','PowerPoint')){
         $r=@($rows|Where-Object{$_.Host -eq $officeHostName -and $_.Exists})
-        if($r.Count -lt 1){$errors.Add("OMNIX registration missing for $officeHostName.");continue}
+        if(@($r|Where-Object{$_.Version -eq 'canonical'}).Count -lt 1){$errors.Add("OMNIX canonical registration missing for $officeHostName.");continue}
+        foreach($legacy in @($r|Where-Object{$_.Version -ne 'canonical'})){$errors.Add("$officeHostName/$($legacy.Version) legacy/duplicate registration present; installer removes it.")}
         foreach($x in $r){
             if([int]$x.LoadBehavior -ne 3){$errors.Add("$officeHostName/$($x.Version) LoadBehavior is not 3.")}
             if(-not[bool]$x.ManifestExists){$errors.Add("$officeHostName/$($x.Version) manifest target is missing.")}
@@ -138,19 +169,28 @@ function Registration-Errors($rows){
 function Maintenance-Task-Snapshot {
     try {
         Import-Module ScheduledTasks -ErrorAction Stop
-        $task=Get-ScheduledTask -TaskName $MaintenanceTaskName -ErrorAction SilentlyContinue
+        # Query failure is not absence: SilentlyContinue made
+        # AfterUninstall pass while the task survived.
+        $task=$null
+        try{$task=Get-ScheduledTask -TaskName $MaintenanceTaskName -TaskPath '\' -ErrorAction Stop}
+        catch{
+            if($_.FullyQualifiedErrorId -notmatch 'CmdletizationQuery_NotFound' -and
+               $_.Exception.Message -notmatch 'No MSFT_ScheduledTask objects found'){throw}
+        }
         if($null -eq $task){return [ordered]@{Present=$false;Limited=$false;CurrentUser=$false;LogonTrigger=$false;ActionBoundToInstalledScanner=$false}}
         $currentUser=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name
         $actionText=(@($task.Actions|ForEach-Object{([string]$_.Execute)+' '+([string]$_.Arguments)}) -join ' ')
         return [ordered]@{
             Present=$true
-            Limited=([string]$task.Principal.RunLevel -ne 'Highest')
+            Limited=([string]$task.Principal.RunLevel -eq 'Limited')
             CurrentUser=[string]::Equals([string]$task.Principal.UserId,$currentUser,[StringComparison]::OrdinalIgnoreCase)
-            LogonTrigger=(@($task.Triggers|Where-Object{$_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger'}).Count -gt 0)
+            LogonTrigger=(@($task.Triggers|Where-Object{$_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' -and [bool]$_.Enabled -and [string]::Equals([string]$_.UserId,$currentUser,[StringComparison]::OrdinalIgnoreCase)}).Count -gt 0)
             ActionBoundToInstalledScanner=(($actionText -match [Regex]::Escape('office-registration-maintenance.ps1')) -and ($actionText -match [Regex]::Escape($InstallDir)))
         }
     }catch{
-        return [ordered]@{Present=$false;Limited=$false;CurrentUser=$false;LogonTrigger=$false;ActionBoundToInstalledScanner=$false}
+        # Fail closed: an unreadable task state is Present=unknown
+        # evidence, never a clean AfterUninstall pass.
+        return [ordered]@{Present=$true;Limited=$false;CurrentUser=$false;LogonTrigger=$false;ActionBoundToInstalledScanner=$false;QueryError=$_.Exception.Message}
     }
 }
 function Maintenance-Task-Errors($snapshot,[bool]$ShouldExist){

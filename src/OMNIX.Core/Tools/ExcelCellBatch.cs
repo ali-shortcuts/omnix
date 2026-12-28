@@ -16,19 +16,26 @@ namespace OMNIX.Core.Tools
         public object[,] Values { get; private set; }
         public int Count { get { return Values.GetLength(0); } }
 
+        // JSON null is absent, exactly as ValidatePlan reads it:
+        // {"formula":null,"date":...} crashed here (null token is
+        // not C# null) and {"date":null} on a formula cell forced
+        // a date format onto its numeric result.
+        private static bool Has(JToken cell,string key)
+        { return cell[key]!=null && cell[key].Type!=JTokenType.Null; }
+
         private static string Format(JToken token)
         {
             if(token.Type==JTokenType.String) return "@";
             var cell=token as JObject;
             if(cell==null) return "General";
             string format=(string)cell["numberFormat"];
-            return string.IsNullOrWhiteSpace(format)?cell["date"]!=null?"yyyy-mm-dd":"General":format;
+            return string.IsNullOrWhiteSpace(format)?Has(cell,"date")?"yyyy-mm-dd":"General":format;
         }
         private static string Kind(JToken token)
         {
             if(token.Type==JTokenType.String) return "text";
             var cell=token as JObject;
-            if(cell!=null) return cell["formula"]!=null?"formula":"date";
+            if(cell!=null) return Has(cell,"formula")?"formula":"date";
             return "value"; // number/bool/null share General semantics
         }
         private static object Value(JToken token)
@@ -40,8 +47,11 @@ namespace OMNIX.Core.Tools
             {
                 // ValidatePlan tolerates leading space before '='; Excel
                 // would store " =SUM(..)" as text, so trim before writing.
-                if(token["formula"]!=null) return ((string)token["formula"]).Trim();
-                return DateTime.ParseExact((string)token["date"],"yyyy-MM-dd",CultureInfo.InvariantCulture).ToOADate();
+                if(Has(token,"formula")) return ((string)token["formula"]).Trim();
+                DateTime date=DateTime.ParseExact((string)token["date"],"yyyy-MM-dd",CultureInfo.InvariantCulture);
+                // Shared Excel-serial correction (Jan/Feb 1900);
+                // ValidatePlan rejects pre-1900 dates.
+                return ExcelSerialDate.ToSerial(date);
             }
             return Convert.ToDouble(token,CultureInfo.InvariantCulture);
         }
@@ -55,7 +65,7 @@ namespace OMNIX.Core.Tools
                 for(int row=0;row<rows.Count;)
                 {
                     JToken first=rows[row][column]; string format=Format(first);
-                    bool formula=first is JObject && first["formula"]!=null;
+                    bool formula=first is JObject && Has(first,"formula");
                     int end=row+1;
                     // Kind must agree too, not just format: a date object
                     // with numberFormat "@" grouped with literal text
@@ -98,6 +108,11 @@ namespace OMNIX.Core.Tools
                         string formula=MatrixCell(formulas,row,batch.Column,rows.Count,columns) as string;
                         if(string.IsNullOrWhiteSpace(formula) || !formula.StartsWith("=",StringComparison.Ordinal))
                             throw new InvalidOperationException("Formula read-back is not a real formula.");
+                        // A formula that computes to an Excel error
+                        // (#DIV/0!, #REF!, …) is not a verified
+                        // success: Value2 carries the typed CVErr code.
+                        if(Context.ExcelCapabilityPlan.IsExcelErrorValue(actual))
+                            throw new InvalidOperationException("Formula result is an Excel error at data row "+(row+1)+", column "+(batch.Column+1)+"; the build is not verified.");
                         // Native acceptance separately verifies exact references and computed results.
                     }
                     else

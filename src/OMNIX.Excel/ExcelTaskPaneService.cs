@@ -12,7 +12,7 @@ namespace OMNIX.Excel
     /// Per-window task pane management for Excel (spec Section 5):
     /// every open workbook window gets its OWN pane + its own chat/context.
     /// Docked RIGHT (msoCTPDockPositionRight), responsive default width
-    /// (560 DIP, host/DPI aware; see OMNIX.Core.Ui.TaskPaneWidth),
+    /// (420 DIP, host/DPI aware; see OMNIX.Core.Ui.TaskPaneWidth),
     /// user-resizable with the chosen width remembered across sessions.
     /// </summary>
     public sealed class ExcelTaskPaneService
@@ -21,6 +21,7 @@ namespace OMNIX.Excel
         private readonly IHostAdapter _adapter;
         private readonly Dictionary<IntPtr, CustomTaskPane> _panes = new Dictionary<IntPtr, CustomTaskPane>();
         private readonly Dictionary<IntPtr, WorkspaceController> _controllers = new Dictionary<IntPtr, WorkspaceController>();
+        private readonly Dictionary<IntPtr, TaskPaneWidthHost.ResizeTracker> _widthTrackers = new Dictionary<IntPtr, TaskPaneWidthHost.ResizeTracker>();
         private bool _disposed;
         private bool _attached;
         private int _startupTicks;
@@ -37,6 +38,11 @@ namespace OMNIX.Excel
         public void AttachEvents()
         {
             if (_disposed || _attached) return;
+            // Re-attach after a detach must get a fresh startup
+            // window: without this, _startupTicks stays past the
+            // bound and the timer stops on its first tick, so the
+            // already-active window never gets its automatic pane.
+            _startupTicks = 0;
             try
             {
                 _addIn.Application.WindowActivate += OnWindowActivate;
@@ -212,6 +218,14 @@ namespace OMNIX.Excel
 
             object window = ownerWindow ?? ActiveWindowObject();
             if (window == null) return null;
+            // No explicit owner: the pane would be bound to whatever
+            // window is active NOW but stored under `key`. If the
+            // user switched windows since `key` was captured (stale
+            // pane recreation, activation race), that attaches the
+            // pane to the wrong document window. Fail cleanly; the
+            // next activation/ribbon click retries with a fresh key.
+            if (ownerWindow == null && ActiveWindowKey() != key)
+                return null;
 
             // Ribbon can precede startup: never build a controller on a
             // null shared history.
@@ -237,8 +251,8 @@ namespace OMNIX.Excel
                 // a blank caption made CustomTaskPanes.Add fail /
                 // the pane never appear in Excel 2024. Ali wants no
                 // OMNIX label visible, so the caption is the
-                // localized Chat word (Chat / چت) from the saved UI
-                // language — non-empty, so the pane still opens.
+                // minimal non-empty mark from PaneCaption() —
+                // non-empty, so the pane still opens.
                 RuntimeDiagnosticJournal.Event("pane_create_start", null,
                     "start", null, null, "host=Excel");
                 try
@@ -258,11 +272,19 @@ namespace OMNIX.Excel
                 }
                 RuntimeDiagnosticJournal.Event("pane_create_ok", null,
                     "created", null, null, "host=Excel");
-                pane.DockPosition = SavedDockPosition();
-                // Saved user width, else the responsive 560 DIP default,
+                pane.DockPositionRestrict = Microsoft.Office.Core.MsoCTPDockPositionRestrict.msoCTPDockPositionRestrictNone;
+                    pane.DockPosition = SavedDockPosition();
+                // Saved user width, else the responsive 420 DIP default,
                 // clamped to this host window and scaled for its DPI.
                 initialWidthPx = TaskPaneWidthHost.InitialWidthPx(hostControl, (IntPtr)key);
+                // initialWidthPx is already device pixels (saved DIP
+                // or the 420 DIP default, DPI-scaled and host-clamped
+                // by TaskPaneWidthHost). Capping it at DefaultWidthDip
+                // mixed units: a saved width over 420 DIP was never
+                // restored, and at 150% DPI the pane opened at
+                // 420px = 280 DIP instead of the intended 420 DIP.
                 try { pane.Width = initialWidthPx; } catch { }
+                    try { if (pane.DockPosition == Microsoft.Office.Core.MsoCTPDockPosition.msoCTPDockPositionFloating) pane.Height = 640; } catch { }
                 pane.VisibleChanged += OnPaneVisibleChanged;
                 if (hostControl.IsDisposed)
                 {
@@ -303,7 +325,7 @@ namespace OMNIX.Excel
             CustomTaskPane capturedPane = pane;
             // Clamp live resizes to the host window and remember the
             // user's chosen width (shared settings, all three hosts).
-            TaskPaneWidthHost.TrackResize(hostControl, (IntPtr)key,
+            _widthTrackers[key] = TaskPaneWidthHost.TrackResize(hostControl, (IntPtr)key,
                 delegate { return capturedPane.Width; },
                 delegate(int widthPx) { capturedPane.Width = widthPx; },
                 initialWidthPx);
@@ -350,6 +372,18 @@ namespace OMNIX.Excel
             catch { }
         }
 
+        private static void ClearSavedWidth()
+        {
+            try
+            {
+                var settings = OMNIX.Core.Settings.SettingsManager.Instance;
+                if (settings.Settings.TaskPaneWidthDip == 0) return;
+                settings.Settings.TaskPaneWidthDip = 0;
+                settings.QueueSave();
+            }
+            catch { }
+        }
+
         // Apply an in-pane Close/dock request through the supported
         // CustomTaskPane surface only. Close sets Visible=false, the
         // exact path the Office X button takes (VisibleChanged ->
@@ -367,19 +401,79 @@ namespace OMNIX.Excel
                     case PaneChromeAction.Close:
                         pane.Visible = false;
                         break;
+                    // Persist only AFTER the COM apply succeeds:
+                    // persisting first left settings claiming a dock
+                    // the pane never took when the set threw, and the
+                    // next open then forced that phantom dock.
                     case PaneChromeAction.DockRight:
-                        PersistDock("Right");
                         pane.DockPosition = Microsoft.Office.Core.MsoCTPDockPosition.msoCTPDockPositionRight;
+                        PersistDock("Right");
                         pane.Visible = true;
                         break;
                     case PaneChromeAction.DockLeft:
-                        PersistDock("Left");
                         pane.DockPosition = Microsoft.Office.Core.MsoCTPDockPosition.msoCTPDockPositionLeft;
+                        PersistDock("Left");
                         pane.Visible = true;
                         break;
+                    case PaneChromeAction.ResetDefault:
+                        {
+                            pane.DockPositionRestrict = Microsoft.Office.Core.MsoCTPDockPositionRestrict.msoCTPDockPositionRestrictNone;
+                            pane.DockPosition = Microsoft.Office.Core.MsoCTPDockPosition.msoCTPDockPositionRight;
+                            PersistDock("Right");
+                            // A reset that keeps the saved width is not a
+                            // reset: the next pane creation restored the
+                            // old width. Clear it first (0 = responsive
+                            // default) so InitialWidthPx resolves the
+                            // same host-clamped, DPI-scaled device-pixel
+                            // default a fresh pane gets — not raw
+                            // DIP-as-pixels, and not an unclamped width
+                            // on a narrow host window.
+                            ClearSavedWidth();
+                            int resetWidthPx = TaskPaneWidthHost.InitialWidthPx(
+                                pane.Control as TaskPaneHostControl,
+                                (IntPtr)key);
+                            // Re-baseline the resize tracker BEFORE
+                            // applying the width: the SizeChanged this
+                            // raises may arrive synchronously or long
+                            // after this handler returns, and either way
+                            // it is programmatic — without the new
+                            // baseline the tracker persisted the reset
+                            // width straight back as a user choice,
+                            // undoing the clear above.
+                            TaskPaneWidthHost.ResizeTracker tracker;
+                            if (!_widthTrackers.TryGetValue(key, out tracker))
+                                tracker = null;
+                            if (tracker != null)
+                                tracker.ResetBaseline(resetWidthPx);
+                            try { pane.Width = resetWidthPx; } catch { }
+                            try
+                            {
+                                pane.Visible = true;
+                            }
+                            finally
+                            {
+                                // Runs even when Visible throws: a
+                                // failed show must not leave the reset
+                                // half-persisted. Re-baseline on the
+                                // pane's ACTUAL width (the assign may
+                                // have failed or Office adjusted it, so
+                                // a late SizeChanged at that width is
+                                // still recognised as programmatic),
+                                // then clear again in case a synchronous
+                                // SizeChanged already persisted.
+                                try
+                                {
+                                    if (tracker != null)
+                                        tracker.ResetBaseline(pane.Width);
+                                }
+                                catch { }
+                                ClearSavedWidth();
+                            }
+                        }
+                        break;
                     case PaneChromeAction.Float:
-                        PersistDock("Floating");
                         pane.DockPosition = Microsoft.Office.Core.MsoCTPDockPosition.msoCTPDockPositionFloating;
+                        PersistDock("Floating");
                         pane.Visible = true;
                         break;
                 }
@@ -439,6 +533,16 @@ namespace OMNIX.Excel
 
                 try { pane.VisibleChanged -= OnPaneVisibleChanged; } catch { }
                 _panes.Remove(key);
+                _widthTrackers.Remove(key);
+                // Also remove from the VSTO collection: dropping only
+                // our dictionary entry left the stale pane (and its
+                // host control) orphaned in CustomTaskPanes forever —
+                // DisposeAll iterates _panes, so it never cleaned
+                // these up, and every stale-pane recreation leaked
+                // another one. Removal may dispose the host control,
+                // whose Disposed handler re-enters ReleaseWindow and
+                // returns early (key already gone, expectedPane set).
+                try { _addIn.CustomTaskPanes.Remove(pane); } catch { }
             }
             else if (expectedPane != null)
             {
@@ -486,14 +590,33 @@ namespace OMNIX.Excel
                     }
                     // Office can restore a floating/centered pane on
                     // first open; re-assert the arranged dock (default
-                    // right) before showing, every time.
-                    try { pane.DockPosition = SavedDockPosition(); } catch { }
+                    // right) before showing — but only on mismatch:
+                    // an unconditional set on every show can reset a
+                    // floating pane's arranged position/size even
+                    // when it is already exactly where it belongs.
+                    try
+                    {
+                        if (pane.DockPosition != SavedDockPosition())
+                        {
+                            pane.DockPositionRestrict = Microsoft.Office.Core.MsoCTPDockPositionRestrict.msoCTPDockPositionRestrictNone;
+                            pane.DockPosition = SavedDockPosition();
+                        }
+                    }
+                    catch { }
                     pane.Visible = true;
                     try
                     {
+                        // Braces matter: without them the DockPosition
+                        // set ran unconditionally on every show, even
+                        // when already correctly docked — a redundant
+                        // COM set that can reset a floating pane's
+                        // position/size the user arranged.
                         if (pane.Visible &&
                             pane.DockPosition != SavedDockPosition())
+                        {
+                            pane.DockPositionRestrict = Microsoft.Office.Core.MsoCTPDockPositionRestrict.msoCTPDockPositionRestrictNone;
                             pane.DockPosition = SavedDockPosition();
+                        }
                     }
                     catch { }
                     if (pane.Visible)
@@ -558,14 +681,18 @@ namespace OMNIX.Excel
             try { DetachEvents(); }
             catch (Exception ex) { Logger.Error("ui", "Detach during DisposeAll failed", ex); }
 
-            foreach (var controller in _controllers.Values)
+            // Snapshots: a controller/pane teardown callback that
+            // re-enters ReleaseWindow would otherwise mutate the
+            // dictionary mid-foreach and throw out of DisposeAll,
+            // skipping pane removal entirely.
+            foreach (var controller in new List<WorkspaceController>(_controllers.Values))
             {
                 try { if (controller != null) controller.Dispose(); }
                 catch (Exception ex) { Logger.Error("ui", "Controller dispose failed", ex); }
             }
             _controllers.Clear();
 
-            foreach (var pane in _panes.Values)
+            foreach (var pane in new List<CustomTaskPane>(_panes.Values))
             {
                 if (pane == null) continue;
                 try { pane.VisibleChanged -= OnPaneVisibleChanged; } catch { }
@@ -573,6 +700,7 @@ namespace OMNIX.Excel
                 catch (Exception ex) { Logger.Error("ui", "Task pane removal failed", ex); }
             }
             _panes.Clear();
+            _widthTrackers.Clear();
             Logger.Startup("ExcelTaskPaneService disposed all panes/controllers");
         }
     }

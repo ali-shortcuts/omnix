@@ -25,6 +25,11 @@ namespace OMNIX.Core.Agent.Database
         public string Address;   // A1 notation, may be null (e.g. Untouched)
         public string TextFa;
         public string TextEn;
+        // Formula CELLS this entry writes (a formula column is
+        // filled down the whole capacity, a totals row carries
+        // one formula per total field): the summary count must
+        // not understate the build as entry count.
+        public int FormulaCells;
 
         public string Text(bool persian) { return persian ? TextFa : TextEn; }
 
@@ -66,7 +71,7 @@ namespace OMNIX.Core.Agent.Database
         {
             var diff = new BuildPreviewDiff();
             if (spec == null || plan == null) return diff;
-            int dataEnd = DatabaseCompiler.DataStartRow + spec.Capacity - 1;
+            int dataEnd = DatabaseCompiler.DataEndFor(spec);
 
             foreach (string sheet in plan.Sheets)
                 diff.Entries.Add(new PreviewDiffEntry
@@ -107,6 +112,7 @@ namespace OMNIX.Core.Agent.Database
                         diff.Entries.Add(new PreviewDiffEntry
                         {
                             Kind = PreviewDiffKind.FormulaColumn,
+                            FormulaCells = dataEnd - DatabaseCompiler.DataStartRow + 1,
                             Sheet = entity.Sheet,
                             Address = address,
                             TextFa = "فرمول خودکار «" + field.Label + "» در «" + entity.Sheet + "» " +
@@ -176,9 +182,15 @@ namespace OMNIX.Core.Agent.Database
             {
                 string label = stage.Args != null && stage.Args["value"] != null
                     ? stage.Args["value"].ToString() : "";
+                string totalsPrefix = "ds-totals-" +
+                    stage.Id.Substring("ds-totals-label-".Length) +
+                    "-";
                 diff.Entries.Add(new PreviewDiffEntry
                 {
                     Kind = PreviewDiffKind.TotalsRow,
+                    FormulaCells = Math.Max(1, plan.Stages.Count(
+                        st => st.Id != null &&
+                              st.Id.StartsWith(totalsPrefix))),
                     Sheet = stage.RevealSheet,
                     Address = stage.RevealAddress,
                     TextFa = "ردیف «" + label + "» زیر جدول «" + stage.RevealSheet +
@@ -200,6 +212,7 @@ namespace OMNIX.Core.Agent.Database
                     diff.Entries.Add(new PreviewDiffEntry
                     {
                         Kind = PreviewDiffKind.SummaryMetric,
+                        FormulaCells = 1,
                         Sheet = spec.Summary.Sheet,
                         Address = cell,
                         TextFa = "«" + metric.Label + "» در «" + spec.Summary.Sheet + "» " + cell +
@@ -257,9 +270,7 @@ namespace OMNIX.Core.Agent.Database
         {
             get
             {
-                return CountOf(PreviewDiffKind.FormulaColumn) +
-                       CountOf(PreviewDiffKind.SummaryMetric) +
-                       CountOf(PreviewDiffKind.TotalsRow);
+                return Entries.Sum(e => e.FormulaCells);
             }
         }
 

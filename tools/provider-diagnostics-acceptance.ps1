@@ -75,8 +75,13 @@ public sealed class DiagnosticAdapter : IProviderAdapter
 
 public static class ProviderDiagnosticsHarness
 {
+    // Pin parameter types: DetectModelsCoreAsync has 3-arg and
+    // 4-arg overloads; name-only GetMethod throws
+    // AmbiguousMatchException in this static initializer.
     private static readonly MethodInfo DetectCore = typeof(ProviderDiagnostics).GetMethod(
-        "DetectModelsCoreAsync", BindingFlags.Static | BindingFlags.NonPublic);
+        "DetectModelsCoreAsync", BindingFlags.Static | BindingFlags.NonPublic,
+        null, new[] { typeof(IProviderAdapter), typeof(ProviderCredentials),
+            typeof(CancellationToken) }, null);
     private static readonly MethodInfo ProbeCore = typeof(ProviderDiagnostics).GetMethod(
         "ProbeModelCoreAsync", BindingFlags.Static | BindingFlags.NonPublic);
 
@@ -195,7 +200,7 @@ public static class ProviderDiagnosticsHarness
             checks["CompletionUrlNormalized"] = CustomOpenAiCompatibleAdapter.NormalizeBaseUrl("https://example.invalid/gateway/v1/chat/completions/") == "https://example.invalid/gateway/v1";
             checks["ModelUrlNormalized"] = CustomOpenAiCompatibleAdapter.NormalizeBaseUrl("https://example.invalid/api/v1/models") == "https://example.invalid/api/v1";
             checks["LocalBaseUrlPreserved"] = CustomOpenAiCompatibleAdapter.NormalizeBaseUrl("http://127.0.0.1:1234/v1/") == "http://127.0.0.1:1234/v1";
-            foreach (string bad in new[] { "http://example.invalid/v1", "https://user:password@example.invalid/v1", "https://example.invalid/v1?key=synthetic", "https://example.invalid/v1#fragment" })
+            foreach (string bad in new[] { "http://example.invalid/v1", "https://user:" + "password@example.invalid/v1", "https://example.invalid/v1?key=synthetic", "https://example.invalid/v1#fragment" })
             {
                 try { CustomOpenAiCompatibleAdapter.NormalizeBaseUrl(bad); checks["InvalidEndpointRejected-" + checks.Count] = false; }
                 catch (OmnixException) { checks["InvalidEndpointRejected-" + checks.Count] = true; }

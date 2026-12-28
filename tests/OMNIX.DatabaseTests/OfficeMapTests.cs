@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 using OMNIX.Core.Context;
 using OMNIX.Core.Tools;
 
-// Office-map guard tests (v0.1): the Ribbon map is the model's governed
+// Office-map guard tests (v0.2): the Ribbon map is the model's governed
 // exact-tab access surface. Pins: every mapped wiring id is a registered
 // capability for that host, every registered capability is wired to a
 // mapped control (323 = 161/83/79, no dead and no missing), status/wiring

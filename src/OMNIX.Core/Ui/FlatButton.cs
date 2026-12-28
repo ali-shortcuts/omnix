@@ -66,11 +66,11 @@ namespace OMNIX.Core.Ui
             border.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
 
             var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
-            presenter.SetValue(ContentPresenter.HorizontalAlignmentProperty,
-                HorizontalAlignment.Center);
-            presenter.SetValue(ContentPresenter.VerticalAlignmentProperty,
-                VerticalAlignment.Center);
-            presenter.SetValue(ContentPresenter.RecognizesAccessKeyProperty, true);
+            presenter.SetBinding(ContentPresenter.HorizontalAlignmentProperty,
+                new Binding("HorizontalContentAlignment") { RelativeSource = RelativeSource.TemplatedParent });
+            presenter.SetBinding(ContentPresenter.VerticalAlignmentProperty,
+                new Binding("VerticalContentAlignment") { RelativeSource = RelativeSource.TemplatedParent });
+            presenter.SetValue(ContentPresenter.RecognizesAccessKeyProperty, false); // literal text: '_' in model/chat names must display, not become an access key
             border.AppendChild(presenter);
 
             var focusRing = new FrameworkElementFactory(typeof(Border), "focusRing");
@@ -88,12 +88,12 @@ namespace OMNIX.Core.Ui
             var template = new ControlTemplate(typeof(Button)) { VisualTree = root };
 
             var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-            hover.Setters.Add(new Setter(UIElement.OpacityProperty, 0.85, "bd"));
+            hover.Setters.Add(new Setter(UIElement.OpacityProperty, 0.92, "bd"));
             template.Triggers.Add(hover);
 
             var pressed = new Trigger
             { Property = System.Windows.Controls.Primitives.ButtonBase.IsPressedProperty, Value = true };
-            pressed.Setters.Add(new Setter(UIElement.OpacityProperty, 0.7, "bd"));
+            pressed.Setters.Add(new Setter(UIElement.OpacityProperty, 0.9, "bd"));
             template.Triggers.Add(pressed);
 
             var focused = new Trigger { Property = UIElement.IsKeyboardFocusedProperty, Value = true };

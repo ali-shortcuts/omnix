@@ -33,6 +33,7 @@ namespace OMNIX.Core.Ui
 
         /// <summary>Undock the pane into a floating window.</summary>
         Float = 3,
+        ResetDefault = 4,
     }
 
     /// <summary>
@@ -54,6 +55,7 @@ namespace OMNIX.Core.Ui
             PaneChromeAction.DockRight,
             PaneChromeAction.DockLeft,
             PaneChromeAction.Float,
+            PaneChromeAction.ResetDefault,
         };
 
         /// <summary>Localization key for an action's menu label.</summary>
@@ -65,6 +67,7 @@ namespace OMNIX.Core.Ui
                 case PaneChromeAction.DockRight: return "S.Pane.DockRight";
                 case PaneChromeAction.DockLeft: return "S.Pane.DockLeft";
                 case PaneChromeAction.Float: return "S.Pane.Float";
+                case PaneChromeAction.ResetDefault: return "S.Pane.Default";
                 default: return MenuKey;
             }
         }

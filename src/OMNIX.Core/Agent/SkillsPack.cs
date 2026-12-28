@@ -40,9 +40,27 @@ namespace OMNIX.Core.Agent
         {
             get
             {
-                var parts = (Version ?? "0.0").Split('.');
-                return parts.Length >= 2 ? parts[0] + "." + parts[1] : Version;
+                // Always exactly two numbers (Ali's version
+                // rule), even for a hand-built pack: "" and
+                // "1" used to display verbatim, "01.02" kept
+                // its leading zeros and "1.2-beta" leaked the
+                // suffix into the second number.
+                var parts = (Version ?? "").Trim()
+                    .Split('+')[0].Split('-')[0].Split('.');
+                return DisplayPart(parts, 0) + "." +
+                       DisplayPart(parts, 1);
             }
+        }
+
+        private static string DisplayPart(string[] parts, int index)
+        {
+            if (index >= parts.Length) return "0";
+            string part = parts[index].Trim().TrimStart('0');
+            if (part.Length == 0)
+                return parts[index].Trim().Length == 0 ? "0" : "0";
+            foreach (char c in part)
+                if (c < '0' || c > '9') return "0";
+            return part;
         }
         public SkillHost Host;
         public string TitleEn;
@@ -68,7 +86,10 @@ namespace OMNIX.Core.Agent
         {
             var pa = (a ?? "").Split('.');
             var pb = (b ?? "").Split('.');
-            for (int i = 0; i < 3; i++)
+            // Every part orders, not just the first three:
+            // "1.2.3.9" read equal to "1.2.3.4" and lost
+            // override precedence.
+            for (int i = 0; i < Math.Max(pa.Length, pb.Length); i++)
             {
                 int cmp = ComparePart(
                     i < pa.Length ? pa[i] : "0",
@@ -90,8 +111,11 @@ namespace OMNIX.Core.Agent
         // override precedence in SkillLoader.Merge.
         private static int ComparePart(string a, string b)
         {
-            string x = (a ?? "").Trim().TrimStart('0');
-            string y = (b ?? "").Trim().TrimStart('0');
+            // Localized digits map to ASCII first: char.IsDigit
+            // accepts them but ordinal comparison ordered
+            // the Persian two above ASCII three.
+            string x = MapDigits(a).Trim().TrimStart('0');
+            string y = MapDigits(b).Trim().TrimStart('0');
             bool xDigits = x.Length > 0 && x.All(char.IsDigit);
             bool yDigits = y.Length > 0 && y.All(char.IsDigit);
             if (xDigits && yDigits)
@@ -99,7 +123,24 @@ namespace OMNIX.Core.Agent
                 if (x.Length != y.Length) return x.Length.CompareTo(y.Length);
                 return string.CompareOrdinal(x, y);
             }
-            return ParseInt(a).CompareTo(ParseInt(b));
+            return ParseInt(x).CompareTo(ParseInt(y));
+        }
+
+        private static string MapDigits(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            var chars = s.ToCharArray();
+            for (int i = 0; i < chars.Length; i++)
+            {
+                char c = chars[i];
+                if (c >= '\uFF10' && c <= '\uFF19')
+                    chars[i] = (char)('0' + (c - '\uFF10'));
+                else if (c >= '\u0660' && c <= '\u0669')
+                    chars[i] = (char)('0' + (c - '\u0660'));
+                else if (c >= '\u06F0' && c <= '\u06F9')
+                    chars[i] = (char)('0' + (c - '\u06F0'));
+            }
+            return new string(chars);
         }
     }
 
@@ -136,15 +177,37 @@ namespace OMNIX.Core.Agent
 
             var meta = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             bool closed = false;
+            string lastKey = null;
             for (; i < lines.Length; i++)
             {
                 string line = lines[i];
                 if (line.Trim() == "---") { closed = true; i++; break; }
+                // YAML block list under triggers/task_types:
+                //   triggers:
+                //     - دکان
+                //     - shop
+                // The items used to be tolerated as junk and the pack
+                // then failed with "missing triggers".
+                string trimmedLine = line.Trim();
+                if ((lastKey == "triggers" || lastKey == "task_types") &&
+                    trimmedLine.StartsWith("- ") && trimmedLine.Length > 2)
+                {
+                    string item = trimmedLine.Substring(2).Trim();
+                    string existing;
+                    meta[lastKey] = meta.TryGetValue(lastKey, out existing) &&
+                                    existing.Length > 0
+                        ? existing + ", " + item : item;
+                    continue;
+                }
                 int colon = line.IndexOf(':');
                 if (colon <= 0) continue; // tolerate junk lines in frontmatter
                 string key = line.Substring(0, colon).Trim();
                 string value = line.Substring(colon + 1).Trim().Trim('"', '\'');
-                if (key.Length > 0) meta[key] = value;
+                if (key.Length > 0)
+                {
+                    meta[key] = value;
+                    lastKey = key.ToLowerInvariant();
+                }
             }
             if (!closed) { error = "unterminated frontmatter"; return null; }
 
@@ -240,6 +303,12 @@ namespace OMNIX.Core.Agent
         private static string[] SplitList(string value)
         {
             if (string.IsNullOrWhiteSpace(value)) return new string[0];
+            // YAML flow list: triggers: [دکان, shop] — the brackets used
+            // to ride into the first/last trigger, which then never
+            // matched any request.
+            value = value.Trim();
+            if (value.StartsWith("[") && value.EndsWith("]") && value.Length >= 2)
+                value = value.Substring(1, value.Length - 2);
             // Persian authors separate lists with ، (and ؛), not only ',';
             // splitting on ',' alone produced one mega-trigger that could
             // never match. Dedupe on the normalized, space-free form so
@@ -247,7 +316,7 @@ namespace OMNIX.Core.Agent
             var seen = new HashSet<string>(StringComparer.Ordinal);
             var result = new List<string>();
             foreach (string item in value.Split(',', '،', '؛')
-                         .Select(s => s.Trim().Trim('"', '\''))
+                         .Select(s => s.Trim().Trim('[', ']').Trim().Trim('"', '\''))
                          .Where(s => s.Length > 0))
             {
                 string key = SkillSelector.NormalizeText(item);
@@ -269,10 +338,25 @@ namespace OMNIX.Core.Agent
                 // "## Instructions", "##\tInstructions" and the common
                 // authoring variant "## Instructions:" are one section;
                 // "### ..." stays content of the enclosing section.
-                if (trimmed.StartsWith("##") && trimmed.Length > 2 &&
-                    (trimmed[2] == ' ' || trimmed[2] == '\t'))
+                // "##Instructions" (no space, common in LLM-authored
+                // packs) and a single-# known section name count too —
+                // the whole pack used to be skipped as malformed. A
+                // single-# title heading stays ignored (not a known
+                // section name).
+                bool hashSection = trimmed.StartsWith("##") &&
+                    trimmed.Length > 2 && trimmed[2] != '#';
+                bool singleHashKnown = false;
+                if (!hashSection && trimmed.StartsWith("# ") &&
+                    trimmed.Length > 2)
                 {
-                    string name = trimmed.Substring(2).Trim()
+                    string candidate = trimmed.Substring(2).Trim()
+                        .TrimEnd(':').Trim().ToLowerInvariant();
+                    singleHashKnown = candidate == "instructions" ||
+                        candidate == "checks" || candidate == "examples";
+                }
+                if (hashSection || singleHashKnown)
+                {
+                    string name = trimmed.Substring(hashSection ? 2 : 1).Trim()
                         .TrimEnd(':').Trim().ToLowerInvariant();
                     if (name.Length == 0)
                     {
@@ -321,13 +405,21 @@ namespace OMNIX.Core.Agent
     {
         public const string ResourcePrefix = "OMNIX.Skills.";
 
+        // A junction/symlink planted inside the user skills folder must not
+        // pull markdown from elsewhere on disk into the prompt: user packs
+        // are files the user placed in this folder, not links out of it.
+        private static bool IsReparsePoint(string path)
+        {
+            try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
+            catch { return true; } // unreadable attributes: skip, never follow
+        }
+
         public static string UserSkillsDir
         {
             get
             {
-                string appData = Environment.GetFolderPath(
-                    Environment.SpecialFolder.ApplicationData);
-                return Path.Combine(appData, "OMNIX", "skills");
+                return Path.Combine(
+                    OMNIX.Core.Logging.OmnixDataPaths.RoamingOmnixDir, "skills");
             }
         }
 
@@ -396,14 +488,17 @@ namespace OMNIX.Core.Agent
             try {
                 if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return map;
                 foreach (string sub in Directory.GetDirectories(dir)) {
+                    if (IsReparsePoint(sub)) continue;
                     string refDir = Path.Combine(sub, "references");
-                    if (!Directory.Exists(refDir)) continue;
+                    if (!Directory.Exists(refDir) || IsReparsePoint(refDir)) continue;
                     string id = Path.GetFileName(sub);
                     var refs = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
                     foreach (string file in Directory.GetFiles(refDir, "*.md").OrderBy(f=>f,StringComparer.OrdinalIgnoreCase).Take(16)) {
+                        if (IsReparsePoint(file)) continue;
                         try {
                             if (new FileInfo(file).Length > SkillPackParser.MaxPackChars*3) continue;
-                            string text = File.ReadAllText(file);
+                            string text = Util.TextFileDecoder.Decode(File.ReadAllBytes(file));
+                            if (text == null) { Report(null, log, "skills: skipped undecodable reference "+file); continue; }
                             if (text.Length <= SkillPackParser.MaxPackChars)
                                 refs[Path.GetFileNameWithoutExtension(file)] = text;
                         } catch (Exception ex) { Report(null, log, "skills: skipped reference "+file+": "+ex.Message); }
@@ -419,6 +514,9 @@ namespace OMNIX.Core.Agent
         {
             if (packs==null) return;
             foreach (var pack in packs) {
+                // A hand-built pack with no id (or a null entry) must not
+                // throw out of loading; it simply gets no references.
+                if (pack==null || string.IsNullOrEmpty(pack.Id)) continue;
                 if (pack.References==null) pack.References=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var map in maps) {
                     Dictionary<string,string> refs;
@@ -443,11 +541,13 @@ namespace OMNIX.Core.Agent
             {
                 if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return texts;
                 var files = new List<string>();
-                files.AddRange(Directory.GetFiles(dir, "*.md"));
+                files.AddRange(Directory.GetFiles(dir, "*.md")
+                    .Where(f => !IsReparsePoint(f)));
                 foreach (string sub in Directory.GetDirectories(dir))
                 {
+                    if (IsReparsePoint(sub)) continue;
                     string skill = Path.Combine(sub, "SKILL.md");
-                    if (File.Exists(skill)) files.Add(skill);
+                    if (File.Exists(skill) && !IsReparsePoint(skill)) files.Add(skill);
                 }
                 long totalChars = 0;
                 foreach (string file in files.OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
@@ -473,7 +573,12 @@ namespace OMNIX.Core.Agent
                                 file + " (" + info.Length + " bytes)");
                             continue;
                         }
-                        string text = File.ReadAllText(file);
+                        string text = Util.TextFileDecoder.Decode(File.ReadAllBytes(file));
+                        if (text == null)
+                        {
+                            Report(null, log, "skills: skipped undecodable user pack " + file);
+                            continue;
+                        }
                         totalChars += text.Length;
                         texts.Add(new KeyValuePair<string, string>(file, text));
                     }

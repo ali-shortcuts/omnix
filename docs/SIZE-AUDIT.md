@@ -19,7 +19,7 @@ until Windows CI measures it.
 
 | Variant | File | VSTO Runtime behaviour |
 | --- | --- | --- |
-| **Lite** (default) | `OMNIX-Setup-<ver>-Lite.exe` | Not bundled. If — and only if — the runtime check fails during `PrepareToInstall`, Setup asks for consent (non-silent installs) and downloads `vstor_redist.exe` (~39.9 MB) from the same official Microsoft URL CI uses, via Inno `DownloadTemporaryFile`. CI pins the expected SHA-256 with `/DVstoSha256=<hex>` (bare: an ISCC `/D` value is stored as a raw string, so quoting it would make the quote characters part of the hash) (computed from CI's signature-verified copy); the downloaded file is additionally Authenticode-checked for a valid Microsoft signer via PowerShell before it is launched elevated (`runas`, as before). Declining, a download failure, a hash mismatch, or a signature failure aborts in `PrepareToInstall` — before any existing OMNIX installation is touched — with a message pointing to the Offline installer. Silent installs skip the consent prompt (the admin running `/SILENT` is the consent) but keep every verification and the same abort behaviour. |
+| **Lite** (default) | `OMNIX-Setup-<ver>-Lite.exe` | Not bundled. If — and only if — the runtime check fails during `PrepareToInstall`, Setup asks for consent (non-silent installs) and downloads `vstor_redist.exe` (~39.9 MB) from the same official Microsoft URL CI uses, via Inno `DownloadTemporaryFile`. CI pins the expected SHA-256 with `/DVstoSha256=<hex>` (bare: an ISCC `/D` value is stored as a raw string, so quoting it would make the quote characters part of the hash) (computed from CI's signature-verified copy); the downloaded file is additionally Authenticode-checked for a valid Microsoft signer via PowerShell before it is launched elevated (`runas`, as before). Declining, a download failure, a hash mismatch, or a signature failure aborts in `PrepareToInstall` — before any existing OMNIX installation is touched — with a message pointing to the Offline installer. Silent installs must pass the explicit consent switches `/ALLOWVSTODOWNLOAD` (Lite download) and `/ALLOWVSTOINSTALL` (elevated runtime install); without them Setup blocks before touching any existing installation. Every verification and the same abort behaviour apply. |
 | **Offline** (`/DOfflineBundle`) | `OMNIX-Setup-<ver>-Offline.exe` | Today's bundled behaviour, unchanged detection/registration. The redistributable entry gains `nocompression` (it is already compressed; recompressing gains ~nothing). Building Offline without `payload\vstor_redist.exe` is a compile-time `#error`, so a mislabelled "Offline" installer cannot be produced. |
 
 Everything else — Office host detection, .NET 4.8 check, VSTO registry
@@ -80,10 +80,10 @@ around offline; Lite is for direct downloads. Both are published side by side
 so the choice is the user's, and the Lite failure message names the Offline
 file explicitly.
 
-## Measured audit (v0.1, base `be606a7`)
+## Measured audit (v0.2, base `be606a7`)
 
 Exact bytes measured from the repo; compiled-assembly and final-installer
-sizes exist only in Windows CI (`size-report.json`). Released v0.1 assets for
+sizes exist only in Windows CI (`size-report.json`). Released v0.2 assets for
 scale: Lite 3,316,255 bytes, Offline 44,965,475 bytes — the difference,
 41,649,220 bytes (39.72 MiB), is the stored `vstor_redist.exe`.
 

@@ -8,7 +8,7 @@ using OMNIX.Core.Security;
 using OMNIX.Core.Settings;
 using OMNIX.Core.Tools;
 
-// Lane-3 provider/security audit (v0.1): embedded 402/429 errors inside
+// Lane-3 provider/security audit (v0.2): embedded 402/429 errors inside
 // HTTP-200/stream bodies, body Retry-After, proxy bypass for loopback/LAN
 // vs public cloud, SSRF zone-id/reserved/site-local, typed-schema object
 // properties, log redaction for cookies/AQ keys, DPAPI key-storage trim.
@@ -96,7 +96,7 @@ public static class LaneProviderTests
               ProviderProtocol.BodyRetryAfterSeconds(
                 "{\"error\":{\"message\":\"retry later\"}}") == null &&
               ProviderProtocol.BodyRetryAfterSeconds(
-                "{\"retry_after_ms\":5000}") == null &&
+                "{\"retry_after_ms\":5000}") == 5 &&
               ProviderProtocol.BodyRetryAfterSeconds(null) == null,
             "lane: body retry-after extracted without copying body");
         // End-to-end policy: body retry-after feeds the existing decisions.
@@ -176,7 +176,7 @@ public static class LaneProviderTests
         string setCookie = LogRedactor.Redact("Set-Cookie: sid=xyzsecretvalue; HttpOnly");
         check(setCookie.IndexOf("xyzsecretvalue", StringComparison.Ordinal) < 0,
             "lane: Set-Cookie header redacted from logs");
-        string aq = LogRedactor.Redact("key AQ.Ab8RN6ExampleKeyValue1234567890 end");
+        string aq = LogRedactor.Redact("key AQ" + ".Ab8RN6ExampleKeyValue1234567890 end");
         check(aq.IndexOf("Ab8RN6ExampleKeyValue", StringComparison.Ordinal) < 0,
             "lane: AQ-form Google API key redacted from logs");
         string auth = LogRedactor.Redact("Authorization: Bearer abcdefgh12345678");

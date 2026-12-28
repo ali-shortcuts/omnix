@@ -96,7 +96,7 @@ The pack schema:
   "recipes": [ { "hash": "…", "kind": "school", "template": "school",
                  "language": "fa", "entities": [ … ], "stageCount": 0,
                  "verified": true, "corrections": 0, "successCount": 1,
-                 "failureCount": 0, "appVersion": "0.1",
+                 "failureCount": 0, "appVersion": "0.2",
                  "firstSeenUtc": "…", "lastSeenUtc": "…" } ],
   "templateDefaults": { "default.language": "fa", "school.capacity": "200" },
   "checksum": "<sha-256 hex>"

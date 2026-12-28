@@ -21,7 +21,7 @@ namespace OMNIX.Core.AiGateway
         {
             if (pending == null) throw new ArgumentNullException("pending");
             // Observe a late fault after cancellation without logging private transport payloads.
-            pending.ContinueWith(task => { var observed = task.Exception; }, CancellationToken.None,
+            _ = pending.ContinueWith(task => { var observed = task.Exception; }, CancellationToken.None,
                 TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default);
             ct.ThrowIfCancellationRequested();
@@ -44,33 +44,125 @@ namespace OMNIX.Core.AiGateway
         // allowRetry lets the caller veto a resend once partial output was
         // already streamed: retrying then splices/duplicates the answer and
         // burns another counted free-tier attempt.
+        public static Task<T> ExecuteWithRetryAsync<T>(Func<CancellationToken, Task<T>> action,
+            CancellationToken ct, Func<bool> allowRetry,
+            Action<int> onRetryWait = null,
+            Func<Task> beforeRetryAsync = null)
+        {
+            return ExecuteWithRetryAsync(action, ct, allowRetry,
+                null, null, onRetryWait, beforeRetryAsync);
+        }
+
+        /// <summary>onRetry(attemptAboutToStart, failure, delayMs) fires
+        /// BEFORE the backoff wait: a retry the user/monitor cannot see
+        /// looks like a hung first attempt and hides a counted second
+        /// provider request. Callback faults never break the retry.</summary>
+        public static Task<T> ExecuteWithRetryAsync<T>(Func<CancellationToken, Task<T>> action,
+            CancellationToken ct, Func<bool> allowRetry,
+            Action<int, OmnixException, int> onRetry)
+        {
+            return ExecuteWithRetryAsync(action, ct, allowRetry,
+                onRetry, null, null, null);
+        }
+
+        /// <summary>onAttemptStart(attempt) fires immediately before
+        /// each action invocation, AFTER any backoff wait: the
+        /// per-attempt first-token clock must start when the attempt
+        /// actually starts, not when onRetry announces the wait
+        /// (a 30s Retry-After otherwise ate 30s of the 90s bound).</summary>
+        public static Task<T> ExecuteWithRetryAsync<T>(Func<CancellationToken, Task<T>> action,
+            CancellationToken ct, Func<bool> allowRetry,
+            Action<int, OmnixException, int> onRetry,
+            Action<int> onAttemptStart)
+        {
+            return ExecuteWithRetryAsync(action, ct, allowRetry,
+                onRetry, onAttemptStart, null, null);
+        }
+
+        /// <summary>Full form: onRetryWait(delayMs) announces the
+        /// wait to watchdog clocks and beforeRetryAsync re-validates
+        /// (privacy/mode tightening during the wait stops the resend)
+        /// after the delay, before the next attempt.</summary>
         public static async Task<T> ExecuteWithRetryAsync<T>(Func<CancellationToken, Task<T>> action,
-            CancellationToken ct, Func<bool> allowRetry)
+            CancellationToken ct, Func<bool> allowRetry,
+            Action<int, OmnixException, int> onRetry,
+            Action<int> onAttemptStart,
+            Action<int> onRetryWait,
+            Func<Task> beforeRetryAsync)
         {
             if (action == null) throw new ArgumentNullException("action");
 
             int retryCount = 0;
+            int otherRetries = 0;
+            int transientRetries = 0;
+            int rateLimitRetries = 0;
+            int genericRetries = 0;
             while (true)
             {
                 ct.ThrowIfCancellationRequested();
+                if (onAttemptStart != null)
+                {
+                    try { onAttemptStart(retryCount + 1); }
+                    catch { }
+                }
                 try
                 {
                     return await action(ct).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
-                    throw;
+                    // Only the caller's token is the user's Stop.
+                    // An adapter/HttpClient inner timeout (or a
+                    // privacy revalidation) surfacing as OCE with
+                    // ct untouched is a timeout: rethrowing it raw
+                    // labelled it user-cancelled upstream, skipping
+                    // health accounting and deterministic rescue.
+                    // Timeout is never retried (IsRetryable).
+                    if (ct.IsCancellationRequested) throw;
+                    throw OmnixException.Timeout(
+                        "Provider request timed out.");
                 }
                 catch (OmnixException ex)
                 {
-                    if (!IsRetryable(ex) || retryCount >= 2) throw;
+                    if (!IsRetryable(ex)) throw;
                     if (allowRetry != null && !allowRetry()) throw;
                     // A short Retry-After 429 earns exactly one retry, per
                     // ProviderProtocol: a second 429 is quota, not refill.
-                    if (retryCount >= 1 &&
-                        ProviderProtocol.RateLimitRetryDelayMs(ex.TechnicalDetails) > 0) throw;
+                    // Per-class budgets (RetryBudgetAllows): transient
+                    // failures must not consume the 429's refill retry
+                    // through a shared counter, nor vice versa.
+                    bool rateLimit = ProviderProtocol.RateLimitRetryDelayMs(ex.TechnicalDetails) > 0;
+                    // Separate caps: transient/other failures get
+                    // two retries, a short-Retry-After 429 gets
+                    // exactly its one refill retry; neither eats
+                    // the other's budget.
+                    if ((rateLimit && rateLimitRetries >= 1) ||
+                        (!rateLimit && otherRetries >= 2))
+                        throw;
+                    if (!ProviderProtocol.RetryBudgetAllows(transientRetries,
+                            rateLimitRetries, genericRetries, rateLimit, false))
+                        throw;
+                    if (rateLimit) rateLimitRetries++;
+                    else { transientRetries++; otherRetries++; }
                     retryCount++;
-                    await Task.Delay(GetDelayMs(ex, retryCount), ct).ConfigureAwait(false);
+                    int delayMs = GetDelayMs(ex, retryCount);
+                    if (onRetry != null)
+                    {
+                        try { onRetry(retryCount + 1, ex, delayMs); }
+                        catch { }
+                    }
+                    // Announce the wait BEFORE it starts so watchdog
+                    // clocks cover wait + next attempt (a 30s
+                    // Retry-After must not be killed as a stall).
+                    if (onRetryWait != null)
+                    {
+                        try { onRetryWait(delayMs); } catch { }
+                    }
+                    await Task.Delay(delayMs, ct).ConfigureAwait(false);
+                    // Privacy may have tightened during the wait:
+                    // re-validate before resending the document.
+                    await BeforeRetryAsync(beforeRetryAsync, ct)
+                        .ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
@@ -78,11 +170,40 @@ namespace OMNIX.Core.AiGateway
                     // Give an unknown transport failure one defensive retry, then return only the
                     // exception type in technical diagnostics (exception messages can contain URLs,
                     // account data or provider payload fragments).
-                    if (retryCount >= 1 || (allowRetry != null && !allowRetry()))
+                    // Deterministic failures (bad argument/URI,
+                    // parse error) can never heal on a resend.
+                    if (ProviderProtocol.IsDeterministicExceptionType(
+                            ex.GetType().Name) ||
+                        !ProviderProtocol.RetryBudgetAllows(transientRetries,
+                            rateLimitRetries, genericRetries, false, true) ||
+                        (allowRetry != null && !allowRetry()))
                         throw OmnixException.Provider("Unexpected transport failure type=" + ex.GetType().Name + "; provider_response_body=REDACTED");
+                    genericRetries++;
                     retryCount++;
+                    if (onRetryWait != null)
+                    {
+                        try { onRetryWait(400); } catch { }
+                    }
                     await Task.Delay(400, ct).ConfigureAwait(false);
+                    await BeforeRetryAsync(beforeRetryAsync, ct)
+                        .ConfigureAwait(false);
                 }
+            }
+        }
+
+        private static async Task BeforeRetryAsync(
+            Func<Task> beforeRetryAsync, CancellationToken ct)
+        {
+            if (beforeRetryAsync == null) return;
+            try
+            {
+                await beforeRetryAsync().ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                if (ct.IsCancellationRequested) throw;
+                throw OmnixException.Timeout(
+                    "Provider request timed out.");
             }
         }
 
@@ -92,14 +213,34 @@ namespace OMNIX.Core.AiGateway
             // Timeout: never resend the same heavy request — gateway
             // deterministic rescue / exact inline error is faster and honest;
             // the selected model is never switched automatically.
-            if (ex.Code == ErrorCode.NETWORK_ERROR) return true;
+            if (ex.Code == ErrorCode.NETWORK_ERROR)
+            {
+                // Only a provably pre-send failure (DNS/connect/TLS)
+                // may retry; a post-send reset
+                // (transport_phase=uncertain) means the provider may
+                // have generated and billed the turn — never resent.
+                // Fail closed: only an explicit pre_send marker may
+                // retry, matched as an exact detail field (a nested
+                // note= or lookalike value earns no resend), and an
+                // uncertain category/phase vetoes it even then.
+                string networkDetails = ex.TechnicalDetails ?? string.Empty;
+                return ProviderProtocol.HasExactDetailField(networkDetails,
+                        "transport_phase", "pre_send") &&
+                    ProviderProtocol.ProviderCategory(networkDetails) !=
+                        "transport_uncertain" &&
+                    !ProviderProtocol.HasExactDetailField(networkDetails,
+                        "transport_phase", "uncertain");
+            }
             if (ex.Code == ErrorCode.TIMEOUT) return false;
             if (ex.Code != ErrorCode.PROVIDER_ERROR) return false;
 
             string details = ex.TechnicalDetails ?? string.Empty;
-            if (details.IndexOf("category=provider_timeout",
-                    StringComparison.OrdinalIgnoreCase) >= 0) return false;
-            return details.IndexOf("category=provider_unavailable", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            string category = ProviderProtocol.ProviderCategory(details);
+            if (category == "provider_timeout") return false;
+            // provider_unavailable with a long Retry-After (overloaded
+            // 529/503 asking for >30s) must not be resent after ~1s.
+            if (ProviderProtocol.UnavailableRetryDelayMs(details) < 0) return false;
+            return category == "provider_unavailable" ||
                    ProviderProtocol.RateLimitRetryDelayMs(details) > 0;
         }
 
@@ -108,6 +249,9 @@ namespace OMNIX.Core.AiGateway
             int rateLimitDelay = ex == null ? 0
                 : ProviderProtocol.RateLimitRetryDelayMs(ex.TechnicalDetails);
             if (rateLimitDelay > 0) return rateLimitDelay;
+            int serverDelay = ex == null ? 0
+                : ProviderProtocol.ServerRetryDelayMs(ex.TechnicalDetails);
+            if (serverDelay > 0) return Math.Max(750, serverDelay);
             bool providerOutage = ex != null && ex.Code == ErrorCode.PROVIDER_ERROR;
             if (providerOutage)
                 return retryCount <= 1 ? 750 : 1800;

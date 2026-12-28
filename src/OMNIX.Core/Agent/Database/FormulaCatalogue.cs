@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Text.RegularExpressions;
 
 namespace OMNIX.Core.Agent.Database
 {
@@ -38,15 +37,12 @@ namespace OMNIX.Core.Agent.Database
     /// </summary>
     public static class FormulaCatalogue
     {
-        private static readonly Regex CellRef =
-            new Regex(@"^\$?[A-Z]{1,3}\$?[0-9]+$", RegexOptions.Compiled);
-
+        // Canonical cell or throw (grid bounds, Persian/Arabic digit
+        // normalisation): the normalised form must be used in BOTH the
+        // body and the COUNT guard, never the caller's raw text.
         private static string Cell(string cell, string param)
         {
-            if (cell == null || !CellRef.IsMatch(cell))
-                throw new ArgumentException(
-                    "cell reference like $D5 expected, got \"" + cell + "\"", param);
-            return cell;
+            return FormulaCatalog.ValidateCellReference(cell, param);
         }
 
         private static string Guard(string body, params string[] inputs)
@@ -59,23 +55,25 @@ namespace OMNIX.Core.Agent.Database
         /// <summary>Line total: qty × unit price. Spec: {qty}*{unit_price}.</summary>
         public static string LineTotal(string qtyCell, string priceCell)
         {
-            return Guard(Cell(qtyCell, "qtyCell") + "*" + Cell(priceCell, "priceCell"),
-                qtyCell, priceCell);
+            string qty = Cell(qtyCell, "qtyCell"), price = Cell(priceCell, "priceCell");
+            return Guard(qty + "*" + price, qty, price);
         }
 
         /// <summary>قرض باقی‌مانده: total − paid. Negative is kept (overpayment /
         /// پیش‌پرداخت credit), never clamped to 0 — the sign is information.</summary>
         public static string Balance(string totalCell, string paidCell)
         {
-            return Guard(Cell(totalCell, "totalCell") + "-" + Cell(paidCell, "paidCell"),
-                totalCell, paidCell);
+            string total = Cell(totalCell, "totalCell"), paid = Cell(paidCell, "paidCell");
+            return Guard(total + "-" + paid, total, paid);
         }
 
         /// <summary>Stock on hand: opening + in − out (موجودی = موجودی اول + ورودی − خروجی).</summary>
         public static string StockOnHand(string openingCell, string inCell, string outCell)
         {
-            return Guard(Cell(openingCell, "openingCell") + "+" + Cell(inCell, "inCell") +
-                         "-" + Cell(outCell, "outCell"), openingCell, inCell, outCell);
+            string opening = Cell(openingCell, "openingCell"),
+                   inflow = Cell(inCell, "inCell"), outflow = Cell(outCell, "outCell");
+            return Guard(opening + "+" + inflow + "-" + outflow,
+                opening, inflow, outflow);
         }
 
         /// <summary>
@@ -86,10 +84,10 @@ namespace OMNIX.Core.Agent.Database
         /// </summary>
         public static string GuardedDivision(string numeratorCell, string denominatorCell)
         {
-            Cell(numeratorCell, "numeratorCell");
-            Cell(denominatorCell, "denominatorCell");
-            return "=IF(COUNT(" + numeratorCell + "," + denominatorCell + ")<2,\"\",IF(" +
-                   denominatorCell + "=0,\"\"," + numeratorCell + "/" + denominatorCell + "))";
+            string numerator = Cell(numeratorCell, "numeratorCell");
+            string denominator = Cell(denominatorCell, "denominatorCell");
+            return "=IF(COUNT(" + numerator + "," + denominator + ")<2,\"\",IF(" +
+                   denominator + "=0,\"\"," + numerator + "/" + denominator + "))";
         }
 
         /// <summary>Attendance %: present / total days, as a 0..1 ratio
@@ -117,9 +115,9 @@ namespace OMNIX.Core.Agent.Database
         /// do not clamp.</summary>
         public static string FuelLitresSold(string meterEndCell, string meterStartCell)
         {
-            return Guard(Cell(meterEndCell, "meterEndCell") + "-" +
-                         Cell(meterStartCell, "meterStartCell"),
-                meterEndCell, meterStartCell);
+            string end = Cell(meterEndCell, "meterEndCell"),
+                   start = Cell(meterStartCell, "meterStartCell");
+            return Guard(end + "-" + start, end, start);
         }
 
         /// <summary>Book closing stock of a tank: opening + received − sold.</summary>
@@ -166,10 +164,10 @@ namespace OMNIX.Core.Agent.Database
         public static string GoldTotal(string netWeightCell, string ratePerGramCell,
             string makingTotalCell)
         {
-            return Guard(Cell(netWeightCell, "netWeightCell") + "*" +
-                         Cell(ratePerGramCell, "ratePerGramCell") + "+" +
-                         Cell(makingTotalCell, "makingTotalCell"),
-                netWeightCell, ratePerGramCell, makingTotalCell);
+            string net = Cell(netWeightCell, "netWeightCell"),
+                   rate = Cell(ratePerGramCell, "ratePerGramCell"),
+                   making = Cell(makingTotalCell, "makingTotalCell");
+            return Guard(net + "*" + rate + "+" + making, net, rate, making);
         }
 
         // ---------- معاشات / حاضری (payroll) ----------
@@ -178,9 +176,11 @@ namespace OMNIX.Core.Agent.Database
         /// Spec: {base}+{overtime}-{deduction}.</summary>
         public static string PayrollNet(string baseCell, string overtimeCell, string deductionCell)
         {
-            return Guard(Cell(baseCell, "baseCell") + "+" + Cell(overtimeCell, "overtimeCell") +
-                         "-" + Cell(deductionCell, "deductionCell"),
-                baseCell, overtimeCell, deductionCell);
+            string basePay = Cell(baseCell, "baseCell"),
+                   overtime = Cell(overtimeCell, "overtimeCell"),
+                   deduction = Cell(deductionCell, "deductionCell");
+            return Guard(basePay + "+" + overtime + "-" + deduction,
+                basePay, overtime, deduction);
         }
 
         // ---------- inventory helpers ----------
@@ -189,17 +189,17 @@ namespace OMNIX.Core.Agent.Database
         /// (MAX is Office-2013-safe; a negative order is meaningless).</summary>
         public static string ReorderQty(string maxLevelCell, string onHandCell)
         {
-            return Guard("MAX(0," + Cell(maxLevelCell, "maxLevelCell") + "-" +
-                         Cell(onHandCell, "onHandCell") + ")",
-                maxLevelCell, onHandCell);
+            string max = Cell(maxLevelCell, "maxLevelCell"),
+                   onHand = Cell(onHandCell, "onHandCell");
+            return Guard("MAX(0," + max + "-" + onHand + ")", max, onHand);
         }
 
         /// <summary>Line profit: qty × (sell price − buy price).</summary>
         public static string LineProfit(string qtyCell, string sellCell, string buyCell)
         {
-            return Guard(Cell(qtyCell, "qtyCell") + "*(" + Cell(sellCell, "sellCell") +
-                         "-" + Cell(buyCell, "buyCell") + ")",
-                qtyCell, sellCell, buyCell);
+            string qty = Cell(qtyCell, "qtyCell"), sell = Cell(sellCell, "sellCell"),
+                   buy = Cell(buyCell, "buyCell");
+            return Guard(qty + "*(" + sell + "-" + buy + ")", qty, sell, buy);
         }
 
         // ---------- catalogue metadata (docs / skills / tests share this) ----------

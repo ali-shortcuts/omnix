@@ -20,6 +20,10 @@ claims (Latin and Persian digits):
   LaneCoverageTests does (engine/extensions/media descriptors plus
   the host-implicit Excel/Word/PowerPoint catalogs), per host, plus
   the high-risk/confirm-in-Edit subset from Tools.cs;
+- corpus records: counted from knowledge/excel-training-corpus.jsonl;
+- trainer exercises / exercise modes: not statically derivable, so
+  every claim must be one single value across all docs (a stale
+  second copy fails instead of blending in);
 - test total: with --test-log, parsed from the suite's own
   "== N passed, 0 failed ==" line; without it, all current mentions
   must still be one single value across fa+en (preflight mode).
@@ -57,6 +61,12 @@ def actual_keys():
     if counts["en"] != counts["fa"]:
         errors.append(f"localization dictionaries disagree: {counts}")
     return counts["en"]
+
+
+def actual_corpus():
+    path = ROOT / "knowledge/excel-training-corpus.jsonl"
+    return sum(1 for line in path.read_text(encoding="utf-8").splitlines()
+               if line.strip())
 
 
 def actual_capabilities():
@@ -118,14 +128,25 @@ def norm_number(text):
 
 # A suite-total claim is a grouped thousands number (8,714 / ۸٬۷۱۴);
 # subset counts like "48 tests" are not suite totals and are ignored.
-GROUPED = r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[۰-۹]{1,3}(?:٬[۰-۹]{3})+)"
+# Ungrouped 5+-digit totals (38690 tests) are suite totals too:
+# requiring grouping let that spelling sail past the scanner.
+GROUPED = (r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{5,}"
+           r"|[۰-۹]{1,3}(?:٬[۰-۹]{3})+|[۰-۹]{5,})")
 NUM = r"([0-9][0-9,]*)"
 
 PATTERNS = {
     "tests": [
         rf"(?<![0-9,])({GROUPED})[ \t]+(?:tests|تست)\b",
+        # **36,195** tests / 36,195 automated tests / line-wrapped
+        # claims escaped the plain form.
+        rf"\*\*({GROUPED})\*\*[ \t]+(?:tests|تست)\b",
+        rf"(?<![0-9,])({GROUPED})[ \t]+automated[ \t]+tests\b",
+        rf"(?<![0-9,])({GROUPED})\s+(?:tests|تست)\b",
         rf"automated tests \(({GROUPED})\)",
         rf"\*\*({GROUPED}) passed\b",
+        # Table-row form (playbook snapshot): bare number, no
+        # "tests" word after it -- was a blind spot.
+        rf"Automated tests \| \*?\*?({GROUPED})\b",
     ],
     "caps": [
         rf"(?<![0-9,]){NUM}[ \t]+(?:Office[ \t]+)?"
@@ -134,6 +155,14 @@ PATTERNS = {
         rf"\*\*{NUM}\*\* \([0-9]+ Excel, [0-9]+ Word, [0-9]+ PowerPoint\)",
         rf"registry counts \({NUM} = [0-9]+/[0-9]+/[0-9]+\)",
         rf"of {NUM} host entries\b",
+        # Label-then-number table rows (README/playbook) and the
+        # parenthesised traceability form were blind spots.
+        rf"(?:Office capabilities|Capabilities) \| \*?\*?{NUM}\b",
+        rf"Capability registry unchanged \({NUM}\)",
+        # Persian-digit caps claim (release notes fa section):
+        # the gate was built for fa/en drift but only checked
+        # fa test totals, never fa capability counts.
+        r"([0-9\u06F0-\u06F9][0-9,\u06F0-\u06F9\u066C]*) قابلیت Office",
     ],
     "host_split": [
         r"Excel ([0-9]+)[ \t]*/[ \t]*Word ([0-9]+)[ \t]*/[ \t]*"
@@ -144,6 +173,21 @@ PATTERNS = {
         r"\*\*([0-9]+) PowerPoint\*\*",
         r"Excel: ([0-9]+), Word: ([0-9]+), PowerPoint: ([0-9]+)",
         r"registry counts \([0-9]+ = ([0-9]+)/([0-9]+)/([0-9]+)\)",
+        rf"capabilities \({NUM}/{NUM}/{NUM}\)",
+        r"Excel \u200f?([0-9\u06F0-\u06F9]+)\u060c Word \u200f?([0-9\u06F0-\u06F9]+)\u060c PowerPoint \u200f?([0-9\u06F0-\u06F9]+)",
+    ],
+    "corpus": [
+        rf"(?<![0-9,])({GROUPED})-record corpus\b",
+        rf"(?<![0-9,])({GROUPED})[ \t]+records\b",
+        rf"\*\*({GROUPED}) records\*\*",
+    ],
+    "exercises": [
+        rf"(?<![0-9,])({GROUPED})\s+(?:deterministic\s+)?exercises\b",
+        rf"\(({GROUPED}) exercises\)",
+    ],
+    "exercise_modes": [
+        r"([0-9]+)[ \t]+(?:trainer[ \t]+)?exercise modes\b",
+        r"exercises in ([0-9]+) modes\b",
     ],
     "keys": [
         rf"(?<![0-9,+≤]){NUM}[ \t]+"
@@ -172,6 +216,7 @@ HISTORICAL = {
     # capability counts: competitor baseline, coverage before/after chain
     ("docs/COMPETITOR-RESEARCH.md", "caps", 216): 1,
     ("docs/CAPABILITY-COVERAGE.md", "caps", 202): 1,
+    ("docs/OLD-VS-NEW-AUDIT-2026-12-20.md", "caps", 202): 1,
     ("docs/CAPABILITY-COVERAGE.md", "caps", 216): 1,
     ("docs/CAPABILITY-COVERAGE.md", "host_split", (86, 65, 51)): 1,
     ("docs/CAPABILITY-COVERAGE.md", "host_split", (92, 69, 55)): 1,
@@ -182,12 +227,18 @@ HISTORICAL = {
     ("docs/REQUIREMENTS-TRACEABILITY.md", "keys", 228): 1,
     ("docs/REQUIREMENTS-TRACEABILITY.md", "keys", 311): 1,
     ("docs/REQUIREMENTS-TRACEABILITY.md", "keys", 328): 3,
+    # training-mode measurements are a labelled snapshot on the
+    # earlier corpus; current-corpus claims must use the actual
+    ("docs/TRAINING-MODES.md", "corpus", 4072): 2,
 }
 
 # Current claims that must exist (file, class) -> minimum occurrences,
 # so deleting a claim fails instead of passing silently.
 REQUIRED = {
     ("README.md", "tests"): 2,
+    ("README.md", "caps"): 1,
+    ("docs/ENGINEERING-PLAYBOOK.md", "tests"): 1,
+    ("docs/ENGINEERING-PLAYBOOK.md", "caps"): 1,
     ("docs/RELEASE-NOTES.md", "tests"): 2,  # fa + en, checked below
     ("docs/COMPETITOR-RESEARCH.md", "tests"): 2,
     ("docs/REQUIREMENTS-TRACEABILITY.md", "tests"): 1,
@@ -204,6 +255,12 @@ REQUIRED = {
     ("docs/COMPETITOR-RESEARCH.md", "keys"): 2,
     ("docs/REQUIREMENTS-TRACEABILITY.md", "keys"): 1,
     ("docs/CAPABILITY-COVERAGE.md", "keys"): 1,
+    ("docs/CAPABILITY-10X.md", "corpus"): 1,
+    ("docs/CAPABILITY-10X.md", "exercises"): 1,
+    ("docs/CAPABILITY-10X.md", "exercise_modes"): 1,
+    ("docs/TRAINING-MODES.md", "corpus"): 1,
+    ("docs/TRAINING-MODES.md", "exercises"): 1,
+    ("docs/TRAINING-MODES.md", "exercise_modes"): 1,
 }
 
 
@@ -246,6 +303,12 @@ def scan():
                     claims.append((relative, "hr_split", value[1], raw))
                 else:
                     claims.append((relative, cls, value, raw))
+        # Per-host table rows (README/playbook): label then number.
+        for m in re.finditer(
+                r"\| (Excel|Word|PowerPoint) capabilities \| "
+                r"\*?\*?([0-9]+)", text):
+            claims.append((relative, "host_heading",
+                           (m.group(1), int(m.group(2))), m.group(0)))
         # Per-host headings in the coverage doc: "## Excel (161)".
         for m in re.finditer(r"^## (Excel|Word|PowerPoint) \(([0-9]+)\)",
                              text, re.M):
@@ -268,6 +331,7 @@ def main():
         "host_split": caps["per_host"],
         "hr_split": caps["hr_per_host"],
         "keys": keys,
+        "corpus": actual_corpus(),
     }
 
     actual_tests = None
@@ -287,6 +351,8 @@ def main():
     historical_seen = collections.Counter()
     current_counts = collections.Counter()
     test_values = collections.Counter()
+    agreed_values = {"exercises": collections.Counter(),
+                     "exercise_modes": collections.Counter()}
 
     for relative, cls, value, raw in claims:
         key = (relative, cls, value)
@@ -300,6 +366,10 @@ def main():
             if count != want:
                 errors.append(f"{relative}: {raw!r} but registry has "
                               f"{want} {host} capabilities")
+            continue
+        if cls in agreed_values:
+            agreed_values[cls][value] += 1
+            current_counts[(relative, cls)] += 1
             continue
         if cls == "tests":
             test_values[value] += 1
@@ -315,6 +385,14 @@ def main():
         else:
             current_counts[(relative, cls)] += 1
 
+    for cls, values in agreed_values.items():
+        if len(values) > 1:
+            errors.append(f"docs {cls} claims disagree with each other "
+                          "(stale copy drift): " +
+                          ", ".join(f"{v:,} x{n}" for v, n in
+                                    sorted(values.items())))
+        if not values:
+            errors.append(f"no current {cls} claim found in any doc")
     if len(test_values) > 1:
         errors.append("docs test totals disagree with each other "
                       "(fa/en or file drift): " +
@@ -378,7 +456,11 @@ def main():
                   "no suite log given)")
     print(f"Docs counts OK: {tests_note}, {caps['total']} capabilities "
           f"{caps['per_host']}, high-risk {caps['high_risk']} "
-          f"{caps['hr_per_host']}, {keys} localization keys fa+en.")
+          f"{caps['hr_per_host']}, {keys} localization keys fa+en, "
+          f"{expected['corpus']:,} corpus records, "
+          f"{next(iter(agreed_values['exercises'])):,} exercises / "
+          f"{next(iter(agreed_values['exercise_modes']))} exercise modes "
+          "(docs agree).")
     return 0
 
 

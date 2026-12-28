@@ -33,7 +33,7 @@ namespace OMNIX.Core.Tools
         {
             var citations = new List<CellCitation>();
             JObject args;
-            try { args = JObject.Parse(argumentsJson ?? "{}"); }
+            try { args = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(argumentsJson ?? "{}"); }
             catch { return citations; }
 
             if (string.Equals(host, "Excel", StringComparison.OrdinalIgnoreCase))
@@ -66,7 +66,7 @@ namespace OMNIX.Core.Tools
                         Address = null, Label = "Source",
                         Kind = CitationKind.ReadOnlySource
                     });
-                else if (args["paragraph"] == null)
+                else if (args["paragraph"] == null || args["paragraph"].Type == JTokenType.Null)
                 {
                     // The real Word read is {story,start,count}: deriving
                     // only from a paragraph argument (which the schema
@@ -75,7 +75,7 @@ namespace OMNIX.Core.Tools
                     if (story != null)
                     {
                         string label = "Word " + story;
-                        if (args["start"] != null)
+                        if (args["start"] != null && args["start"].Type != JTokenType.Null)
                         {
                             int start = Int(args, "start", -1);
                             int count = Int(args, "count", 4000);

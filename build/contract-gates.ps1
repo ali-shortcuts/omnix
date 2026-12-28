@@ -140,7 +140,7 @@ Require-Contains 'build/package.ps1' 'payloadPrivateKeys' 'Installer payload mus
 # 4. AI Gateway, privacy, local-first routing and no-switch-dialog controls.
 Require-Contains 'src/OMNIX.Core/AiGateway/AiGateway.cs' 'ProviderRouter' 'Provider logic must remain behind the AI Gateway.'
 Require-Contains 'src/OMNIX.Core/AiGateway/PrivacyGate.cs' 'PrivacyMode.LocalOnly' 'LocalOnly must remain enforced in the gateway.'
-Require-Contains 'src/OMNIX.Core/AiGateway/PrivacyGate.cs' 'ResolveAvailableLocal' 'PreferLocalWhenAvailable must remain functional.'
+Require-Contains 'src/OMNIX.Core/AiGateway/PrivacyGate.cs' 'PreferLocalWhenAvailable must never substitute' 'PreferLocalWhenAvailable must never substitute a different provider/model.'
 Require-Contains 'src/OMNIX.Core/Errors/OmnixErrors.cs' 'PRIVACY_BLOCKED' 'Privacy failures need a distinct error category.'
 Require-NotContains 'src/OMNIX.Core/AiGateway/AiGateway.cs' 'SuggestAlternative' 'Switch provider dialog is removed; selected model stays.'
 Require-NotContains 'src/OMNIX.Core/AiGateway/AiGateway.cs' 'SuggestFailover' 'Switch provider dialog is removed; selected model stays.'
@@ -164,6 +164,23 @@ Require-Contains 'tools/provider-acceptance.ps1' 'OMNIX_OPENROUTER_API_KEY' 'Run
 Require-Contains 'tools/provider-acceptance.ps1' 'OMNIX_HUGGINGFACE_API_KEY' 'Runtime provider test must support Hugging Face without repository secrets.'
 Require-Contains 'tools/provider-acceptance.ps1' 'OMNIX_CUSTOM_BASE_URL' 'Runtime provider test must support Custom endpoints.'
 Require-NotContains 'tools/provider-acceptance.ps1' 'sk-' 'Do not hard-code common API-key prefixes/secrets.'
+
+# Acceptance scripts compile embedded C# against the built OMNIX.Core
+# as an external assembly (public surface only). API drift there --
+# e.g. the token-less RuntimeDiagnosticJournal.CompleteRequest form
+# removed by mon1437 -- stayed green in-repo (tests see internals)
+# and only failed the Windows provider-acceptance job. The static
+# gate below checks every tools/ + build/ script reference against
+# src/; keep it and its negative control, and keep the fixed call
+# sites token-carrying.
+Require-Contains 'build/check-acceptance-scripts.py' '--self-test' 'Acceptance-script API gate must stay mutation-tested.'
+Require-Contains 'build/check-acceptance-scripts.py' 'token-less CompleteRequest (the CI break)' 'Acceptance-script API gate must keep the exact CI-break negative control.'
+Require-Contains 'tools/runtime-diagnostic-journal-acceptance.ps1' 'CompleteRequest(requestTrace, "success", 1, 0, true)' 'Journal acceptance must pass the BeginRequest trace token to CompleteRequest.'
+Require-Contains 'tools/runtime-diagnostic-journal-acceptance.ps1' 'AbandonRequest(abandonTrace,"provider_exception",null)' 'Journal acceptance must pass the BeginRequest trace token to AbandonRequest.'
+Require-NotContains 'tools/runtime-diagnostic-journal-acceptance.ps1' 'CompleteRequest("success"' 'Token-less CompleteRequest does not exist on the public API (mon1437).'
+Require-NotContains 'tools/runtime-diagnostic-journal-acceptance.ps1' 'AbandonRequest("provider_exception"' 'Token-less AbandonRequest does not exist on the public API (mon1437).'
+Require-Contains 'build/workspace-startup-acceptance.ps1' 'OMNIX.Core.Tools.MutationIntentDetector' 'MutationIntentDetector lives in OMNIX.Core.Tools; the AiGateway name throws TypeLoadException at runtime.'
+Require-NotContains 'build/workspace-startup-acceptance.ps1' 'OMNIX.Core.AiGateway.MutationIntentDetector' 'MutationIntentDetector is not in the AiGateway namespace.'
 
 # 6. Office context/vision/write safety.
 # Exact em dash via char code: this BOM-less script must stay ASCII for
@@ -266,8 +283,8 @@ Require-Contains 'build/package.ps1' 'COMPILED_HANDOFF_GUARD' 'Packaging must re
 Require-Contains 'build/package.ps1' 'OMNIX-Diagnose.bat' 'Packaging must ship the one-click diagnostic in the install folder.'
 Require-Contains 'build/build-with-fallbacks.ps1' 'OMNIX-COMPILED-HANDOFF-001' 'Build must stamp the handoff with its exact source commit.'
 Require-Contains 'build/build.bat' 'build-with-fallbacks.ps1' 'Local build must create the validated handoff, not package a stale one.'
-Require-Contains 'build/build.bat' 'OMNIX-Setup-0.1-Lite.exe' 'Local build output name must match the v0.1 installer it compiles.'
-Require-NotContains 'build/build.bat' '1.0.0' 'Version numbers are exactly two numbers (v0.1).'
+Require-Contains 'build/build.bat' 'OMNIX-Setup-0.2-Lite.exe' 'Local build output name must match the v0.2 installer it compiles.'
+Require-NotContains 'build/build.bat' '1.0.0' 'Version numbers are exactly two numbers (v0.2).'
 Require-Contains '.github/workflows/windows-smoke.yml' 'SIZE_GUARD: Lite installer' 'Smoke compile must enforce the Lite 10 MB size gate too.'
 Require-Contains '.github/workflows/development-preview-release.yml' 'database-tests' 'Preview publication must wait for the exact-head database test suite.'
 Require-Contains 'build/install-vsto-trust.ps1' '/Uninstall' 'Uninstall must remove the Microsoft VSTO deployment residue.'

@@ -22,7 +22,7 @@ Test details / what remains unproven:
 
 - [ ] No API keys, credentials, or private documents are included in code, tests, logs, or screenshots.
 - [ ] No telemetry or silent upload was added; learning/sharing/fetching stays explicit-click and user-reviewed (docs/LEARNING.md).
-- [ ] User-visible version text, if touched, stays in the two-number form (for example `v0.1`).
+- [ ] User-visible version text, if touched, stays in the two-number form (for example `v0.2`).
 - [ ] Documentation is updated where behaviour changed (`README.md` / `docs/`).
 - [ ] Persian/English text and RTL/LTR layout, if touched, were checked in both directions.
 - [ ] The change is focused; unrelated refactoring is left for a separate pull request.

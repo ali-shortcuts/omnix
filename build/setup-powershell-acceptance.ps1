@@ -79,6 +79,9 @@ end;
 "@
 $issPath = Join-Path $folder 'helper-test.iss'
 $iss | Set-Content $issPath -Encoding UTF8
+# ui1007d27: relative/root-relative env ProgramFiles(x86)
+# executed a planted ISCC.exe in the cwd; fully-qualified only.
+if (${env:ProgramFiles(x86)} -notmatch '^[A-Za-z]:[\\/]|^\\\\') { throw 'ProgramFiles(x86) is not fully qualified; refusing to run ISCC.exe from it.' }
 $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
 if ((Invoke-Bounded $iscc @('/Q', $issPath) 'Helper ISCC compile') -ne 0) { throw 'Could not compile production helper regression.' }
 $old = $env:PSExecutionPolicyPreference

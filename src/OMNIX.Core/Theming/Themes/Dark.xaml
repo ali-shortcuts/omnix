@@ -8,11 +8,13 @@
     <!-- #2DD4BF: 5.12:1 on BubbleAi list markers (was #9B7CFF at 4.45:1), 6.89:1 under AccentForeground -->
     <Color x:Key="C.Accent">#2DD4BF</Color>
     <Color x:Key="C.AccentForeground">#04211C</Color>
+    <Color x:Key="C.Selection">#005FCC</Color>
+    <Color x:Key="C.SelectionForeground">#FFFFFF</Color>
     <!-- #75757F: 3.66:1 on Background, 3.36:1 on Surface (WCAG non-text 3:1; was #606068 at 2.68:1) -->
     <Color x:Key="C.Border">#75757F</Color>
-    <Color x:Key="C.BubbleUser">#12324A</Color>
+    <Color x:Key="C.BubbleUser">#0066CC</Color>
     <Color x:Key="C.BubbleUserForeground">#FFFFFF</Color>
-    <Color x:Key="C.BubbleAi">#161B22</Color>
+    <Color x:Key="C.BubbleAi">#000000</Color>
     <Color x:Key="C.BubbleAiForeground">#F2F4F7</Color>
     <Color x:Key="C.CodeBackground">#26262B</Color>
     <Color x:Key="C.CodeKeyword">#7DD3FC</Color>
@@ -29,6 +31,8 @@
     <SolidColorBrush x:Key="B.ForegroundDim" Color="{DynamicResource C.ForegroundDim}" />
     <SolidColorBrush x:Key="B.Accent" Color="{DynamicResource C.Accent}" />
     <SolidColorBrush x:Key="B.AccentForeground" Color="{DynamicResource C.AccentForeground}" />
+    <SolidColorBrush x:Key="B.Selection" Color="{DynamicResource C.Selection}" />
+    <SolidColorBrush x:Key="B.SelectionForeground" Color="{DynamicResource C.SelectionForeground}" />
     <SolidColorBrush x:Key="B.Border" Color="{DynamicResource C.Border}" />
     <SolidColorBrush x:Key="B.BubbleUser" Color="{DynamicResource C.BubbleUser}" />
     <SolidColorBrush x:Key="B.BubbleUserForeground" Color="{DynamicResource C.BubbleUserForeground}" />

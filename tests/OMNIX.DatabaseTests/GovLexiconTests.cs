@@ -99,8 +99,10 @@ internal static class GovLexiconTests
         {
             Eq(65.0, Eval(wh, "warehouse_issue", "remaining"),
                 "gov: موجودی reconciles (100-35)");
-            Eq(16250.0, Eval(wh, "warehouse_issue", "total_value"),
-                "gov: مجموع قیمت reconciles (65*250)");
+            // Per-row received value (qty_in*price), NOT cumulative
+            // remaining*price repeated on every movement row.
+            Eq(25000.0, Eval(wh, "warehouse_issue", "total_value"),
+                "gov: قیمت ورودی reconciles (100*250)");
         }
 
         // Aliases resolve deterministically.

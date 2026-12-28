@@ -107,7 +107,7 @@ internal static class Focus2DatabaseTests
         var create = Stage(plan, "db-create-payment");
         var design = (JObject)create.Args["design"];
         var totals = (JArray)design["totalsRow"]["cells"];
-        Check(totals.Count == 6,
+        Check(totals.Count == 9,
             "focus2 design: 3 money totals x 2 currencies", totals.Count + " cells");
         Check(totals.All(t => ((string)t["formula"]).StartsWith("=SUMIFS(")),
             "focus2 design: totals contract is SUMIFS, not plain SUM");
@@ -115,7 +115,7 @@ internal static class Focus2DatabaseTests
                               (string)t["numberFormat"] == DesignSystem.MoneyFormatUsdFa),
             "focus2 design: دالر totals cell formula+format");
         int totalsRow = (int)design["totalsRow"]["row"];
-        _eq(totalsRow + 3, (int)design["notes"]["row"],
+        _eq(totalsRow + 4, (int)design["notes"]["row"],
             "focus2 design: notes below both totals rows");
         var cols = (JArray)design["columns"];
         Check(cols.Any(c => (string)c["key"] == "amount_due" &&
@@ -242,7 +242,7 @@ internal static class Focus2DatabaseTests
         // Excel MATCH/SUMIFS treat * ? in criteria as wildcards.
         string lookup = FormulaCatalog.LookupValue(
             "$C5", "اجناس", "B", "E", 5, 204);
-        Check(lookup.Contains("MATCH(SUBSTITUTE(SUBSTITUTE(SUBSTITUTE($C5," +
+        Check(lookup.Contains("MATCH(IF(ISTEXT($C5),SUBSTITUTE(SUBSTITUTE(SUBSTITUTE($C5," +
                               "\"~\",\"~~\"),\"*\",\"~*\"),\"?\",\"~?\"),"),
             "focus2 wildcard: MATCH criteria escaped", lookup);
         Check(FormulaCatalog.IsCompatibleWith(lookup, 15),
@@ -290,8 +290,8 @@ internal static class Focus2DatabaseTests
         string formula = FormulaCatalog.AverageIfs("فروش", "F", 5, 204,
             new List<KeyValuePair<string, string>>
             {
-                new KeyValuePair<string, string>("K", "<>لغو"),
-                new KeyValuePair<string, string>("K", "<>برگشتی")
+                new KeyValuePair<string, string>("K", FormulaCatalog.Exclude("لغو")),
+                new KeyValuePair<string, string>("K", FormulaCatalog.Exclude("برگشتی"))
             });
         Check(formula.Contains("SUMPRODUCT(ISNUMBER('فروش'!$F$5:$F$204)") &&
               formula.Contains("('فروش'!$K$5:$K$204<>\"لغو\")") &&
