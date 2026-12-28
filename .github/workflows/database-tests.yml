@@ -84,6 +84,8 @@ jobs:
         run: python3 build/check-docs-counts.py
       - name: Stale registration cleanup preflight gate (mutation-tested)
         run: python3 build/check-registration-cleanup.py --self-test
+      - name: Secret-shape gate (no unsplit credential-shaped literals)
+        run: python3 build/check-secret-shapes.py --self-test
 
   shard:
     name: Database tests shard ${{ matrix.shard }}/8 (ubuntu, net8)
