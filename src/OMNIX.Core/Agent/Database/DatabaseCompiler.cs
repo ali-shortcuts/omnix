@@ -215,6 +215,7 @@ namespace OMNIX.Core.Agent.Database
                         "Fix: rename that entity/summary sheet.");
             GuardCreateTableStages(plan);
             AppendDesignStages(spec, plan, designSheets);
+            ReorderStagesForEarlyFormulas(spec, plan);
             GuardStageFormulas(plan);
             NormalizeStageIds(plan);
             // Typed-validation stages yield to the cap before the build
@@ -5214,16 +5215,16 @@ namespace OMNIX.Core.Agent.Database
                     spec.IsPersian ? "رنگ زبانهٔ «" + sh.Sheet + "»" : "Tab colour for \"" + sh.Sheet + "\"",
                     "A1:" + sh.LastCol + "2") });
             }
-            for (int i = 0; i < sheets.Count; i++)
-            {
-                var sh = sheets[i];
-                tiers.Add(new List<CompiledStage> { CapabilityStage(spec, sh, "ds-print-" + i,
-                    "page.orientation",
-                    new JObject { ["sheet"] = sh.Sheet,
-                        ["orientation"] = DesignSystem.OrientationFor(sh.Fields) },
-                    spec.IsPersian ? "جهت چاپ «" + sh.Sheet + "»" : "Print orientation for \"" + sh.Sheet + "\"",
-                    "A1:" + sh.LastCol + HeaderRow) });
-            }
+            // No ds-print stage: print setup (orientation, paper,
+            // fit, repeat rows, footer, gridlines) is applied ONCE
+            // per sheet from the design object inside the create
+            // stage (ExcelTableBuilder.ApplyDesign, batched cosmetic
+            // PageSetup). The old per-sheet page.orientation stage
+            // re-applied the same orientation late in the build —
+            // one extra stage and one extra PageSetup particle
+            // group per sheet (506 page_setup events in Ali's
+            // two-build log) — and its only check was the heading,
+            // so it verified nothing about print setup.
             tiers.Add(sheets.Select((sh, i) => TitleDesignStage(spec, sh, i)).ToList());
             tiers.Add(sheets.Select((sh, i) => BandingStage(spec, sh, i)).ToList());
             tiers.Add(sheets.SelectMany((sh, i) => NegativeStages(spec, sh, i)).ToList());
@@ -5276,6 +5277,185 @@ namespace OMNIX.Core.Agent.Database
                       MaxCompiledStages + "-stage cap: " +
                       string.Join(", ", dropped.Take(8).ToArray()) +
                       (dropped.Count > 8 ? "…" : ""));
+        }
+
+        /// <summary>
+        /// v0.3 build order: row formulas and totals land WITH each
+        /// sheet, not in a late design band. Ali's real-Excel log:
+        /// shop stopped at stage 133 and fuel_station at 240 with
+        /// formulas/totals still pending, so the sheets that did
+        /// exist had no working sums. Reorder (stable, same stage
+        /// set, cap logic above unchanged):
+        /// - per entity sheet: create, then its seed/fill-down row
+        ///   formulas, then its totals label+SUM rows;
+        /// - aggregate (stock) formulas need every movement sheet,
+        ///   so they move to right after the last entity create,
+        ///   followed by totals rows that sum an aggregate column
+        ///   (their expected-value check would read 0 before the
+        ///   aggregate fill) and then the summary create (metrics
+        ///   may sum aggregate columns);
+        /// - everything else keeps its relative order.
+        /// Dependency safety: lookup/autoFrom targets precede their
+        /// dependents (DependencyOrder), totals SUM only their own
+        /// sheet, and format/validation/CF stages that follow a
+        /// fill apply to the same ranges as before.
+        /// </summary>
+        private static void ReorderStagesForEarlyFormulas(
+            DatabaseSpec spec, CompiledDatabasePlan plan)
+        {
+            if (plan == null || plan.Stages.Count < 2) return;
+            // Totals groups (label + per-field SUMs of one row)
+            // that sum an aggregate column must wait for the
+            // aggregate fill; all other totals go early.
+            var aggregateTotalsGroups = new HashSet<string>(
+                StringComparer.Ordinal);
+            foreach (var stage in plan.Stages)
+            {
+                string group, fieldKey;
+                int sheetIndex;
+                if (!TryParseTotalsStage(stage.Id, out sheetIndex,
+                        out group, out fieldKey) ||
+                    fieldKey == null ||
+                    sheetIndex < 0 || sheetIndex >= plan.Sheets.Count)
+                    continue;
+                var entity = spec.Entities.FirstOrDefault(e =>
+                    string.Equals(e.Sheet, plan.Sheets[sheetIndex],
+                        StringComparison.OrdinalIgnoreCase));
+                var field = entity == null ? null
+                    : entity.Fields.FirstOrDefault(f =>
+                        f.Key == fieldKey);
+                if (field != null && field.IsAggregate)
+                    aggregateTotalsGroups.Add(group);
+            }
+
+            var earlyBySheet = new Dictionary<string,
+                List<CompiledStage>>(StringComparer.OrdinalIgnoreCase);
+            var afterLastCreate = new List<CompiledStage>();
+            var summaryCreate = new List<CompiledStage>();
+            var moved = new HashSet<CompiledStage>();
+            foreach (var stage in plan.Stages)
+            {
+                string id = stage.Id ?? "";
+                if (id == "db-summary")
+                {
+                    summaryCreate.Add(stage); moved.Add(stage);
+                    continue;
+                }
+                if (id.StartsWith("db-aggregate-",
+                        StringComparison.Ordinal))
+                {
+                    afterLastCreate.Add(stage); moved.Add(stage);
+                    continue;
+                }
+                string group, fieldKey;
+                int sheetIndex;
+                bool isTotals = TryParseTotalsStage(id,
+                    out sheetIndex, out group, out fieldKey);
+                bool isRowFormula =
+                    id.StartsWith("db-seed-", StringComparison.Ordinal) ||
+                    id.StartsWith("db-fill-", StringComparison.Ordinal);
+                if (!isTotals && !isRowFormula) continue;
+                if (isTotals && aggregateTotalsGroups.Contains(group))
+                {
+                    afterLastCreate.Add(stage); moved.Add(stage);
+                    continue;
+                }
+                string sheet = stage.RevealSheet;
+                if (string.IsNullOrEmpty(sheet)) continue;
+                List<CompiledStage> list;
+                if (!earlyBySheet.TryGetValue(sheet, out list))
+                    earlyBySheet[sheet] = list =
+                        new List<CompiledStage>();
+                list.Add(stage); moved.Add(stage);
+            }
+            if (moved.Count == 0) return;
+
+            CompiledStage lastEntityCreate = null;
+            foreach (var stage in plan.Stages)
+                if ((stage.Id ?? "").StartsWith("db-create-",
+                        StringComparison.Ordinal))
+                    lastEntityCreate = stage;
+
+            var result = new List<CompiledStage>(plan.Stages.Count);
+            foreach (var stage in plan.Stages)
+            {
+                if (moved.Contains(stage)) continue;
+                result.Add(stage);
+                string id = stage.Id ?? "";
+                if (stage.Tool == "create_data_table" &&
+                    !string.IsNullOrEmpty(stage.RevealSheet))
+                {
+                    List<CompiledStage> early;
+                    if (earlyBySheet.TryGetValue(stage.RevealSheet,
+                            out early))
+                        result.AddRange(early);
+                }
+                if (object.ReferenceEquals(stage, lastEntityCreate))
+                {
+                    result.AddRange(afterLastCreate);
+                    result.AddRange(summaryCreate);
+                }
+            }
+            if (lastEntityCreate == null)
+            {
+                result.AddRange(afterLastCreate);
+                result.AddRange(summaryCreate);
+            }
+            // Defensive: a reorder bug must never drop or duplicate
+            // a stage — fall back to the authored order.
+            if (result.Count != plan.Stages.Count ||
+                result.Distinct().Count() != plan.Stages.Count)
+                return;
+            plan.Stages = result;
+        }
+
+        /// <summary>Parse ds-totals-label-{i}[-{r}] /
+        /// ds-totals-{i}-{fieldKey}[-{r}] (never ds-totals-style-*).
+        /// Group = "{i}:{r}" so a label and its SUMs move together.</summary>
+        private static bool TryParseTotalsStage(string id,
+            out int sheetIndex, out string group, out string fieldKey)
+        {
+            sheetIndex = -1; group = null; fieldKey = null;
+            if (string.IsNullOrEmpty(id) ||
+                !id.StartsWith("ds-totals-", StringComparison.Ordinal) ||
+                id.StartsWith("ds-totals-style-",
+                    StringComparison.Ordinal))
+                return false;
+            string rest = id.Substring("ds-totals-".Length);
+            bool label = rest.StartsWith("label-",
+                StringComparison.Ordinal);
+            if (label) rest = rest.Substring("label-".Length);
+            int dash = rest.IndexOf('-');
+            string indexText = dash < 0 ? rest
+                : rest.Substring(0, dash);
+            if (!int.TryParse(indexText,
+                    NumberStyles.None, CultureInfo.InvariantCulture,
+                    out sheetIndex))
+                return false;
+            string tail = dash < 0 ? "" : rest.Substring(dash + 1);
+            if (label)
+            {
+                group = sheetIndex + ":" + tail;
+                return true;
+            }
+            // Field keys are lowercase ASCII with underscores; a
+            // trailing -{digits} is the totals-row suffix.
+            fieldKey = tail;
+            string rowSuffix = "";
+            int lastDash = tail.LastIndexOf('-');
+            if (lastDash > 0)
+            {
+                string maybeRow = tail.Substring(lastDash + 1);
+                int row;
+                if (int.TryParse(maybeRow, NumberStyles.None,
+                        CultureInfo.InvariantCulture, out row))
+                {
+                    fieldKey = tail.Substring(0, lastDash);
+                    rowSuffix = maybeRow;
+                }
+            }
+            group = sheetIndex + ":" + rowSuffix;
+            return fieldKey.Length > 0;
         }
 
         private static JObject HeadingCheckFor(DesignSheet sh)
@@ -5935,6 +6115,12 @@ namespace OMNIX.Core.Agent.Database
             };
         }
 
+        // allowExpansion: fill-down stages write the capacity rows
+        // below the sample table and Excel expands the ListObject
+        // over them (real-Excel 2026-12-29: heading/table checks
+        // passed at creation, then failed every cumulative VerifyAll
+        // after the first fill). The planned range is the minimum:
+        // top-left, width and headers stay exact, rows may grow.
         private static JObject HeadingCheck(string sheet, string title, string lastCol, int tableRows)
         {
             return new JObject
@@ -5942,7 +6128,8 @@ namespace OMNIX.Core.Agent.Database
                 ["kind"] = "heading", ["sheet"] = sheet,
                 ["address"] = "A1:" + lastCol + "1",
                 ["text"] = title,
-                ["aboveTable"] = "A" + HeaderRow + ":" + lastCol + (HeaderRow + tableRows)
+                ["aboveTable"] = "A" + HeaderRow + ":" + lastCol + (HeaderRow + tableRows),
+                ["allowExpansion"] = true
             };
         }
 
@@ -5953,7 +6140,8 @@ namespace OMNIX.Core.Agent.Database
                 ["kind"] = "table", ["sheet"] = sheet,
                 ["address"] = "A" + HeaderRow + ":" + lastCol + (HeaderRow + tableRows),
                 ["headers"] = headers.DeepClone(),
-                ["rows"] = tableRows
+                ["rows"] = tableRows,
+                ["allowExpansion"] = true
             };
         }
 

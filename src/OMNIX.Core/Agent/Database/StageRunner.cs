@@ -53,6 +53,13 @@ namespace OMNIX.Core.Agent.Database
         /// warning text (which may carry sheet/field labels).</summary>
         public System.Collections.Generic.List<string> WarningStageIds =
             new System.Collections.Generic.List<string>();
+        /// <summary>Ids of stages whose write landed, in order.
+        /// Applied is only a count, and a waived cosmetic stage
+        /// breaks the "first N stages" prefix assumption, so the
+        /// executor's rollback of this build's own sheets keys off
+        /// these exact ids (which create stages really landed).</summary>
+        public System.Collections.Generic.List<string> AppliedStageIds =
+            new System.Collections.Generic.List<string>();
 
         public bool Success { get { return Outcome == StageRunOutcome.Completed && Warnings.Count == 0; } }
     }
@@ -169,7 +176,7 @@ namespace OMNIX.Core.Agent.Database
                     {
                         if (!attempted) { attempted = true; result.Attempted++; }
                         Apply(stage);
-                        if (!applied) { applied = true; result.Applied++; }
+                        if (!applied) { applied = true; result.Applied++; result.AppliedStageIds.Add(stage.Id); }
                     }
                     catch (OperationCanceledException) { throw; }
                     catch (Exception ex)
@@ -189,7 +196,7 @@ namespace OMNIX.Core.Agent.Database
                             MarkApplying?.Invoke();
                             if (!attempted) { attempted = true; result.Attempted++; }
                             Apply(stage);
-                            if (!applied) { applied = true; result.Applied++; }
+                            if (!applied) { applied = true; result.Applied++; result.AppliedStageIds.Add(stage.Id); }
                         }
                         catch (OperationCanceledException) { throw; }
                         catch (Exception ex2)
@@ -220,6 +227,10 @@ namespace OMNIX.Core.Agent.Database
                         }
                     }
 
+                    // Stop pressed DURING the apply must land now,
+                    // not after a verify pass: check scope before
+                    // any further COM work (Ctrl+C <2s budget).
+                    EnsureScope?.Invoke();
                     OnPhase?.Invoke(stage, "verify");
                     var paceVerify = PaceVerify ?? Pace;
                     if (paceVerify != null) await paceVerify().ConfigureAwait(true);
@@ -245,7 +256,8 @@ namespace OMNIX.Core.Agent.Database
                                 MarkApplying?.Invoke();
                                 if (!attempted) { attempted = true; result.Attempted++; }
                                 Apply(stage);
-                                if (!applied) { applied = true; result.Applied++; }
+                                if (!applied) { applied = true; result.Applied++; result.AppliedStageIds.Add(stage.Id); }
+                                EnsureScope?.Invoke();
                                 verification = await Verify(stage).ConfigureAwait(true) ?? "";
                                 repaired = verification.StartsWith(
                                     "POSTCONDITIONS PASSED", StringComparison.Ordinal);

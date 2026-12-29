@@ -24,7 +24,6 @@
 
     <!-- === Chat === -->
     <sys:String x:Key="S.Chat.Send">Send</sys:String>
-    <sys:String x:Key="S.Chat.Stopping">Stopping…</sys:String>
     <sys:String x:Key="S.Chat.SendHint">Enter to send, Shift+Enter for a new line</sys:String>
     <sys:String x:Key="S.Chat.NewChat">New Chat</sys:String>
     <sys:String x:Key="S.Chat.AllChats">All chats</sys:String>
@@ -214,9 +213,6 @@
     <sys:String x:Key="S.Chat.CopyAll">Copy all</sys:String>
     <sys:String x:Key="S.Chat.MessageCards">Message cards</sys:String>
     <sys:String x:Key="S.Chat.ImportTxt">Import TXT</sys:String>
-    <sys:String x:Key="S.Chat.Steps">Steps</sys:String>
-    <sys:String x:Key="S.Chat.Expanded">Expanded</sys:String>
-    <sys:String x:Key="S.Chat.Collapsed">Collapsed</sys:String>
     <sys:String x:Key="S.Chat.JumpToBottom">Bottom</sys:String>
     <sys:String x:Key="S.Chat.ShowEarlier">Earlier messages</sys:String>
     <sys:String x:Key="S.Settings.Endpoint">API type</sys:String>
@@ -337,7 +333,6 @@
     <sys:String x:Key="S.Activity.Preview">preview</sys:String>
     <sys:String x:Key="S.Activity.Complete">complete</sys:String>
     <sys:String x:Key="S.Activity.Failed">failed</sys:String>
-    <sys:String x:Key="S.Activity.Trimmed">…earlier activity lines trimmed: {0}.</sys:String>
     <sys:String x:Key="S.Activity.Cancelled">cancelled</sys:String>
     <sys:String x:Key="S.Activity.Visual">visual check</sys:String>
     <sys:String x:Key="S.Activity.At">at</sys:String>
@@ -354,18 +349,6 @@
     <sys:String x:Key="S.Activity.ReadingReply">Reading model reply</sys:String>
     <sys:String x:Key="S.Activity.Retrying">Retrying</sys:String>
     <sys:String x:Key="S.Activity.Settings">Settings</sys:String>
-    <sys:String x:Key="S.Activity.Step">step</sys:String>
-    <sys:String x:Key="S.Execution.Lesson.Inspect">Inspect the actual target before changing it.</sys:String>
-    <sys:String x:Key="S.Execution.Lesson.Preview">Prepare the target range and proposed change.</sys:String>
-    <sys:String x:Key="S.Execution.Lesson.Apply">The actual Office tool applies the change.</sys:String>
-    <sys:String x:Key="S.Execution.Lesson.Verify">Compare actual content and formulas with the plan criteria.</sys:String>
-    <sys:String x:Key="S.Execution.Lesson.Incomplete">Some plan criteria still fail; inspect and repair the existing target.</sys:String>
-    <sys:String x:Key="S.Execution.Lesson.Verified">All recorded plan criteria passed this check.</sys:String>
-    <sys:String x:Key="S.Execution.Lesson.Complete">This tool ended; completion of the whole request is checked separately.</sys:String>
-    <sys:String x:Key="S.Execution.Lesson.Waiting">OMNIX is waiting for the selected model to respond.</sys:String>
-    <sys:String x:Key="S.Execution.Lesson.Processing">OMNIX is preparing the request, skill, and exact Office target.</sys:String>
-    <sys:String x:Key="S.Execution.Lesson.Failed">This stage stopped safely; inspect the recorded reason before retrying.</sys:String>
-    <sys:String x:Key="S.Execution.Lesson.Cancelled">This stage was cancelled; completed and verified work is kept.</sys:String>
     <sys:String x:Key="S.Chat.Interrupted">[Interrupted — check applied changes before retrying.]</sys:String>
     <sys:String x:Key="S.Reference.SearchTopic">Search function name or topic</sys:String>
     <sys:String x:Key="S.A11y.ChatView">OMNIX Chat</sys:String>
@@ -392,7 +375,6 @@
     <sys:String x:Key="S.Ribbon.OpenKeytip">W</sys:String>
     <sys:String x:Key="S.Ribbon.SettingsKeytip">S</sys:String>
     <sys:String x:Key="S.Context.Slide">Slide {0}</sys:String>
-    <sys:String x:Key="S.A11y.ExecutionHistory">Execution steps history</sys:String>
     <sys:String x:Key="S.A11y.BugFilePath">Bug monitor file path</sys:String>
     <sys:String x:Key="S.Settings.Milliseconds">{0} ms</sys:String>
     <sys:String x:Key="S.Settings.ModelState.Working">Working</sys:String>

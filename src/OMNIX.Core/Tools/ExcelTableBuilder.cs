@@ -515,24 +515,26 @@ namespace OMNIX.Core.Tools
                 PageSetupWarn(sheet, area, "PageSetup", "get", ex);
                 return;
             }
-            // Cosmetic print setup: each property isolated through
-            // PageSetupGuard (snapshot/attempted/applied/readback/
-            // rollback particles, exact typed values); failure warns
-            // and the database build continues — Ali's Excel rejected
-            // FitToPagesTall and aborted every build at db-lists.
+            // Cosmetic print setup ONCE per sheet, batched: each
+            // property isolated (a rejected FitToPagesTall warns
+            // and rolls back only itself; the build continues —
+            // Ali's Excel rejected it and aborted every build at
+            // db-lists), successes summarized in one group particle
+            // per sheet instead of four particles per property.
+            var printSpecs = new List<Logging.PageSetupSpec>();
             string orientation = (string)print["orientation"];
             if (orientation == "landscape" || orientation == "portrait")
             {
                 var expected = orientation == "landscape"
                     ? Excel.XlPageOrientation.xlLandscape
                     : Excel.XlPageOrientation.xlPortrait;
-                CosmeticPageSetup(sheet, area, new Logging.PageSetupSpec(
+                printSpecs.Add(new Logging.PageSetupSpec(
                     "Orientation", Logging.PageSetupValue.Enum, expected,
                     () => setup.Orientation,
                     v => setup.Orientation =
                         (Excel.XlPageOrientation)v));
             }
-            CosmeticPageSetup(sheet, area, new Logging.PageSetupSpec(
+            printSpecs.Add(new Logging.PageSetupSpec(
                 "PaperSize", Logging.PageSetupValue.Enum,
                 Excel.XlPaperSize.xlPaperA4,
                 () => setup.PaperSize,
@@ -543,14 +545,14 @@ namespace OMNIX.Core.Tools
                 fitWide >= 0 && fitWide <= 10 &&
                 fitTall >= 0 && fitTall <= 100)
             {
-                CosmeticPageSetup(sheet, area, new Logging.PageSetupSpec(
+                printSpecs.Add(new Logging.PageSetupSpec(
                     "Zoom", Logging.PageSetupValue.Bool, false,
                     () => setup.Zoom, v => setup.Zoom = v));
-                CosmeticPageSetup(sheet, area, new Logging.PageSetupSpec(
+                printSpecs.Add(new Logging.PageSetupSpec(
                     "FitToPagesWide", Logging.PageSetupValue.Int, fitWide,
                     () => setup.FitToPagesWide,
                     v => setup.FitToPagesWide = Convert.ToInt32(v)));
-                CosmeticPageSetup(sheet, area, new Logging.PageSetupSpec(
+                printSpecs.Add(new Logging.PageSetupSpec(
                     "FitToPagesTall", Logging.PageSetupValue.Int, fitTall,
                     () => setup.FitToPagesTall,
                     v => setup.FitToPagesTall = Convert.ToInt32(v)));
@@ -559,7 +561,7 @@ namespace OMNIX.Core.Tools
             if (repeatRows != null &&
                 System.Text.RegularExpressions.Regex.IsMatch(repeatRows,
                     @"^\$[1-9][0-9]{0,6}:\$[1-9][0-9]{0,6}$"))
-                CosmeticPageSetup(sheet, area, new Logging.PageSetupSpec(
+                printSpecs.Add(new Logging.PageSetupSpec(
                     "PrintTitleRows", Logging.PageSetupValue.Range,
                     repeatRows,
                     () => setup.PrintTitleRows,
@@ -567,17 +569,23 @@ namespace OMNIX.Core.Tools
             string footer = (string)print["footer"];
             if (!string.IsNullOrEmpty(footer) && footer.Length <= 255 &&
                 IsSafeFooter(footer))
-                CosmeticPageSetup(sheet, area, new Logging.PageSetupSpec(
+                printSpecs.Add(new Logging.PageSetupSpec(
                     "CenterFooter", Logging.PageSetupValue.Text, footer,
                     () => setup.CenterFooter,
                     v => setup.CenterFooter = Convert.ToString(v)));
             if (print["gridlines"] != null &&
                 print["gridlines"].Type == JTokenType.Boolean)
-                CosmeticPageSetup(sheet, area, new Logging.PageSetupSpec(
+                printSpecs.Add(new Logging.PageSetupSpec(
                     "PrintGridlines", Logging.PageSetupValue.Bool,
                     (bool)print["gridlines"],
                     () => setup.PrintGridlines,
                     v => setup.PrintGridlines = Convert.ToBoolean(v)));
+            string sheetName = "unknown", range = "unknown";
+            try { sheetName = sheet.Name; } catch { }
+            try { range = area.Address; } catch { }
+            Logging.PageSetupGuard.ExecuteCosmeticBatched(
+                "build_database", "create_sheet_print_setup",
+                sheetName, range, printSpecs);
         }
 
         private static bool IsSafeFooter(string footer)
@@ -604,17 +612,6 @@ namespace OMNIX.Core.Tools
         {
             try { apply(); }
             catch (Exception ex) { PageSetupWarn(sheet, area, property, "cosmetic", ex); }
-        }
-
-        private static void CosmeticPageSetup(Excel.Worksheet sheet,
-            Excel.Range area, Logging.PageSetupSpec spec)
-        {
-            string sheetName = "unknown", range = "unknown";
-            try { sheetName = sheet.Name; } catch { }
-            try { range = area.Address; } catch { }
-            Logging.PageSetupGuard.Execute("build_database",
-                "db-lists", sheetName, range, null, false,
-                new[] { spec });
         }
 
         private static void PageSetupWarn(Excel.Worksheet sheet,

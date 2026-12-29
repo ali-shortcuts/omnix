@@ -23,6 +23,17 @@ namespace OMNIX.Core.Logging
     /// dropped second-recorder lines) is recorded as a bug event in
     /// the primary monitor and the sendable export contains BOTH
     /// streams plus the comparison. Recording must never throw.
+    ///
+    /// Lane D decision: this recorder is an integrity WITNESS,
+    /// not a second complete monitor. Each record is identity
+    /// only (id/seq/severity/category/operation/status/outcome/
+    /// fingerprint/host/trace + hash chain) — no prompt, response,
+    /// formula or expected/actual — so it can prove the primary
+    /// lost an event but can never reconstruct what happened.
+    /// Completeness lives in BugMonitor + its build spool; dual
+    /// stays for gap/tamper disagreement, with rotation off
+    /// during a build so its own history is not deleted mid-build.
+    /// See docs/MONITOR-COMPLETENESS.md.
     /// </summary>
     internal static class DualMonitor
     {
@@ -529,7 +540,12 @@ namespace OMNIX.Core.Logging
                                 _seq--;
                             return;
                         }
-                        if (LogFileWriter.TryAppendStructured(path, line))
+                        if (BugMonitor.InBuildSession
+                            ? LogFileWriter
+                                .TryAppendStructuredNoRotate(
+                                    path, line)
+                            : LogFileWriter
+                                .TryAppendStructured(path, line))
                         {
                             _lastHash = (string)rec["hash"];
                             _tornTail = false;

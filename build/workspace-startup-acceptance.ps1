@@ -284,9 +284,9 @@ class WorkspaceStartupRegression {
             Check(apiPlain.Visibility==Visibility.Collapsed && apiPlain.Text.Length==0 && apiMasked.Visibility==Visibility.Visible && apiMasked.Password==typedKey,"API key eye did not re-mask the typed key");
             Check(settings.FindName("LoadModelsButton")!=null && settings.FindName("GetApiKeyButton")!=null,
                   "Detect models / Get API Key controls missing");
-            // Live activity (Ali): sections/tools/instructions/database
-            // stages must show in the composer activity box as they
-            // happen, open by default while busy.
+            // Elapsed seconds only in chat (Ali v0.3): no activity
+            // box/status line in the pane; live follow-along is on
+            // Excel itself, activity recorded in the monitor log.
             view.ShowChatTab();
             var liveChat=view.Chat;
             string liveLanguage=SettingsManager.Instance.Settings.UiLanguage;
@@ -296,28 +296,27 @@ class WorkspaceStartupRegression {
             liveChat.ShowOperation("waiting for model · Kilo Gateway · model-x · round 1","provider_request_sent");
             liveChat.ShowOperation("load_skill · excel-database","skill_load");
             liveChat.ShowOperation("3/12 · Headers · Sales!A1:F1 · tool=create_data_table · ribbon=Home · action=apply","stage_execution");
-            // Heartbeat/phase-only report must not wipe the stage label.
+            // Heartbeat/phase-only report must not wipe internal history.
             liveChat.ShowOperation("","stage_execution");
             view.UpdateLayout();
-            Check(((FrameworkElement)liveChat.FindName("ComposerStatusRow")).Visibility==Visibility.Visible,"Live activity status row not visible while busy");
-            Check(((FrameworkElement)liveChat.FindName("ExecutionDetails")).Visibility==Visibility.Visible,"Live activity details not open while busy");
-            var liveText=(TextBlock)liveChat.FindName("ExecutionText");
-            // Header is ONLY "Waiting for model" (Ali); the database
-            // stage label lives in the chronological history below.
-            Check(liveText.Text=="Waiting for model","Live activity header must be Waiting for model only: "+liveText.Text);
-            var liveHistory=(TextBox)liveChat.FindName("ExecutionHistory");
-            Check(liveHistory.Text.Contains("Skill · excel-database") && liveHistory.Text.Contains("3/12") && liveHistory.Text.Contains("Tool=create_data_table") && !liveHistory.Text.Contains("load_skill") && !liveHistory.Text.Contains("Ctrl+C"),"Live activity history missing localized skill/stage lines: "+liveHistory.Text);
-            Check(liveText.FontFamily.Source.Contains("Arial") && liveHistory.FontFamily.Source.Contains("Arial"),"Activity font is not Arial");
+            Check(((FrameworkElement)liveChat.FindName("ComposerStatusRow")).Visibility==Visibility.Visible,"Elapsed seconds row not visible while busy");
+            Check(liveChat.FindName("ExecutionDetails")==null && liveChat.FindName("ExecutionText")==null && liveChat.FindName("ExecutionToggle")==null && liveChat.FindName("ExecutionHistory")==null,"Activity box/status line/toggle must not exist in chat");
+            var liveElapsed=(TextBlock)liveChat.FindName("ExecutionElapsed");
+            // Chat shows ONLY elapsed seconds (Ali); stage/tool labels
+            // live in the internal monitor history, not the pane.
+            Check(liveElapsed.Text.EndsWith("s") && !liveElapsed.Text.Contains("Waiting") && !liveElapsed.Text.Contains("Sales"),"Chat must show elapsed seconds only: "+liveElapsed.Text);
+            Check(((System.Windows.Controls.Grid)liveChat.FindName("ComposerStatusRow")).Children.Count==1,"Elapsed row must contain only the seconds text");
+            Check(liveElapsed.FontSize==12,"Elapsed seconds font size wrong");
             Check(((FrameworkElement)liveChat.FindName("ComposerFrame")).MaxHeight>=210,"Busy composer cap too small");
             liveChat.SetBusy(false);
             SettingsManager.Instance.Settings.UiLanguage=liveLanguage;
-            Check(((FrameworkElement)liveChat.FindName("ComposerStatusRow")).Visibility==Visibility.Collapsed,"Live activity row survived request end");
+            Check(((FrameworkElement)liveChat.FindName("ComposerStatusRow")).Visibility==Visibility.Collapsed,"Elapsed seconds row survived request end");
             // All chats item lives in the resource ContextMenu: it must
             // resolve by name (no generated code-behind field exists).
             bool allChatsFound=false;
             foreach(var mi in liveChat.ActionsMenu.Items.OfType<MenuItem>()) if(mi.Name=="AllChatsMenuItem") allChatsFound=true;
             Check(allChatsFound,"All chats menu item missing from actions menu");
-            // Restore the Settings page the live-activity block switched
+            // Restore the Settings page the elapsed-seconds block switched
             // away from: the snapshot below must show Settings, and the
             // next theme cycle must not inherit a collapsed page.
             view.ShowSettingsTab();
@@ -714,13 +713,13 @@ class WorkspaceStartupRegression {
         var preferences=SettingsManager.Instance.Settings;bool priorTeaching=preferences.ExecutionTeachingMode;
         try {
             teachingView.SetBusy(true);preferences.ExecutionTeachingMode=false;teachingView.ShowOperation("write_to_cell","inspect");
-            var lesson=(TextBlock)teachingView.FindName("ExecutionLesson");Check(lesson.Visibility==Visibility.Collapsed,"Teaching details shown when disabled");
+            Check(teachingView.FindName("ExecutionLesson")==null && teachingView.FindName("ExecutionText")==null,"Teaching/activity text must not exist in chat");
             preferences.ExecutionTeachingMode=true;
             foreach(string phase in new[]{"inspect","preview","confirmation_wait","apply","stage_execution","repair","verify","stage_verify","visual","incomplete","verified","complete","waiting","provider_request_sent","first_token","streaming","retry","failover","preparing","processing","context_read","skill_load","provider_resolved","tool_call_received","plan_compile","skill_loaded_waiting_build","deterministic_rescue","timeout","failed","cancelled"}) {
                 teachingView.ShowOperation("write_to_cell",phase);
-                Check(lesson.Visibility==Visibility.Collapsed && lesson.Text.Length==0,"Activity other text must be removed for stage "+phase);
+                Check(((TextBlock)teachingView.FindName("ExecutionElapsed")).Text.Length>0 && !((TextBlock)teachingView.FindName("ExecutionElapsed")).Text.Contains("write_to_cell"),"Chat must show elapsed seconds only for stage "+phase);
             }
-            teachingView.SetBusy(false);Check(lesson.Visibility==Visibility.Collapsed,"Stale teaching stage remained after completion");
+            teachingView.SetBusy(false);Check(((FrameworkElement)teachingView.FindName("ComposerStatusRow")).Visibility==Visibility.Collapsed,"Stale elapsed row remained after completion");
             var roundtrip=Newtonsoft.Json.JsonConvert.DeserializeObject<OMNIX.Core.Settings.OmnixSettings>(Newtonsoft.Json.JsonConvert.SerializeObject(preferences));
             Check(roundtrip.ExecutionTeachingMode,"Teaching preference did not persist");
             Check(!Newtonsoft.Json.JsonConvert.DeserializeObject<OMNIX.Core.Settings.OmnixSettings>("{}").ExecutionTeachingMode,"Old settings silently enabled teaching mode");
@@ -1100,44 +1099,41 @@ class WorkspaceStartupRegression {
         SettingsManager.Instance.Settings.UiLanguage="en";
         var view=new OMNIX.Core.Ui.ChatView(); view.SetBusy(true);
         for(int i=0;i<500;i++) view.ShowOperation("read_selection_"+i,"inspect");
-        var history=(System.Windows.Controls.TextBox)view.FindName("ExecutionHistory");
-        // 400 operation lines + 1 trimmed-notice line at top.
-        Check(history.Text.Split(new[]{Environment.NewLine},StringSplitOptions.None).Length==401,"Operation history must be bounded at 400 plus trimmed notice");
+        var historyField=typeof(OMNIX.Core.Ui.ChatView).GetField("_operationHistory",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance);
+        var history=(System.Collections.Generic.Queue<string>)historyField.GetValue(view);
+        // Internal history bounded at 400; chat shows seconds only.
+        Check(history.Count==400,"Internal operation history must be bounded at 400");
         view.ShowOperation("read_selection","failed");
-        // While busy the header stays "Waiting for model" through
-        // per-tool terminal phases; it clears only at request end.
-        Check(history.Text.Contains("read_selection") && ((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text=="Waiting for model","Failed activity line / terminal label wrong");
-        view.SetBusy(false); string ended=history.Text; view.ShowOperation("late","apply");
-        Check(history.Text==ended,"Late progress changed finished request");
-        view.SetBusy(true); Check(history.Text.Length==0,"New request retained old operation history");
+        // While busy elapsed seconds stay through per-tool terminal
+        // phases; they clear only at request end. No status line.
+        Check(view.FindName("ExecutionText")==null && ((System.Windows.Controls.TextBlock)view.FindName("ExecutionElapsed")).Text.EndsWith("s"),"Failed phase must keep elapsed seconds only");
+        view.SetBusy(false); int endedCount=history.Count; view.ShowOperation("late","apply");
+        Check(history.Count==endedCount,"Late progress changed finished request");
+        view.SetBusy(true); Check(history.Count==0,"New request retained old operation history");
         view.ShowOperation("request","waiting"); view.SetBusy(false);
-        Check(!((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Contains("Waiting"),"Completed request still displayed waiting for model");
-        // Whole terminal-state class: every ending erases waiting,
-        // provider, elapsed and still-waiting from the composer, and
-        // late progress/provider updates cannot resurrect them.
+        Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionElapsed")).Text.Length==0,"Completed request still displayed elapsed seconds");
+        // Whole terminal-state class: every ending erases elapsed
+        // seconds from the composer, and late progress/provider
+        // updates cannot resurrect them. No status line ever.
         foreach(string terminal in new[]{"complete","failed","cancelled","timeout","incomplete"}) {
             view.SetBusy(true);
             view.SetExecutionProvider("Kilo Gateway","model-x");
             view.ShowOperation("request","provider_request_sent");
-            // Header is exactly "Waiting for model" (Ali): provider,
-            // model, operation and Ctrl+C never append to it.
-            var waitingText=(System.Windows.Controls.TextBlock)view.FindName("ExecutionText");
-            Check(waitingText.Text=="Waiting for model","Live activity header must be Waiting for model only: "+terminal+" text="+waitingText.Text);
-            Check(waitingText.ToolTip==null,"Waiting label must have no provider/other text: "+terminal);
+            var waitingElapsed=(System.Windows.Controls.TextBlock)view.FindName("ExecutionElapsed");
+            Check(waitingElapsed.Text.EndsWith("s") && view.FindName("ExecutionText")==null,"Chat must show elapsed seconds only: "+terminal+" text="+waitingElapsed.Text);
+            Check(waitingElapsed.ToolTip==null,"Elapsed seconds must have no provider/other text: "+terminal);
             view.ShowOperation("request",terminal);
-            Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text=="Waiting for model","Terminal phase blanked waiting header while busy: "+terminal);
-            var terminalText=(System.Windows.Controls.TextBlock)view.FindName("ExecutionText");
-            Check(!terminalText.Text.Contains("Kilo Gateway") && (terminalText.ToolTip==null || !terminalText.ToolTip.ToString().Contains("Kilo Gateway")),"Terminal phase kept provider label: "+terminal);
-            // Elapsed clock also stays while busy; cleared at request end
-            // (asserted after SetBusy(false) below).
+            Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionElapsed")).Text.EndsWith("s"),"Terminal phase blanked elapsed seconds while busy: "+terminal);
+            var terminalElapsed=(System.Windows.Controls.TextBlock)view.FindName("ExecutionElapsed");
+            Check(!terminalElapsed.Text.Contains("Kilo Gateway") && (terminalElapsed.ToolTip==null || !terminalElapsed.ToolTip.ToString().Contains("Kilo Gateway")),"Terminal phase kept provider label: "+terminal);
             view.SetBusy(false);
-            Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Length==0,"Request end kept status text: "+terminal);
+            Check(view.FindName("ExecutionText")==null,"Request end kept status text: "+terminal);
             Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionElapsed")).Text.Length==0,"Request end kept elapsed text: "+terminal);
             Check(view.FindName("ExecutionStillWaiting")==null,"Still-waiting element must not exist: "+terminal);
-            Check(((System.Windows.Controls.Grid)view.FindName("ComposerStatusRow")).Visibility==Visibility.Collapsed,"Request end kept status row visible: "+terminal);
+            Check(((System.Windows.Controls.Grid)view.FindName("ComposerStatusRow")).Visibility==Visibility.Collapsed,"Request end kept elapsed row visible: "+terminal);
             view.ShowOperation("request","waiting");
             view.SetExecutionProvider("Kilo Gateway","model-x");
-            Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Length==0,"Late progress resurrected waiting: "+terminal);
+            Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionElapsed")).Text.Length==0,"Late progress resurrected elapsed seconds: "+terminal);
         }
         SettingsManager.Instance.Settings.UiLanguage=language;
     }

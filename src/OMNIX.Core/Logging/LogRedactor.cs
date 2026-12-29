@@ -10307,6 +10307,29 @@ namespace OMNIX.Core.Logging
             return TryAppend(path, text, AppendOnce, true);
         }
 
+        // Lane D (monitor completeness): append WITHOUT rotation.
+        // Rotation deletes the oldest generation, so a database
+        // build that crosses MaxLogBytes silently lost its first
+        // events (Ali file: 5,531 dropped). The build-session
+        // spool and the dual hash chain use this while a build
+        // session is active; protection/mutex/drop counting are
+        // identical, only the destructive rotation is skipped.
+        // The file may grow past MaxLogBytes during the build;
+        // the next ordinary append after the build rotates it.
+        internal static bool TryAppendNoRotate(string path,
+            string text)
+        {
+            return TryAppend(path, text, AppendOnce, false,
+                false);
+        }
+
+        internal static bool TryAppendStructuredNoRotate(
+            string path, string text)
+        {
+            return TryAppend(path, text, AppendOnce, true,
+                false);
+        }
+
         // appendOnce is injectable so tests can simulate disk-full/locked
         // failures deterministically; it may throw, TryAppend absorbs it.
         internal static bool TryAppend(string path, string text,
@@ -10316,7 +10339,8 @@ namespace OMNIX.Core.Logging
         }
 
         private static bool TryAppend(string path, string text,
-            Func<string, string, bool> appendOnce, bool structured)
+            Func<string, string, bool> appendOnce, bool structured,
+            bool rotate = true)
         {
             if (string.IsNullOrEmpty(path) || text == null || appendOnce == null)
             {
@@ -10422,7 +10446,7 @@ namespace OMNIX.Core.Logging
                             : Math.Min(RotateCheckEveryBytes,
                                   since + lineBytes);
                 }
-                if (acquired && check)
+                if (acquired && check && rotate)
                     RotateIfNeeded(path);
                 for (int attempt = 1; attempt <= MaxAppendAttempts; attempt++)
                 {

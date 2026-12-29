@@ -26,8 +26,26 @@ namespace OMNIX.Core.Logging
     /// unhandled failures without asking for screenshots first.
     ///
     /// Privacy: messages/stacks pass export-grade redaction before disk.
-    /// Prompts, document content, tool arguments, provider bodies, API keys,
-    /// custom endpoints and user-profile paths are never intentionally stored.
+    /// API keys, custom endpoints and user-profile paths are never
+    /// intentionally stored. Lane D (Ali, monitor completeness): the
+    /// full provider prompt, model response, every action with its
+    /// expected/actual, formula text written and verification
+    /// expected-vs-actual ARE recorded (prompt/response gated by the
+    /// disclosed MonitorFullChatText opt-out, default on), always
+    /// secret-redacted via LogRedactor before disk.
+    ///
+    /// One-vs-two monitors decision (lane D, evidence in
+    /// docs/MONITOR-COMPLETENESS.md): this monitor plus its
+    /// append-only build-session spool is the ONE complete monitor
+    /// and the source of truth. ShadowMonitor only duplicates the
+    /// same capped batch (queue 5000 drop-oldest, doc 5000, flush
+    /// debounced 5-30s, breadcrumbs stripped, strings cut at
+    /// 32768) so it drops/delays exactly what the primary drops;
+    /// DualMonitor records identity only (hash chain, no content)
+    /// so it can prove a gap but never reconstruct prompt/formula/
+    /// expected/actual. Both stay ONLY as witnesses: shadow for
+    /// corrupt-primary reseed, dual for gap/tamper disagreement.
+    /// Completeness must never depend on either.
     /// Recording must never throw into Office.
     /// </summary>
     public static class BugMonitor
@@ -50,6 +68,31 @@ namespace OMNIX.Core.Logging
         public const int MaxEvents = 5000;
         public const int MaxBreadcrumbs = 3000;
         public const long MaxDocumentBytes = 16L * 1024 * 1024;
+        // Lane D: build-session spool. Every accepted event during
+        // a database build is appended live to this JSONL (no
+        // rotation, no cap, no dedupe) before deferral/trim can
+        // lose it, and the in-memory/document caps below are
+        // raised for the session so dropped counters do not move
+        // during a build. Ali file evidence: 5,531 events dropped
+        // (5,230 breadcrumb cap) in one build, so the raised caps
+        // sit an order of magnitude above a real build; the spool
+        // is the guarantee even past them.
+        public const string SpoolFileName =
+            "omnix-monitor-spool.jsonl";
+        public const int BuildSessionMaxEvents = 50000;
+        public const int BuildSessionMaxBreadcrumbs = 50000;
+        // Under the 32MB read cap: a build document must stay
+        // readable by the next session/host.
+        public const long BuildSessionMaxDocumentBytes =
+            24L * 1024 * 1024;
+        // Rich-text field caps (chars). Prompt/response carry the
+        // whole provider round (system budget 32k + history 16k +
+        // current 64k), formula the Excel limit, expected/actual
+        // one check/action payload.
+        public const int MaxPromptChars = 131072;
+        public const int MaxResponseChars = 131072;
+        public const int MaxFormulaChars = 8192;
+        public const int MaxExpectedActualChars = 16384;
         // mon0307d27: hard read cap shared by the document
         // reader and the watermark lookup. They disagreed
         // (32MB vs 16MB), so a 17MB readable document's
@@ -85,6 +128,183 @@ namespace OMNIX.Core.Logging
             public JObject Environment;
         }
         private const int MaxPendingBatches = 1000;
+
+        // Lane D build session: depth-counted (gateway request +
+        // build_database tool nest). While depth > 0 every
+        // accepted event is spooled live and caps are raised.
+        // Caller holds Gate for the counters; spool appends take
+        // the log writer's own cross-process mutex.
+        private static int _buildSessionDepth;
+        private static string _buildSessionId;
+        private static string _buildSessionLabel;
+        private static long _spoolSequence;
+        private static long _spoolFailures;
+        private static long _spooledEvents;
+
+        internal static bool InBuildSession
+        {
+            get { lock (Gate) return _buildSessionDepth > 0; }
+        }
+
+        internal static string BuildSessionId
+        {
+            get { lock (Gate) return _buildSessionId; }
+        }
+
+        internal static long SpoolFailureCount
+        {
+            get { lock (Gate) return _spoolFailures; }
+        }
+
+        internal static long SpooledEventCount
+        {
+            get { lock (Gate) return _spooledEvents; }
+        }
+
+        public static string SpoolPath
+        {
+            get { return Path.Combine(LogsDir, SpoolFileName); }
+        }
+
+        // Effective caps: raised only inside a build session.
+        // Caller may or may not hold Gate (Monitor reentrant).
+        internal static int EffectiveMaxEvents
+        {
+            get
+            {
+                lock (Gate)
+                    return _buildSessionDepth > 0
+                        ? BuildSessionMaxEvents : MaxEvents;
+            }
+        }
+
+        internal static int EffectiveMaxBreadcrumbs
+        {
+            get
+            {
+                lock (Gate)
+                    return _buildSessionDepth > 0
+                        ? BuildSessionMaxBreadcrumbs
+                        : MaxBreadcrumbs;
+            }
+        }
+
+        internal static long EffectiveMaxDocumentBytes
+        {
+            get
+            {
+                lock (Gate)
+                    return _buildSessionDepth > 0
+                        ? BuildSessionMaxDocumentBytes
+                        : MaxDocumentBytes;
+            }
+        }
+
+        private sealed class BuildSessionScope : IDisposable
+        {
+            private int _disposed;
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                    return;
+                EndBuildSession();
+            }
+        }
+
+        /// <summary>Begin a no-drop build session (lane D): spool
+        /// every accepted event live to SpoolFileName and raise
+        /// event/breadcrumb/deferred/pending/document caps until
+        /// the returned scope is disposed. Nested scopes count.
+        /// Never throws into Office.</summary>
+        public static IDisposable BeginBuildSession(string label)
+        {
+            try
+            {
+                lock (Gate)
+                {
+                    if (_buildSessionDepth == 0)
+                    {
+                        _buildSessionId = Guid.NewGuid()
+                            .ToString("N").Substring(0, 16);
+                        _buildSessionLabel = CleanToken(
+                            label ?? "build", 64);
+                    }
+                    _buildSessionDepth++;
+                }
+            }
+            catch { }
+            return new BuildSessionScope();
+        }
+
+        internal static void EndBuildSession()
+        {
+            try
+            {
+                bool ended = false;
+                lock (Gate)
+                {
+                    if (_buildSessionDepth > 0)
+                        _buildSessionDepth--;
+                    if (_buildSessionDepth == 0)
+                    {
+                        _buildSessionId = null;
+                        _buildSessionLabel = null;
+                        ended = true;
+                    }
+                }
+                // Shadow is debounced 5-30s; a build must not end
+                // with its witness copy still only in memory.
+                if (ended)
+                {
+                    try { ShadowMonitor.Flush(); } catch { }
+                    try { FlushPending(); } catch { }
+                }
+            }
+            catch { }
+        }
+
+        // Append one accepted event to the build spool, live.
+        // The wrapper carries spool order + build identity; the
+        // event itself is the exact object the primary received
+        // (already redacted at record time, and the log writer
+        // re-redacts per JSON value + fails closed on a known
+        // secret). No rotation: rotation deletes history.
+        private static void SpoolEvent(JObject ev)
+        {
+            string sessionId;
+            string label;
+            long seq;
+            lock (Gate)
+            {
+                if (_buildSessionDepth <= 0) return;
+                sessionId = _buildSessionId;
+                label = _buildSessionLabel;
+                seq = ++_spoolSequence;
+            }
+            try
+            {
+                var line = new JObject
+                {
+                    ["spoolSeq"] = seq,
+                    ["buildSession"] = sessionId,
+                    ["buildLabel"] = label,
+                    ["event"] = ev.DeepClone()
+                };
+                bool ok = LogFileWriter.TryAppendNoRotate(
+                    SpoolPath,
+                    line.ToString(Formatting.None) +
+                        Environment.NewLine);
+                lock (Gate)
+                {
+                    if (ok) _spooledEvents++;
+                    else _spoolFailures++;
+                }
+            }
+            catch
+            {
+                lock (Gate) _spoolFailures++;
+            }
+        }
 
         // Parsed-document cache for the persist path only. Every record
         // used to re-read + re-parse the whole (up to 2 MB) document,
@@ -2065,7 +2285,7 @@ namespace OMNIX.Core.Logging
             }
             Breadcrumbs.Enqueue(copy);
             bool crumbDropped = false;
-            while (Breadcrumbs.Count > MaxBreadcrumbs)
+            while (Breadcrumbs.Count > EffectiveMaxBreadcrumbs)
             {
                 // Info flood must not evict error
                 // breadcrumbs (integration mon0107):
@@ -2104,6 +2324,12 @@ namespace OMNIX.Core.Logging
                     Breadcrumbs.Clear();
                     Pending.Clear();
                     DeferredInfo.Clear();
+                    _buildSessionDepth = 0;
+                    _buildSessionId = null;
+                    _buildSessionLabel = null;
+                    _spoolSequence = 0;
+                    _spoolFailures = 0;
+                    _spooledEvents = 0;
                     _deferredEnvironment = null;
                     _droppedPendingBatches = 0;
                     _droppedDeferredInfo = 0;
@@ -3135,6 +3361,35 @@ namespace OMNIX.Core.Logging
         /// calling, but the monitor redacts AGAIN itself: trusting
         /// every caller meant one unredacted call site would write
         /// secrets into the sendable file. Bounded here too.</summary>
+        // Lane D rich text fields and their caps. chatText /
+        // userVisibleText keep the historical 32000 cap;
+        // prompt/response carry a whole provider round, formula
+        // the Excel limit, expected/actual one action/check.
+        internal static int RichTextCap(string textField)
+        {
+            switch (textField)
+            {
+                case "promptText": return MaxPromptChars;
+                case "responseText": return MaxResponseChars;
+                case "formulaText": return MaxFormulaChars;
+                case "expectedText":
+                case "actualText":
+                    return MaxExpectedActualChars;
+                default: return 32000;
+            }
+        }
+
+        internal static bool IsRichTextField(string textField)
+        {
+            return textField == "chatText" ||
+                textField == "userVisibleText" ||
+                textField == "promptText" ||
+                textField == "responseText" ||
+                textField == "formulaText" ||
+                textField == "expectedText" ||
+                textField == "actualText";
+        }
+
         public static bool RecordRich(string severity, string category,
             string operation, string status, string summary, string detail,
             string host, string officeVersion, string traceId,
@@ -3173,6 +3428,29 @@ namespace OMNIX.Core.Logging
                 evidenceChars);
         }
 
+        internal static bool RecordRichMirrored(
+            string severity, string category,
+            string operation, string status, string summary,
+            string parseDetail, string host,
+            string officeVersion, string traceId,
+            string textField, string text, int originalChars,
+            bool truncated, string provider, string model,
+            string why, string evidence, long stampSeq,
+            DateTime stampUtc, string storedDetail,
+            bool detailCut, int detailChars, string outcome,
+            string storedEvidence, bool? evidenceCut,
+            int evidenceChars, JObject extraTextFields)
+        {
+            return RecordRichCore(severity, category,
+                operation, status, summary, parseDetail, host,
+                officeVersion, traceId, textField, text,
+                originalChars, truncated, provider, model,
+                why, evidence, stampSeq, stampUtc,
+                storedDetail, detailCut, detailChars,
+                outcome, storedEvidence, evidenceCut,
+                evidenceChars, extraTextFields);
+        }
+
         private static bool RecordRichCore(
             string severity, string category,
             string operation, string status, string summary,
@@ -3185,7 +3463,8 @@ namespace OMNIX.Core.Logging
             bool? detailCutOverride, int detailCharsOverride,
             string outcomeOverride, string storedEvidence,
             bool? evidenceCutOverride,
-            int evidenceCharsOverride)
+            int evidenceCharsOverride,
+            JObject extraTextFields = null)
         {
             try
             {
@@ -3237,9 +3516,9 @@ namespace OMNIX.Core.Logging
                 ev["originalChars"] = Math.Max(
                     Math.Max(0, originalChars),
                     text != null ? text.Length : 0);
-                string storedText = RedactRichText(text, ref truncated);
-                if (textField == "chatText" ||
-                    textField == "userVisibleText")
+                string storedText = RedactRichText(text,
+                    ref truncated, RichTextCap(textField));
+                if (IsRichTextField(textField))
                 {
                     ev[textField] = storedText;
                     ev["recordedChars"] = storedText.Length;
@@ -3309,6 +3588,34 @@ namespace OMNIX.Core.Logging
                     ev.Remove("evidenceChars");
                     ev.Remove("evidenceTruncated");
                 }
+                // Lane D extra rich fields (expectedText /
+                // actualText / formulaText beside the main text):
+                // re-redacted here at their own cap, never trusted
+                // from the caller, with honest truncation stamps.
+                if (extraTextFields != null)
+                    foreach (JProperty prop in
+                        extraTextFields.Properties())
+                    {
+                        if (!IsRichTextField(prop.Name) ||
+                            prop.Name == textField)
+                            continue;
+                        string rawExtra =
+                            prop.Value != null &&
+                            prop.Value.Type == JTokenType.String
+                                ? (string)prop.Value : null;
+                        if (rawExtra == null) continue;
+                        bool extraCut = false;
+                        string storedExtra = RedactRichText(
+                            rawExtra, ref extraCut,
+                            RichTextCap(prop.Name));
+                        ev[prop.Name] = storedExtra;
+                        ev[prop.Name + "Chars"] =
+                            rawExtra.Length;
+                        if (extraCut)
+                            ev[prop.Name + "Truncated"] = true;
+                        else
+                            ev.Remove(prop.Name + "Truncated");
+                    }
                 AddStructuredFields(ev, detail, status, operation,
                     outcomeOverride);
                 if (detailCutOverride.HasValue)
@@ -4339,6 +4646,15 @@ namespace OMNIX.Core.Logging
             JArray runtimeEventsExport = ReadJsonLinesExport(
                 Path.Combine(LogsDir, "runtime-events.jsonl"),
                 500, out runtimeEventsSummary);
+            // Lane D: the build spool is part of the one
+            // sendable file, whole (not the 500-line/2MB tail
+            // other jsonl exports use): it is the no-drop record
+            // of the build, prompt/formula/expected/actual
+            // included.
+            JObject spoolSummary;
+            JArray spoolExport = ReadJsonLinesExport(
+                SpoolPath, BuildSessionMaxEvents,
+                out spoolSummary, 64L * 1024 * 1024, 300000);
             var logTails = new JObject();
             var logTailsSummary = new JObject();
             string[][] tailFiles =
@@ -4381,7 +4697,8 @@ namespace OMNIX.Core.Logging
             orderedLogTails["ui"] = logTails["ui"];
             orderedLogTails["gateway"] = logTails["gateway"];
             JArray breadcrumbExport =
-                BreadcrumbSnapshot(MaxBreadcrumbs);
+                BreadcrumbSnapshot(
+                    BuildSessionMaxBreadcrumbs);
             DateTime generatedUtc = MonotonicUtcNow();
             var report = new JObject
             {
@@ -4394,8 +4711,8 @@ namespace OMNIX.Core.Logging
                 ["generatedLocal"] = FormatLocal(generatedUtc),
                 ["bugFile"] = "%LOCALAPPDATA%\\OMNIX\\logs\\" + FileName,
                 ["howToSendFa"] = "همین فایل JSON را کامل برای پشتیبانی بفرستید؛ کلید API در آن نیست. توجه: برای عیب‌یابی موقت، متن کامل گفت‌وگو (پیام‌های شما و پاسخ‌های مدل) در این فایل ثبت می‌شود؛ در تنظیمات می‌توانید خاموشش کنید.",
-                ["howToSendEn"] = "Send this complete JSON file to support; it contains no API keys. Note: for temporary debugging it DOES record the full chat text (your messages and model replies); you can turn that off in Settings.",
-                ["privacy"] = "Secrets/API keys redacted before writing/export and never recorded. Temporary debugging (Settings opt-out, default on): full chat user+model texts and exact user-visible error/refusal texts ARE recorded. No document content, tool arguments, custom endpoints or user-profile paths are intentionally included.",
+                ["howToSendEn"] = "Send this complete JSON file to support; it contains no API keys. Note: for temporary debugging it DOES record the full prompt, chat text (your messages and model replies), every action with expected/actual and formulas written; you can turn prompt/chat recording off in Settings.",
+                ["privacy"] = "Secrets/API keys redacted before writing/export and never recorded. Temporary debugging (Settings opt-out, default on): full provider prompt, model response, chat user+model texts and exact user-visible error/refusal texts ARE recorded. Every action is recorded live with expected/actual, formula text written and verification expected-vs-actual (secret-redacted). Custom endpoints and user-profile paths are not intentionally included.",
                 ["monitor"] = doc,
                 ["proactiveAudit"] = BugMonitorAudit.LastReport ?? new JObject
                 {
@@ -4476,13 +4793,27 @@ namespace OMNIX.Core.Logging
                 ["recentStructuredErrors"] = structuredErrors,
                 ["recentStructuredErrorsSummary"] =
                     structuredErrorsSummary,
+                ["monitorSpool"] = spoolExport,
+                ["monitorSpoolSummary"] = new JObject
+                {
+                    ["file"] = SpoolFileName,
+                    ["spooledEventsSession"] =
+                        SpooledEventCount,
+                    ["spoolFailuresSession"] =
+                        SpoolFailureCount,
+                    ["inBuildSession"] = InBuildSession,
+                    ["export"] = spoolSummary
+                },
                 ["breadcrumbs"] = breadcrumbExport,
                 ["breadcrumbsSummary"] = new JObject
                 {
                     ["exported"] = breadcrumbExport.Count,
                     ["droppedBreadcrumbs"] =
                         DroppedBreadcrumbCount,
-                    ["cap"] = MaxBreadcrumbs
+                    ["cap"] = breadcrumbExport.Count >
+                        MaxBreadcrumbs
+                        ? BuildSessionMaxBreadcrumbs
+                        : MaxBreadcrumbs
                 },
                 ["logTails"] = orderedLogTails,
                 ["logTailsSummary"] = logTailsSummary,
@@ -5151,6 +5482,11 @@ namespace OMNIX.Core.Logging
                     copy.Remove("environment");
                     copy.Remove("chatText");
                     copy.Remove("userVisibleText");
+                    copy.Remove("promptText");
+                    copy.Remove("responseText");
+                    copy.Remove("formulaText");
+                    copy.Remove("expectedText");
+                    copy.Remove("actualText");
                     copy.Remove("evidence");
                     copy.Remove("stack");
                     copy.Remove("innerExceptions");
@@ -5193,6 +5529,11 @@ namespace OMNIX.Core.Logging
                 copy.Remove("environment");
                 copy.Remove("chatText");
                 copy.Remove("userVisibleText");
+                copy.Remove("promptText");
+                copy.Remove("responseText");
+                copy.Remove("formulaText");
+                copy.Remove("expectedText");
+                copy.Remove("actualText");
                 copy.Remove("evidence");
                 copy.Remove("stack");
                 copy.Remove("innerExceptions");
@@ -5620,7 +5961,9 @@ namespace OMNIX.Core.Logging
             foreach (JObject ev in batch)
                 DeferredInfo.Add((JObject)ev.DeepClone());
             bool deferredDropped = false;
-            while (DeferredInfo.Count > MaxDeferredInfoEvents)
+            while (DeferredInfo.Count > (InBuildSession
+                ? BuildSessionMaxEvents
+                : MaxDeferredInfoEvents))
             {
                 DeferredInfo.RemoveAt(0);
                 deferredDropped = true;
@@ -5755,6 +6098,12 @@ namespace OMNIX.Core.Logging
             // dedupes by id, so flush retries re-record safely.
             if (drainQueues)
             {
+                // Lane D: spool FIRST, live, before deferral,
+                // dedupe, trim or a failed rewrite can lose the
+                // event. Flush retries (drainQueues=false) do not
+                // re-spool: the event was spooled on acceptance.
+                foreach (JObject ev in batch)
+                    SpoolEvent(ev);
                 try { ShadowMonitor.RecordBatch(batch); }
                 catch { }
             }
@@ -6029,9 +6378,11 @@ namespace OMNIX.Core.Logging
                     // a genuinely over-cap one drops oldest events.
                     string serialized = doc.ToString(Formatting.Indented);
                     while (events.Count > 1 &&
-                           Encoding.UTF8.GetByteCount(serialized) > MaxDocumentBytes &&
+                           Encoding.UTF8.GetByteCount(serialized) >
+                               EffectiveMaxDocumentBytes &&
                            Encoding.UTF8.GetByteCount(
-                               doc.ToString(Formatting.None)) > MaxDocumentBytes)
+                               doc.ToString(Formatting.None)) >
+                               EffectiveMaxDocumentBytes)
                     {
                         int drop = Math.Max(1, events.Count / 10);
                         int dropped = SafeInt(doc["droppedEvents"], 0);
@@ -6881,7 +7232,7 @@ namespace OMNIX.Core.Logging
             int total = 0;
             foreach (PendingBatch batch in Pending)
                 total += batch.Events.Count;
-            while (total > MaxEvents)
+            while (total > EffectiveMaxEvents)
             {
                 bool removed = false;
                 for (int pass = 0; pass < 3 && !removed; pass++)
@@ -6943,7 +7294,8 @@ namespace OMNIX.Core.Logging
         {
             int droppedBefore = _droppedPendingBatches;
             Pending.Enqueue(CopyPendingBatch(batch, environment));
-            while (Pending.Count > MaxPendingBatches)
+            while (Pending.Count > (InBuildSession
+                ? 10000 : MaxPendingBatches))
             {
                 // mon1407: count dropped EVENTS, not batches: a
                 // drained deferred batch can hold 1000+ events,
@@ -6973,7 +7325,8 @@ namespace OMNIX.Core.Logging
             rebuilt.Enqueue(CopyPendingBatch(batch, environment));
             foreach (PendingBatch item in Pending)
                 rebuilt.Enqueue(item);
-            while (rebuilt.Count > MaxPendingBatches)
+            while (rebuilt.Count > (InBuildSession
+                ? 10000 : MaxPendingBatches))
             {
                 // mon2237d26: `keep` was mutated by the
                 // keep-- loop to -1, so the recount summed
@@ -7226,9 +7579,9 @@ namespace OMNIX.Core.Logging
                 estimate += 2L * environment
                     .ToString(Formatting.None).Length;
             int eventExcess = Math.Max(0,
-                events.Count - MaxEvents);
+                events.Count - EffectiveMaxEvents);
             if (eventExcess == 0 &&
-                estimate <= MaxDocumentBytes)
+                estimate <= EffectiveMaxDocumentBytes)
             {
                 doc["droppedEvents"] = dropped;
                 return;
@@ -7261,12 +7614,13 @@ namespace OMNIX.Core.Logging
             // Written form is indented: budget compact event
             // bytes at 85% of the cap; the exact indented
             // check in PersistBatch still binds.
-            long budget = MaxDocumentBytes * 85 / 100;
+            long budget =
+                EffectiveMaxDocumentBytes * 85 / 100;
             int victims = Math.Min(eventExcess, count);
             long removedBytes = 0;
             for (int i = 0; i < victims; i++)
                 removedBytes += sizes[order[i]];
-            while (estimate > MaxDocumentBytes &&
+            while (estimate > EffectiveMaxDocumentBytes &&
                    totalEventBytes - removedBytes > budget &&
                    victims < count - 1)
             {
@@ -10301,7 +10655,7 @@ namespace OMNIX.Core.Logging
                 ["updatedUtc"] = FormatUtc(createdUtc),
                 ["updatedLocal"] = FormatLocal(createdUtc),
                 ["bugFile"] = "%LOCALAPPDATA%\\OMNIX\\logs\\" + FileName,
-                ["privacy"] = "Secrets/API keys redacted before writing and never recorded. Temporary debugging (Settings opt-out, default on): full chat user+model texts and exact user-visible error/refusal texts ARE recorded. No document content, tool arguments, custom endpoints or user-profile paths are intentionally included.",
+                ["privacy"] = "Secrets/API keys redacted before writing and never recorded. Temporary debugging (Settings opt-out, default on): full provider prompt, model response, chat user+model texts and exact user-visible error/refusal texts ARE recorded. Every action is recorded live with expected/actual, formula text written and verification expected-vs-actual (secret-redacted). Custom endpoints and user-profile paths are not intentionally included.",
                 ["environment"] = new JObject(),
                 ["droppedEvents"] = 0,
                 ["droppedByReason"] = new JObject(),
@@ -11990,14 +12344,17 @@ namespace OMNIX.Core.Logging
         // plain form silently dropped earlier lines, so a capped
         // install/runtime/error tail looked complete.
         private static JArray ReadJsonLinesExport(string path,
-            int max, out JObject summary)
+            int max, out JObject summary,
+            long tailBytes = 2L * 1024 * 1024,
+            int maxLineChars = 65536)
         {
             int omitted; bool partialTail;
             int omittedMalformed; int blankLines;
             bool present; bool unreadable;
             JArray arr = ReadJsonLines(path, max, out omitted,
                 out partialTail, out omittedMalformed,
-                out blankLines, out present, out unreadable);
+                out blankLines, out present, out unreadable,
+                tailBytes, maxLineChars);
             if (omitted > 0 || partialTail)
             {
                 var marker = new JObject
@@ -12027,7 +12384,9 @@ namespace OMNIX.Core.Logging
         private static JArray ReadJsonLines(string path, int max,
             out int omitted, out bool partialTail,
             out int omittedMalformed, out int blankLines,
-            out bool present, out bool unreadable)
+            out bool present, out bool unreadable,
+            long tailBytes = 2L * 1024 * 1024,
+            int maxLineChars = 65536)
         {
             omitted = 0;
             omittedMalformed = 0;
@@ -12053,7 +12412,7 @@ namespace OMNIX.Core.Logging
                 using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
                            FileShare.ReadWrite | FileShare.Delete))
                 {
-                    const long tail = 2L * 1024 * 1024;
+                    long tail = tailBytes;
                     bool partial = stream.Length > tail;
                     partialTail = partial;
                     if (partial) stream.Seek(-tail, SeekOrigin.End);
@@ -12080,7 +12439,7 @@ namespace OMNIX.Core.Logging
                             // cap replaced exactly the longest,
                             // most diagnostic runtime events with
                             // a malformed marker.
-                            if (line.Length > 65536)
+                            if (line.Length > maxLineChars)
                                 lines.Add("{\"malformedLine\":" +
                                     "\"<overlong line omitted: " +
                                     line.Length + " chars>\"}");
@@ -12396,16 +12755,18 @@ namespace OMNIX.Core.Logging
                         copy[outName] = prop.Value.DeepClone();
                     else if (sensitiveName && credentialValue)
                         copy[outName] = "<redacted>";
-                    else if ((prop.Name == "chatText" ||
-                              prop.Name == "userVisibleText") &&
+                    else if (IsRichTextField(prop.Name) &&
                              prop.Value.Type == JTokenType.String)
-                        // Full chat/outcome text (temporary debugging,
-                        // already secret-redacted at write time): keep
-                        // it whole in the sendable report instead of
-                        // the generic 8000-char string cap.
+                        // Full chat/prompt/response/formula/
+                        // expected/actual text (temporary
+                        // debugging, already secret-redacted at
+                        // write time): keep it whole in the
+                        // sendable report at its field cap
+                        // instead of the generic 8000-char cap.
                         copy[outName] = new JValue(
                             CleanTextMarked(
-                                (string)prop.Value, 32000));
+                                (string)prop.Value,
+                                RichTextCap(prop.Name)));
                     else copy[outName] = RedactToken(prop.Value, depth + 1);
                 }
                 return copy;
@@ -12597,6 +12958,11 @@ namespace OMNIX.Core.Logging
                 InnerFingerprintBasis(ev) + "|" +
                 SafeString(ev["chatText"]) + "|" +
                 SafeString(ev["userVisibleText"]) + "|" +
+                SafeString(ev["promptText"]) + "|" +
+                SafeString(ev["responseText"]) + "|" +
+                SafeString(ev["formulaText"]) + "|" +
+                SafeString(ev["expectedText"]) + "|" +
+                SafeString(ev["actualText"]) + "|" +
                 // mon0237: volatile durationMs=/chars= in the
                 // journal summary split every repeat into a new
                 // event; exception branch excluded summary, so
@@ -12944,10 +13310,11 @@ namespace OMNIX.Core.Logging
         /// bounded before the regex passes (headroom keeps a secret
         /// straddling the kept region matchable, as in CleanText);
         /// whitespace is preserved, unlike CleanText's trim.</summary>
-        private static string RedactRichText(string text, ref bool truncated)
+        private static string RedactRichText(string text,
+            ref bool truncated, int max = 32000)
         {
             string raw = text ?? "";
-            const int max = 32000;
+            if (max < 1) max = 32000;
             // Over-cap input is truncated even when redaction shrinks
             // it under the cap (a 37k opaque run redacts to a marker):
             // the flag must not claim the full text was recorded.

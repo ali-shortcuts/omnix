@@ -28,7 +28,7 @@ floor when ids are missing (MSI 2016, or detection missed Click-to-Run).
 
 | Windows | Build | OMNIX |
 | --- | --- | --- |
-| Windows 8.1 and older | < 10240 | Installer refuses (fa/en message) |
+| Windows 8.1 and older | < 10240 | Installer refuses (English-only message) |
 | Windows 10 | 10240–19045 | Supported |
 | Windows 11 | ≥ 22000 | Supported |
 
@@ -40,11 +40,11 @@ claimed. Registry detection (installer, maintenance script, and now
 Office process reads HKLM through WOW6432Node by default and can miss
 the native Click-to-Run configuration.
 
-## Gates (fail closed, fa/en)
+## Gates (fail closed; installer English only, pane fa/en)
 
 1. **Installer** (`CompatGateDecision`, mirrored in C#
    `CompatibilityGate`): Windows build < 10240, no Office, or only
-   pre-2013 Office → Setup exits with a bilingual message. A pre-2013
+   pre-2013 Office → Setup exits with an English-only message. A pre-2013
    Office beside a supported one only warns.
 2. **Runtime** (`CompatibilityGate.RuntimeOfficeSupported`): the
    canonical `HKCU\Software\Microsoft\Office\<Host>\Addins\OMNIX`

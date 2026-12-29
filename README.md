@@ -21,7 +21,7 @@
 ---
 
 > [!IMPORTANT]
-> **Release status: v0.2.** OMNIX passes **84,421 tests** locally; a full green Windows CI run for this build and real desktop Excel, Word, and PowerPoint validation are still pending, tracked in [issue #53](https://github.com/ali-shortcuts/omnix/issues/53). Version numbers are always **exactly two numbers** — v0.2 stays v0.2 until real-Office proof is complete.
+> **Release status: v0.2.** OMNIX passes **84,571 tests** locally; a full green Windows CI run for this build and real desktop Excel, Word, and PowerPoint validation are still pending, tracked in [issue #53](https://github.com/ali-shortcuts/omnix/issues/53). Version numbers are always **exactly two numbers** — v0.2 stays v0.2 until real-Office proof is complete.
 
 ## ✨ What is OMNIX?
 
@@ -39,8 +39,8 @@ You ask in plain language. OMNIX reads the relevant Office context, plans the wo
 
 | Installer | Size | Best for |
 | --- | ---: | --- |
-| **[OMNIX-Setup-0.2-Lite.exe](https://github.com/ali-shortcuts/omnix/releases/tag/v0.2)** | **3,008,301 bytes (~3.0 MB)** | Most users with internet access |
-| **[OMNIX-Setup-0.2-Offline.exe](https://github.com/ali-shortcuts/omnix/releases/tag/v0.2)** | **44,657,517 bytes (~44.6 MB)** | Offline or USB installation; everything bundled |
+| **[OMNIX-Setup-0.2-Lite.exe](https://github.com/ali-shortcuts/omnix/releases/tag/v0.2)** | **4,624,067 bytes (~4.6 MB)** | Most users with internet access |
+| **[OMNIX-Setup-0.2-Offline.exe](https://github.com/ali-shortcuts/omnix/releases/tag/v0.2)** | **46,273,466 bytes (~46.3 MB)** | Offline or USB installation; everything bundled |
 | `SHA256SUMS.txt` | — | Verify both installers |
 
 ### Install in four steps
@@ -108,15 +108,15 @@ It handles Jalali dates, AFN and USD separation, local headings, right-to-left l
 
 | Measure | Current value |
 | --- | ---: |
-| Automated tests | **84,421 tests** |
+| Automated tests | **84,571 tests** |
 | Office capabilities | **323** |
 | Excel capabilities | **161** |
 | Word capabilities | **83** |
 | PowerPoint capabilities | **79** |
-| UI localization | **428 localization keys** |
+| UI localization | **410 localization keys** |
 | UI languages | Persian RTL / English LTR |
-| Lite installer | **3,008,301 bytes** |
-| Offline installer | **44,657,517 bytes** |
+| Lite installer | **4,624,067 bytes** |
+| Offline installer | **46,273,466 bytes** |
 
 The interface is fully selectable: Persian shows Persian with correct right-to-left layout; English shows English with correct left-to-right layout. Switching does not require restarting Office.
 
@@ -186,7 +186,7 @@ Each Office window keeps its own workspace, provider state, cancellation token, 
 
 ## ✅ Honest status
 
-**Proven:** deterministic database logic, capability registry and dispatch, provider routing, installer lifecycle, packaging, security gates, localization parity, and **84,421 tests** in automated Windows and Linux CI.
+**Proven:** deterministic database logic, capability registry and dispatch, provider routing, installer lifecycle, packaging, security gates, localization parity, and **84,571 tests** in automated Windows and Linux CI.
 
 **Not yet proven:** the complete experience inside real desktop Microsoft Office on a user machine. That is exactly what [issue #53](https://github.com/ali-shortcuts/omnix/issues/53) tracks. OMNIX will not claim production proof from CI alone.
 

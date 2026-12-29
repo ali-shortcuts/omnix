@@ -193,6 +193,31 @@ namespace OMNIX.Core.AiGateway
             var terminal = new RequestTerminalState();
             var previous = ActiveTerminal.Value;
             ActiveTerminal.Value = terminal;
+            // Lane D: a database-build request runs inside a
+            // no-drop monitor build session from prompt to final
+            // verification (spool live, caps raised). The tool
+            // layer opens its own nested session for builds the
+            // intent detector did not predict.
+            IDisposable buildSession = null;
+            try
+            {
+                var recentUserTexts = (request != null &&
+                        request.History != null
+                    ? request.History
+                        .Where(t => t != null &&
+                            t.Role == ChatRole.User)
+                        .Select(t => t.Text).ToList()
+                    : new List<string>());
+                if (DeterministicFallback
+                        .IsDatabaseBuildRequest(
+                            request != null &&
+                            request.UserTurn != null
+                                ? request.UserTurn.Text : null,
+                            recentUserTexts))
+                    buildSession = BugMonitor
+                        .BeginBuildSession("database_build");
+            }
+            catch { buildSession = null; }
             try
             {
                 return await ChatAsyncCore(request, hostAdapter,
@@ -228,6 +253,8 @@ namespace OMNIX.Core.AiGateway
             finally
             {
                 ActiveTerminal.Value = previous;
+                if (buildSession != null)
+                    buildSession.Dispose();
             }
         }
 
@@ -1042,6 +1069,12 @@ namespace OMNIX.Core.AiGateway
                     "waiting for model · " + (provider.Info.DisplayName ?? provider.Info.Id) +
                     (providerCredentials != null && !string.IsNullOrEmpty(providerCredentials.Model) ? " · " + providerCredentials.Model : "") +
                     " · round " + (round + 1) + " · at=provider · why=await_reply");
+                // Lane D: full prompt text for this round, live,
+                // before the send (chars-only was the gap).
+                RecordPromptText(req, history, current,
+                    "round=" + (round + 1) +
+                    ";databaseBuild=" + databaseBuild +
+                    ";mutation=" + mutationRequested);
                 RuntimeDiagnosticJournal.Event("provider_call_start", null, "start", null, null,
                     "round=" + (round + 1) + "; historyTurns=" + history.Count +
                     "; currentChars=" + (current != null && current.Text != null ? current.Text.Length : 0) +
@@ -1484,6 +1517,13 @@ namespace OMNIX.Core.AiGateway
                 }
 
                 if (response != null)
+                {
+                    RecordResponseText(ModelReplyText(response),
+                        "round=" + (round + 1) +
+                        ";finish=" + (response.FinishReason ??
+                            "none") +
+                        ";toolCalls=" + (response.ToolCalls ==
+                            null ? 0 : response.ToolCalls.Count));
                     RecordChatText("model", ModelReplyText(response),
                         "round=" + (round + 1) +
                         ";transport=" + (req.UseNativeTools
@@ -1492,6 +1532,7 @@ namespace OMNIX.Core.AiGateway
                         ";toolCalls=" + (response.ToolCalls == null
                             ? 0 : response.ToolCalls.Count) +
                         ";evidence=" + capabilityEvidence);
+                }
                 if (response == null)
                 {
                     visibleDelta.Complete(true, null);
@@ -3010,7 +3051,7 @@ namespace OMNIX.Core.AiGateway
         // staged executor path; honest note that the model failed.
         // Only whitelisted diagnostic fields reach the monitor;
         // TechnicalDetails as a whole never goes to disk.
-        // Exact no-valid-answer evidence for the activity box +
+        // Exact no-valid-answer evidence for internal history +
         // monitor: provider/model, why (canonical token), and safe
         // evidence fields only (error code, HTTP, category, finish
         // reason, counts) — never response/document text or keys.
@@ -3481,6 +3522,58 @@ namespace OMNIX.Core.AiGateway
                 if (!SettingsManager.Instance.Settings
                         .MonitorFullChatTextEnabled) return;
                 RuntimeDiagnosticJournal.ChatText(role, text, detail);
+            }
+            catch { }
+        }
+
+        // Full prompt/response to the monitor (lane D): same
+        // disclosed opt-out gate as chat text; redaction inside
+        // the journal + BugMonitor, keys never recorded.
+        private static void RecordPromptText(ChatRequest req,
+            List<ChatTurn> history, ChatTurn current,
+            string detail)
+        {
+            try
+            {
+                if (req == null) return;
+                if (!SettingsManager.Instance.Settings
+                        .MonitorFullChatTextEnabled) return;
+                var sb = new StringBuilder();
+                sb.Append("[system]\n")
+                  .Append(req.SystemPrompt ?? "");
+                if (history != null)
+                    foreach (ChatTurn turn in history)
+                    {
+                        if (turn == null) continue;
+                        sb.Append("\n[history ")
+                          .Append(turn.Role.ToString()
+                              .ToLowerInvariant())
+                          .Append("]\n")
+                          .Append(turn.Text ?? "");
+                    }
+                sb.Append("\n[current ")
+                  .Append(current != null
+                      ? current.Role.ToString()
+                          .ToLowerInvariant() : "user")
+                  .Append("]\n")
+                  .Append(current != null
+                      ? current.Text ?? "" : "");
+                RuntimeDiagnosticJournal.PromptText(
+                    sb.ToString(), detail);
+            }
+            catch { }
+        }
+
+        private static void RecordResponseText(string text,
+            string detail)
+        {
+            try
+            {
+                if (text == null) return;
+                if (!SettingsManager.Instance.Settings
+                        .MonitorFullChatTextEnabled) return;
+                RuntimeDiagnosticJournal.ResponseText(text,
+                    detail);
             }
             catch { }
         }

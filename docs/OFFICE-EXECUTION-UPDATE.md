@@ -39,8 +39,10 @@ Windows build/runtime acceptance must pass before publishing an installer. GitHu
   Parsing remains data-only: no reflection/eval is used, only one call is accepted, and
   the normal whitelist, scope guard and write confirmation still apply.
 - Provider-native tool protocol markers are filtered from streaming UI output.
-- Chat no longer contains a Live activity timeline. Execution visibility belongs in the Office
-  application itself.
+- Chat contains no thinking/activity box and no status line: only elapsed seconds while
+  busy (Ali, v0.3). Live follow-along belongs on Excel itself (active sheet/cell and
+  ribbon switching by the build engine); full activity stays in the internal monitor log.
+  The installer is English only; the pane UI remains fa/en.
 - Excel/Word/PowerPoint host adapters implement visible execution: OMNIX activates the relevant
   native Ribbon tab when possible and brings the real worksheet/range, Word range, or slide/shape
   into view before/after the actual operation. Object-model writes are never misrepresented as
