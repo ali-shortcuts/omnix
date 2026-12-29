@@ -384,7 +384,7 @@ public static class LocalizationUiTests
             "l10n2137: capability catalog one language at a time");
         check(errors.Contains("MessageBoxOptions.RtlReading") &&
               installer.Contains("CustomMessage('VstoDownloadPrompt')"),
-            "l10n2137: fa message box RTL + bilingual installer prompt");
+            "l10n2137: fa message box RTL + English installer prompt");
     }
 
     private static string RepoRoot2137()

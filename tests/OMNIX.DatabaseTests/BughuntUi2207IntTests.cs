@@ -89,10 +89,10 @@ public static class BughuntUi2207IntTests
         check(probeCalls == 2 &&
               iss.Contains("blocked_different_account") &&
               iss.Contains("CustomMessage('DifferentAccountBlock')"),
-            "ui2207 installer: probe blocks setup + uninstall, bilingual msg");
+            "ui2207 installer: probe blocks setup + uninstall, English msg");
         check(iss.Contains("english.DifferentAccountBlock=") &&
               iss.Contains("Run as different user"),
-            "ui2207 installer: DifferentAccountBlock en+fa present");
+            "ui2207 installer: DifferentAccountBlock English present");
 
         // --- Revealed API key re-masks on leaving Settings ---
         check(settings.Contains("public void MaskApiKey()") &&

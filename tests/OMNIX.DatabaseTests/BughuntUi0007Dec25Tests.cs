@@ -248,7 +248,7 @@ internal static class BughuntUi0007Dec25Tests
               Has(dialogs, "PreviewKeyDown"),
             "ui0007d25: dialog Ctrl+C safe-cancel");
         check(Has(officeUi, "AttachScrollChaining") &&
-              Has(chat, "AttachScrollChaining(ExecutionHistory)"),
+              Has(chat, "AttachScrollChaining(InlineConfirmDetails)"),
             "ui0007d25: scroll chaining helper + chat registration");
         check(Has(controls, "TargetType=\"ScrollViewer\"") &&
               Has(controls, "TargetType=\"TextBox\""),
@@ -284,7 +284,7 @@ internal static class BughuntUi0007Dec25Tests
               Has(package, "Set-Content -LiteralPath") &&
               !Has(package, "SilentlyContinue)"),
             "ui0007d25: package.ps1 literal paths, fail-closed PFX");
-        check(CountKeys(en) == 428 && CountKeys(fa) == 428,
-            "ui0007d25: fa/en key parity 428=428");
+        check(CountKeys(en) == 410 && CountKeys(fa) == 410,
+            "ui0007d25: fa/en key parity 410=410");
     }
 }

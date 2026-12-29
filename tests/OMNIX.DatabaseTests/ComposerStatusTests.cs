@@ -11,9 +11,11 @@ using OMNIX.Core.Ui;
 // Composer-status / inline-confirm / live-build lane (Ali's real-Excel
 // photos): waiting status was a giant top card, Speed showed Slow, the
 // shop preview was a modal text wall, and Apply once disappeared with
-// nothing built. Status/Speed/Steps/confirmation now live only inside
-// the bottom composer frame; safe new-sheet builds confirm inline and
-// then stage visibly; destructive writes stay explicit-modal.
+// nothing built. Chat now shows elapsed seconds only (v0.3: no
+// thinking/activity box, no status line; live follow-along is on
+// Excel itself, full activity in the internal monitor log);
+// confirmation lives inside the bottom composer frame; safe
+// new-sheet builds confirm inline; destructive writes stay modal.
 internal static class ComposerStatusTests
 {
 
@@ -73,26 +75,27 @@ internal static class ComposerStatusTests
             "composer-status: no status above messages");
         check(composer.Contains("ComposerStatusRow") &&
               composer.Contains("ExecutionElapsed") &&
-              composer.Contains("ExecutionText") &&
+              !composer.Contains("ExecutionText") &&
               !composer.Contains("SpeedButton") &&
               !code.Contains("OnSpeedCycle") &&
-              composer.Contains("ExecutionToggle") &&
-              composer.Contains("ExecutionHistory") &&
+              !composer.Contains("ExecutionToggle") &&
+              !composer.Contains("ExecutionHistory") &&
               composer.Contains("StatusBorder") &&
               composer.Contains("InlineConfirmBorder") &&
               composer.Contains("ModeMenuButton") &&
               composer.Contains("SendButton") &&
               !composer.Contains("StopButton"),
-            "composer-status: status/steps/confirm/stop inside composer, no speed selector");
+            "composer-status: elapsed/confirm inside composer, no box/line/speed");
         check(!xaml.Contains("SpeedBox") && !xaml.Contains("StepsExpander") &&
               !code.Contains("ActualHeight >= 520"),
             "composer-status: speed popup, double collapse, auto-expand gone");
         check(composer.Contains("Visibility=\"Collapsed\"") &&
-              code.Contains("ApplyExecutionDetails(false)"),
-            "composer-status: steps collapsed by default");
-        check(code.Contains("ExecutionToggle.Content = expanded ?") &&
-              code.Contains("S.Chat.Steps"),
-            "composer-status: activity toggle arrow only, no Steps text");
+              !code.Contains("ApplyExecutionDetails"),
+            "composer-status: elapsed row collapsed by default, no steps");
+        check(!code.Contains("ExecutionToggle") &&
+              !code.Contains("S.Chat.Steps") &&
+              !xaml.Contains("ExecutionDetails"),
+            "composer-status: no activity toggle/box/Steps text");
         string[] teachingPhases = {
             "inspect","preview","confirmation_wait","apply","stage_execution",
             "repair","verify","stage_verify","visual","incomplete","verified",
@@ -100,28 +103,33 @@ internal static class ComposerStatusTests
             "streaming","retry","failover","preparing","processing",
             "context_read","skill_load","provider_resolved",
             "tool_call_received","plan_compile","timeout","failed","cancelled" };
+        string phaseTracker = Read(root,
+            "src/OMNIX.Core/Agent/RequestPhaseTracker.cs");
+        string phaseSources = code + controller + executor + gateway +
+            phaseTracker;
         foreach (string phase in teachingPhases)
-            check(code.Contains("\"" + phase + "\"") &&
-                  (en.Contains("S.Execution.Lesson.") && fa.Contains("S.Execution.Lesson.")),
-                "composer-status: teaching phase wired " + phase);
-        check(composer.IndexOf("ExecutionLesson", StringComparison.Ordinal) <
-              composer.IndexOf("ExecutionDetails", StringComparison.Ordinal) &&
-              !code.Contains("teaching && ExecutionDetails.Visibility"),
-            "composer-status: teaching lesson visible outside collapsed steps");
+            check(phaseSources.Contains("\"" + phase + "\"") &&
+                  !en.Contains("S.Execution.Lesson.") &&
+                  !fa.Contains("S.Execution.Lesson."),
+                "composer-status: activity phase wired, no lesson " + phase);
+        check(!composer.Contains("ExecutionLesson") &&
+              !composer.Contains("ExecutionDetails") &&
+              !code.Contains("TeachingLesson"),
+            "composer-status: no teaching lesson/activity box in pane");
         // Ali: speed selector out of composer (Settings/model tool
-        // chooses pace); while working bottom shows compact
-        // thinking/to-do/activity + Stop + the mode selector (mode
-        // tightening must stay reachable mid-run), composer never rises.
+        // chooses pace); while working bottom shows elapsed seconds
+        // only + the mode selector (mode tightening must stay
+        // reachable mid-run), composer never rises.
         check(code.Contains("InputBox.Visibility = busy") &&
               code.Contains("ModeMenuButton.Visibility = Visibility.Visible") &&
               code.Contains("AttachMenuButton.Visibility = busy") &&
               xaml.Contains("MaxHeight=\"72\"") &&
               code.Contains("Math.Min(248, ActualHeight * 0.36)") &&
-              code.Contains("ApplyExecutionDetails(false);\n                InlineConfirmBorder.Visibility"),
-            "composer-status: busy bottom only activity summary + Stop, compact");
+              code.Contains("InlineConfirmBorder.Visibility = Visibility.Visible;"),
+            "composer-status: busy bottom elapsed seconds only, compact");
         check(composer.Contains("B.Danger") &&
               composer.Contains("FontWeight=\"Bold\""),
-            "composer-status: Stop prominent while busy");
+            "composer-status: danger/bold surfaces inside composer");
 
         // --- elapsed / provider / still-waiting ---
         check(code.Contains("DispatcherTimer") &&
@@ -234,56 +242,47 @@ internal static class ComposerStatusTests
               xaml.Contains("FontSize=\"15.5\" LineHeight=\"27\""),
             "composer-status: black chat background, bigger chat letters");
         // Ali photo 2026-12-21: "Still waiting for the provider..."
-        // guidance must not exist at all; activity box shows only
-        // exact section/tool/stage lines, deduped, scrolling cleanly.
+        // guidance must not exist at all; v0.3 chat shows elapsed
+        // seconds only, activity deduped in the internal log.
         check(!en.Contains("StillWaiting") && !fa.Contains("StillWaiting") &&
               !code.Contains("StillWaiting") && !xaml.Contains("StillWaiting"),
             "composer-status: still-waiting text completely removed");
-        check(composer.Contains("MaxHeight=\"120\"") &&
-              composer.Contains("Block.LineHeight=\"16\"") &&
+        check(!composer.Contains("ExecutionHistory") &&
               code.Contains("historyKey != _lastHistoryContent") &&
-              code.Contains("DispatcherPriority.Background") &&
-              code.Contains("ExecutionHistory.ScrollToEnd()"),
-            "composer-status: activity scrolls clean, deduped, newest visible");
+              code.Contains("_operationHistory.Enqueue(") &&
+              code.Contains("ActivityDisplay(activityId,"),
+            "composer-status: activity internal, deduped, journalled");
 
         check(code.Contains("S.Execution.Phase.Waiting") &&
               xaml.Contains("x:Name=\"ExecutionElapsed\" Grid.Column=\"0\" FontSize=\"12\"") &&
-              code.Contains("ExecutionToggle.Content = expanded ? \"▾\"") &&
-              code.Contains("string.Join(Environment.NewLine, _operationHistory)") &&
-              code.Contains("ExecutionHistory.ScrollToEnd()"),
-            "activity: only Waiting label, old top latest bottom downward");
-        // Root audit: the check above only proved the Waiting key
-        // exists, so the header silently appended
-        // " · <operation> · Ctrl+C" while every test stayed green
-        // (the exact-text assertion lived only in the Windows
-        // harness). Pin the RenderExecutionStatus assignment
-        // itself: header is exactly the localized Waiting label,
-        // with no operation/provider/model/Ctrl+C suffix possible.
-        string renderStatus = Between(code,
-            "private void RenderExecutionStatus()",
-            "public void ShowOperation");
-        check(renderStatus.Contains(
-                  "\"S.Execution.Phase.Waiting\", UiLanguage);") &&
-              !renderStatus.Contains("\" · Ctrl+C\"") &&
-              !renderStatus.Contains("_executionOperation") &&
-              !renderStatus.Contains("_executionProviderLabel") &&
-              !renderStatus.Contains("\" · \"") &&
-              !renderStatus.Contains("ActivityLabels.Localize") &&
-              !code.Contains("ExecutionText.Text +=") &&
-              code.Split(new[] { "ExecutionText.Text =" },
-                  StringSplitOptions.None).Length == 4,
-            "activity: header exactly Waiting for model, no suffix");
+              !xaml.Contains("ExecutionText") &&
+              code.Contains("_operationHistory.Enqueue(") &&
+              !code.Contains("ExecutionHistory"),
+            "activity: chat elapsed seconds only, history internal");
+        // Root audit (v0.3): no header/status line may return to
+        // chat. Pin RenderElapsed itself: elapsed seconds only,
+        // no operation/provider/model text rendered in the pane.
+        string renderElapsed = Between(code,
+            "private void RenderElapsed()",
+            "public void SetExecutionProvider");
+        check(renderElapsed.Contains("ExecutionElapsed.Text") &&
+              renderElapsed.Contains("TotalSeconds") &&
+              !renderElapsed.Contains("_executionOperation") &&
+              !renderElapsed.Contains("_executionProviderLabel") &&
+              !code.Contains("ExecutionText") &&
+              !code.Contains("RenderExecutionStatus"),
+            "activity: chat elapsed seconds only, no status line");
         check(en.Contains(
                   "S.Execution.Phase.Waiting\">Waiting for model<") &&
               fa.Contains(
                   "S.Execution.Phase.Waiting\">انتظار مدل<"),
-            "activity: Waiting header exact fa/en wording");
-        // Operation detail is not lost: it stays in the
-        // chronological history lines below the header.
+            "activity: Waiting label exact fa/en (internal history)");
+        // Operation detail is not lost: it stays in the internal
+        // chronological history / monitor log, not in chat.
         check(code.Contains("string rawOperation = _executionOperation;") &&
               code.Contains("Localization.ActivityLabels.Localize(") &&
               code.Contains("_operationHistory.Enqueue("),
-            "activity: operation detail in history lines, not header");
+            "activity: operation detail in internal history, not chat");
         check(code.Contains("SelectionAutoScrollTick") &&
               code.Contains("MessagesScroll.ScrollToVerticalOffset") &&
               code.Contains("ConversationBox.ScrollToVerticalOffset") &&
@@ -312,15 +311,16 @@ internal static class ComposerStatusTests
             "ui-hunt: top row only Chat/Templates/Settings/menu, theme+default in menu, menu never pushed off");
         check(code.Contains("InputBox.SelectionLength > 0") &&
               code.Contains("ConversationBox.Selection.IsEmpty") &&
-              code.Contains("ExecutionHistory.SelectionLength > 0"),
-            "ui-hunt: Ctrl+C copies selected draft/transcript/history, never stops instead");
+              !code.Contains("ExecutionHistory"),
+            "ui-hunt: Ctrl+C copies selected draft/transcript, never stops instead");
         check(code.Contains("_selectionDragging = false;\n                if (_selectionScrollTimer"),
             "ui-hunt: drag released outside pane clears stale selection drag");
-        check(code.Contains("historyPinned") && code.Contains("historySelecting"),
-            "ui-hunt: activity history follows newest only when pinned, selection kept");
+        check(!code.Contains("historyPinned") &&
+              code.Contains("_operationHistory.Count > 400"),
+            "ui-hunt: activity history internal capped, no pane follow");
         check(code.Contains("InputBox.IsKeyboardFocused") &&
-              code.Contains("ExecutionToggle.Focus()"),
-            "ui-hunt: busy focus lands on activity toggle, not lost with collapsed input");
+              code.Contains("if (busy && sendFocused) MessagesScroll.Focus();"),
+            "ui-hunt: busy focus lands on messages, not lost with collapsed input");
         check(settingsXaml2.Contains("SetToggle") &&
               settingsXaml2.Contains("Style=\"{StaticResource SetToggle}\""),
             "ui-hunt: API key eye themed, checked state visible on black pane");
@@ -334,9 +334,9 @@ internal static class ComposerStatusTests
         check(composer.Contains("x:Name=\"StatusText\"") && composer.Contains("MaxHeight=\"160\""),
             "ui-hunt: status/error text wraps instead of one-line ellipsis");
 
-        check(code.Contains("ExecutionDetails.Visibility = expanded ?") &&
-              !code.Contains("Visibility = _busy || expanded"),
-            "ui-hunt: activity box collapses while busy, toggle arrow honest");
+        check(!code.Contains("ExecutionDetails") &&
+              !xaml.Contains("ExecutionToggle"),
+            "ui-hunt: no activity box/toggle while busy");
         check(code.Contains("CompactContextMenuStyle") &&
               code.Contains("menu.FlowDirection = FlowDirection") &&
               xaml.Contains("MaxWidth=\"300\""),
@@ -352,7 +352,7 @@ internal static class ComposerStatusTests
         check(!settingsCode2.Contains("current = models.Count > 0 ? models[0]"),
             "ui-hunt: unkeeping selected model never auto-switches");
         // --- Ctrl+C copy-wins (busy): selection in transcript,
-        // bubble/range, activity, composer or inline-confirm copies;
+        // bubble/range, composer or inline-confirm copies;
         // Stop only with no selection, exactly-Ctrl only. ---
         string ctrlCStop = Between(code, "private void OnCtrlCStop",
             "private string SelectedCopyText");
@@ -369,17 +369,17 @@ internal static class ComposerStatusTests
                   StringComparison.Ordinal),
             "chat: Ctrl+C copies selection before any Stop");
         check(selectedCopy.Contains("ConversationBox.Selection") &&
-              selectedCopy.Contains("ExecutionHistory.SelectionLength") &&
+              !selectedCopy.Contains("ExecutionHistory") &&
               selectedCopy.Contains("InlineConfirmDetails.SelectionLength") &&
               selectedCopy.Contains("InputBox.SelectionLength") &&
               selectedCopy.Contains("BodyForSelection") &&
               selectedCopy.Contains("_selectionRangeMode") &&
               selectedCopy.Contains("FindAncestor<TextBox>(focused)") &&
               selectedCopy.Contains("FindAncestor<RichTextBox>(focused)"),
-            "chat: Ctrl+C selection covers transcript/activity/composer/confirm");
-        check(code.Contains("int activitySelectionStart") &&
-              code.Contains("ExecutionHistory.SelectionLength == 0"),
-            "activity: selection survives new chronological lines");
+            "chat: Ctrl+C selection covers transcript/composer/confirm");
+        check(!code.Contains("activitySelectionStart") &&
+              code.Contains("_lastHistoryContent = historyKey;"),
+            "activity: internal history deduped, no pane selection");
         // Activity timestamp is HH:mm:ss (Ali), never hour-only HH.
         check(code.Contains("DateTime.Now.ToString(\"HH:mm:ss\",") &&
               !code.Contains("DateTime.Now.ToString(\"HH\")"),
@@ -731,8 +731,14 @@ internal static class ComposerStatusTests
             OnPhase = (stage, phase) => { }
         };
         var stopped = stopRunner.RunAsync(plan.Stages).GetAwaiter().GetResult();
+        // v0.3: scope is re-checked right after apply, so Stop
+        // lands before stage 2's verify: Applied=2 exact,
+        // Completed=1 (stage 2 never verified), no verify work
+        // after Ctrl+C.
         check(stopped.Outcome == StageRunOutcome.Stopped &&
-              stopped.Completed == 2 && stopped.Failure != null,
+              stopped.Completed == 1 && stopped.Applied == 2 &&
+              stopped.AppliedStageIds.Count == 2 &&
+              stopped.Failure != null,
             "composer-status e2e: Stop exact partial state");
 
         // Apply failure: precise stage failure, completed count kept.
@@ -803,8 +809,9 @@ internal static class ComposerStatusTests
                 " not used as code-behind field");
         }
 
-        // --- Live activity (Ali: not shown at all): one EmitActivity
-        // path feeds composer box + bug-monitor event; heartbeat and
+        // --- Live activity (Ali v0.3: seconds only in chat, live
+        // follow-along on Excel itself): one EmitActivity path feeds
+        // internal history + bug-monitor event; heartbeat and
         // phase-only reports keep the last tool/stage label; gateway
         // phases carry explicit safe labels. ---
         check(executor.Contains("public void EmitActivity") &&
@@ -815,8 +822,8 @@ internal static class ComposerStatusTests
         check(!executor.Contains("OperationProgress?.Invoke(\"\""),
             "live-activity: no empty-label progress wipe");
         check(code.Contains("if (!string.IsNullOrEmpty(operation))") &&
-              code.Contains("_activityUserCollapsed"),
-            "live-activity: heartbeat keeps label, box stays open");
+              !code.Contains("_activityUserCollapsed"),
+            "live-activity: heartbeat keeps internal label, no box");
         check(gateway.Contains("\"thinking · round \"") &&
               gateway.Contains("\"tool · \"") &&
               gateway.Contains("\"load_skill · \"") &&
@@ -825,7 +832,7 @@ internal static class ComposerStatusTests
             "live-activity: skill/thinking/tool/stage labels present");
         string harness = Read(root,
             "build/workspace-startup-acceptance.ps1");
-        check(harness.Contains("Live activity details not open") &&
+        check(harness.Contains("Elapsed seconds row not visible while busy") &&
               !harness.Contains("live-activity panel must not exist") &&
               // The live block switches to Chat inside the Dark/Light
               // Settings loop; it must restore Settings (and each cycle
@@ -836,6 +843,6 @@ internal static class ComposerStatusTests
               harness.Contains("view.ShowSettingsTab();\n" +
                   "            view.UpdateLayout(); " +
                   "Snapshot(view,\"settings-\"+mode);"),
-            "live-activity: Windows harness asserts visible activity");
+            "live-activity: Windows harness asserts elapsed seconds only");
     }
 }

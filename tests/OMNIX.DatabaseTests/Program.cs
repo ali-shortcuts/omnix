@@ -115,6 +115,12 @@ internal static class Program
         // Targeted runs: OMNIX_TEST_FILTER=db0007 runs only that lane's
         // regressions (full suite is long; bug-hunt cycles run targeted).
         string filter = Environment.GetEnvironmentVariable("OMNIX_TEST_FILTER");
+        if (filter == "v03lanec")
+        {
+            V03LaneCTests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
         if (filter == "dump-pack")
         {
             // Maintenance: regenerate knowledge/knowledge-pack.json from
@@ -123,6 +129,18 @@ internal static class Program
             File.WriteAllText(path, KnowledgePack.BundledPack().Serialize() + "\n");
             Console.WriteLine("pack written: " + path);
             return 0;
+        }
+        if (filter == "v03lanea")
+        {
+            VerifyRootCauseTests.Run(Check, Eq);
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "monitor-laned")
+        {
+            MonitorCompletenessTests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
         }
         if (filter == "db1307" || filter == "db1307-related")
         {
@@ -3416,6 +3434,7 @@ internal static class Program
         if (args.Length > 0 && args[0] == "monitor")
         {
             BugMonitorTests.Run((ok, name) => Check(ok, name), Eq);
+            MonitorCompletenessTests.Run((ok, name) => Check(ok, name));
             BugMonitorAuditTests.Run((ok, name) => Check(ok, name));
             MonitorCoverageTests.Run((ok, name) => Check(ok, name));
             MonitorGapsTests.Run((ok, name) => Check(ok, name));
@@ -4287,6 +4306,7 @@ internal static class Program
         if (InShard(65)) { Round3CoreTests.Run((ok, name) => Check(ok, name)); }
         if (InShard(66)) { Round3HostTests.Run(Check, Eq); }
         if (InShard(67)) { BugMonitorTests.Run((ok, name) => Check(ok, name), Eq); }
+        if (InShard(67)) { MonitorCompletenessTests.Run((ok, name) => Check(ok, name)); }
         if (InShard(68)) { BugMonitorAuditTests.Run((ok, name) => Check(ok, name)); }
         if (InShard(69)) { MonitorCoverageTests.Run((ok, name) => Check(ok, name)); }
         if (InShard(70)) { MonitorGapsTests.Run((ok, name) => Check(ok, name)); }
@@ -4615,6 +4635,8 @@ internal static class Program
         if (InShard(384)) { BughuntMon1037d27Tests.Run((ok, name) => Check(ok, name)); }
         if (InShard(385)) { BughuntMon0137Tests.Run((ok, name) => Check(ok, name)); }
         if (InShard(386)) { BughuntMon0237Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(387)) { VerifyRootCauseTests.Run(Check, Eq); }
+        if (InShard(387)) { V03LaneCTests.Run((ok, name) => Check(ok, name)); }
         Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
         return _failed == 0 ? 0 : 1;
     }

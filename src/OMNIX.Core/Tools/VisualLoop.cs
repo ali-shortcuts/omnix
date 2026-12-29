@@ -938,4 +938,58 @@ namespace OMNIX.Core.Tools
             return sb.ToString().Trim();
         }
     }
+    /// <summary>
+    /// Live follow-along throttle (Ali 2026-12-29: the user watches
+    /// the build ON Excel itself — sheet activated, range selected
+    /// and scrolled into view, ribbon tab switched — while chat
+    /// shows only elapsed seconds). Reveal is presentation COM on
+    /// the UI thread, so it is gated: a sheet change always shows,
+    /// the exact same sheet+range inside the duplicate window is
+    /// skipped (apply/verify/repair of one stage used to reveal
+    /// three times), and same-sheet moves are capped at one reveal
+    /// per MinIntervalMs so Instant-speed builds are not materially
+    /// slowed by activation churn. Pure decision logic; the host
+    /// adapter owns the COM.
+    /// </summary>
+    public sealed class FollowAlongGate
+    {
+        public const long MinIntervalMs = 120;
+        public const long DuplicateWindowMs = 1500;
+
+        private string _sheet;
+        private string _address;
+        private long _lastMs = -1;
+
+        /// <summary>True when this target should be shown now.
+        /// Records the target only when it returns true, so a
+        /// throttled move does not suppress the next real one.</summary>
+        public bool ShouldReveal(string sheet, string address,
+            long nowMs)
+        {
+            sheet = sheet ?? "";
+            address = address ?? "";
+            bool sheetChanged = !string.Equals(sheet, _sheet,
+                StringComparison.OrdinalIgnoreCase);
+            bool sameTarget = !sheetChanged && string.Equals(
+                address, _address, StringComparison.OrdinalIgnoreCase);
+            if (_lastMs >= 0 && !sheetChanged)
+            {
+                long elapsed = nowMs - _lastMs;
+                if (sameTarget && elapsed < DuplicateWindowMs)
+                    return false;
+                if (elapsed < MinIntervalMs) return false;
+            }
+            _sheet = sheet;
+            _address = address;
+            _lastMs = nowMs;
+            return true;
+        }
+
+        public void Reset()
+        {
+            _sheet = null;
+            _address = null;
+            _lastMs = -1;
+        }
+    }
 }

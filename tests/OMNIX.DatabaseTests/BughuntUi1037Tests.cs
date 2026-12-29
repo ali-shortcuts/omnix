@@ -72,12 +72,12 @@ internal static class BughuntUi1037Tests
               Has(fa, "S.Settings.ModelsShowMore"),
             "ui1037: models show-more key exists fa+en");
 
-        // Backlog: activity history silently dropped lines past
-        // 400; the trimmed count reached only the journal, never
-        // the pane, so the visible history looked complete.
-        check(Has(chat, "S.Activity.Trimmed") &&
-              Has(en, "S.Activity.Trimmed") &&
-              Has(fa, "S.Activity.Trimmed"),
-            "ui1037: activity trim past 400 is shown in the pane");
+        // Activity history trim past 400 is internal monitor
+        // evidence only (v0.3): chat shows elapsed seconds only,
+        // so no trimmed-lines key/announcement in the pane.
+        check(Has(chat, "_activityTrimmedTotal") &&
+              !Has(en, "S.Activity.Trimmed") &&
+              !Has(fa, "S.Activity.Trimmed"),
+            "ui1037: activity trim past 400 internal only, no pane box");
     }
 }

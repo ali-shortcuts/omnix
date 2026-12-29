@@ -229,13 +229,13 @@ internal static class BughuntUi2307Tests
               Has(sizeAudit, "/ALLOWVSTOINSTALL"),
             "ui2307: silent consent switches documented");
 
-        // --- Localization parity stays 428/428. ---
+        // --- Localization parity stays 410/410. ---
         int enKeys = en.Split(new[] { "x:Key=" },
             StringSplitOptions.None).Length - 1;
         int faKeys = fa.Split(new[] { "x:Key=" },
             StringSplitOptions.None).Length - 1;
-        check(enKeys == 428 && faKeys == 428,
-            "ui2307: localization keys 428/428 (en=" + enKeys +
+        check(enKeys == 410 && faKeys == 410,
+            "ui2307: localization keys 410/410 (en=" + enKeys +
             " fa=" + faKeys + ")");
     }
 }

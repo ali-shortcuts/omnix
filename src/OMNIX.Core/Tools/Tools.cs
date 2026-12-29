@@ -2663,26 +2663,34 @@ namespace OMNIX.Core.Tools
             }
             // Novel / known-no-template domain: compose from primitives
             // selected deterministically from the user's words (current
-            // first, then the recent domain turn).
+            // first, then the recent domain turn). No known-domain
+            // gate: library/workshop-style domains are not in the
+            // template intent table, and requiring IsKnownDomain
+            // here dropped them into the generic shop compose —
+            // templates must be hints, never a cage (Ali 2026-12-29).
             string domainText = currentText;
             var detected = Agent.Database.AfghanIntent.Detect(currentText);
             string domainSource = "current";
-            if (!detected.IsKnownDomain)
+            if (!Agent.Database.CompositionPrimitives
+                    .IsNovelDomain(domainText))
             {
                 for (int i = recent.Count - 1, scanned = 0;
                      i >= 0 && scanned < 6; i--, scanned++)
                 {
-                    var prior = Agent.Database.AfghanIntent.Detect(recent[i]);
-                    if (prior.IsKnownDomain)
+                    if (Agent.Database.CompositionPrimitives
+                            .IsNovelDomain(recent[i]) ||
+                        Agent.Database.AfghanIntent.Detect(recent[i])
+                            .IsKnownDomain)
                     {
-                        detected = prior; domainText = recent[i];
+                        detected = Agent.Database.AfghanIntent
+                            .Detect(recent[i]);
+                        domainText = recent[i];
                         domainSource = "history";
                         break;
                     }
                 }
             }
-            if (detected.IsKnownDomain &&
-                Agent.Database.CompositionPrimitives.IsNovelDomain(domainText))
+            if (Agent.Database.CompositionPrimitives.IsNovelDomain(domainText))
             {
                 var ids = Agent.Database.CompositionPrimitives
                     .Select(domainText).Select(p => p.Id).ToArray();
@@ -2705,6 +2713,21 @@ namespace OMNIX.Core.Tools
                     rejection = "none";
                     return true;
                 }
+            }
+            // Specific but unknown domain (beekeeping, boat repair,
+            // ...): composing the generic shop core would build the
+            // WRONG database and call it done — hallucination, not
+            // help. Yield to the model, whose validated spec drives
+            // composition from primitives; in rescue the honest
+            // failure surfaces instead of a predetermined template.
+            // The generic compose below is only for a truly
+            // unspecified request ("دیتابیس بساز") or a known domain
+            // whose custom detail the model could not honour.
+            if (!detected.IsKnownDomain &&
+                HasSpecificDomainWords(domainText))
+            {
+                rejection = "unknown_domain_spec";
+                return false;
             }
             // Generic database: the Afghan shop core (customers,
             // products, sales with قرض balance, payments, expenses)
@@ -2771,6 +2794,43 @@ namespace OMNIX.Core.Tools
             string lower = text.Replace('ي', 'ی').Replace('ك', 'ک')
                 .ToLowerInvariant();
             return CustomDetailMarkers.Any(c => lower.Contains(c));
+        }
+
+        private static readonly HashSet<string> GenericBuildWords =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "دیتابیس", "دیتا", "بیس", "بساز", "ساخته", "شود", "ایجاد",
+                "کن", "درست", "آماده", "سیستم", "جدول", "لیست", "ثبت",
+                "یک", "برایم", "برای", "من", "کامل", "خوب", "جدید",
+                "لطفا", "لطفاً", "میخواهم", "می", "خواهم", "لازم", "دارم",
+                "حالا", "ادامه", "بده", "هم", "را", "در", "با", "و",
+                "database", "data", "base", "build", "create",
+                "generate", "construct", "make", "me", "a", "an",
+                "the", "for", "my", "please", "complete", "full",
+                "new", "good", "system", "table", "register",
+                "records", "i", "need", "want", "now", "it"
+            };
+
+        /// <summary>True when the request names something specific
+        /// beyond generic build words ("build a database for
+        /// beekeeping" vs "build a database"). Deterministic and
+        /// conservative: one remaining content word is specific.</summary>
+        public static bool HasSpecificDomainWords(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            string norm = text.Replace('ي', 'ی').Replace('ك', 'ک')
+                .Replace('\u200c', ' ').ToLowerInvariant();
+            foreach (string raw in norm.Split(
+                new[] { ' ', '\t', '\r', '\n', '،', ',', '؛', ';',
+                        '.', '؟', '?', '!', ':', '«', '»', '"', '\'' },
+                StringSplitOptions.RemoveEmptyEntries))
+            {
+                string word = raw.Trim();
+                if (word.Length >= 3 &&
+                    !GenericBuildWords.Contains(word))
+                    return true;
+            }
+            return false;
         }
 
         /// <summary>Terminal deterministic outcome: success, explicit
@@ -2890,7 +2950,7 @@ namespace OMNIX.Core.Tools
     /// <summary>One deterministic known-intent route: exact tool +
     /// arguments resolved from the user's own words, no model wait.
     /// Section is the native Ribbon section the action belongs to, so
-    /// the activity box / repair turns can name where OMNIX went.</summary>
+    /// internal history / repair turns can name where OMNIX went.</summary>
     public sealed class RoutedIntent
     {
         public string Tool;

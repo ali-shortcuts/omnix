@@ -285,8 +285,9 @@ internal static class BughuntMon1107Tests
             "src/OMNIX.Core/Ui/Views/ChatView.xaml.cs"));
         check(!chat.Contains(
                   "IsTerminalExecutionPhase(_lastOperationPhase)\n                ? \"\"") &&
-              chat.Contains("headerExpectedVisible = true"),
-            "mon1107: busy header stays Waiting through per-tool terminal");
+              !chat.Contains("ExecutionText") &&
+              chat.Contains("ExecutionElapsed.Text"),
+            "mon1107: busy chat seconds only through per-tool terminal");
         string settings = File.ReadAllText(Path.Combine(root,
             "src/OMNIX.Core/Ui/Views/SettingsView.xaml.cs"));
         check(settings.Contains("_apiKeyDirty") &&

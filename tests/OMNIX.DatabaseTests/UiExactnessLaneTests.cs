@@ -77,7 +77,7 @@ internal static class UiExactnessLaneTests
               chatCode.Contains("Keyboard.Modifiers != ModifierKeys.Control") &&
               chatCode.Contains("InputBox.SelectionLength > 0") &&
               chatCode.Contains("ConversationBox.Selection") &&
-              chatCode.Contains("ExecutionHistory.SelectionLength > 0") &&
+              !chatCode.Contains("ExecutionHistory") &&
               chatCode.Contains("RequestStop()"),
             "ui-exact: no Stop button, Ctrl+C stops, copy wins on selection");
 
@@ -87,25 +87,27 @@ internal static class UiExactnessLaneTests
               chatCode.Contains("IsCheckable = true"),
             "ui-exact: mode selector/items never disabled/locked");
 
-        // Activity: header Waiting for model only, no still-waiting,
-        // no truncation, chronological lines, HH:mm stamps, larger font.
-        int hdr = chatCode.IndexOf("private void RenderExecutionStatus()",
+        // Activity (v0.3): chat elapsed seconds only -- no header,
+        // status line, box or toggle; internal history chronological
+        // with HH:mm:ss stamps; live follow-along on Excel itself.
+        int hdr = chatCode.IndexOf("private void RenderElapsed()",
             StringComparison.Ordinal);
         string header = hdr < 0 ? "" : chatCode.Substring(hdr,
             Math.Min(1400, chatCode.Length - hdr));
-        check(header.Contains("S.Execution.Phase.Waiting") &&
-              !header.Contains("Ctrl+C\"") &&
-              !header.Contains("_executionOperation, UiLanguage"),
-            "ui-exact: activity header is Waiting for model only");
+        check(header.Contains("ExecutionElapsed.Text") &&
+              header.Contains("TotalSeconds") &&
+              !header.Contains("_executionOperation"),
+            "ui-exact: chat renders elapsed seconds only");
         check(!chat.Contains("still waiting") &&
               !chatCode.Contains("Still waiting") &&
-              chat.Contains("x:Name=\"ExecutionText\"") &&
+              !chat.Contains("x:Name=\"ExecutionText\"") &&
               chatCode.Contains("DateTime.Now.ToString(\"HH:mm:ss\",") &&
               chatCode.Contains("_operationHistory.Enqueue") &&
-              chat.Contains("FontSize=\"11.5\" Padding=\"4,1\" Block.LineHeight=\"16\""),
-            "ui-exact: activity chronological, HH:mm:ss, readable, no still-waiting");
-        check(chatCode.Contains("ExecutionToggle.ToolTip = Localization.Strings.T(\n                \"S.Chat.Steps\""),
-            "ui-exact: steps toggle tooltip is Steps, not Stop");
+              chat.Contains("x:Name=\"ExecutionElapsed\""),
+            "ui-exact: internal history HH:mm:ss, chat seconds only");
+        check(!chatCode.Contains("ExecutionToggle") &&
+              !chat.Contains("ExecutionToggle"),
+            "ui-exact: no steps toggle/activity box");
 
         // About: no System section/text; Monitor/Learning via Templates.
         check(!about.Contains("SystemSection") && !about.Contains("S.System") &&

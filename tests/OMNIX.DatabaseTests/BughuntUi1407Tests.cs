@@ -106,7 +106,7 @@ internal static class BughuntUi1407Tests
 
         // ui1307 added key 369 but traceability still claimed
         // 362: docs-count gate red since that commit.
-        check(Has(trace, "428 keys") && !Has(trace, "362 keys"),
+        check(Has(trace, "410 keys") && !Has(trace, "362 keys"),
             "ui1407: traceability localization count current");
 
         // Harness gate still demanded the pre-ui1237 link regex

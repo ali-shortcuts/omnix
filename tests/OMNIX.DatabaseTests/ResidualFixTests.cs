@@ -159,19 +159,19 @@ internal static class ResidualFixTests
         string xaml = Read(root, "src/OMNIX.Core/Ui/Views/ChatView.xaml");
         check(chat.Contains("_stopRequested = true") &&
               chat.Contains("OnCtrlCStop") &&
-              chat.Contains("S.Chat.Stopping"),
-            "residual: Stop instant visual in same click");
+              !chat.Contains("S.Chat.Stopping"),
+            "residual: Stop instant, chat seconds only");
         check(chat.Contains("ApplyComposerMaxHeight") &&
               chat.Contains("Math.Max(210, Math.Min(248") &&
-              xaml.Contains("MaxHeight=\"120\""),
-            "residual: busy composer cannot clip Stop/activity");
-        // Dense edge-to-edge activity box (Ali): readable Arial/
-        // Tahoma entries (larger fa/en rule), no left/right frame.
+              !xaml.Contains("ExecutionHistory"),
+            "residual: busy composer cannot clip confirm/elapsed");
+        // No activity box/status line in chat (Ali v0.3): only
+        // the elapsed-seconds text, live follow-along on Excel.
         check(xaml.Contains("ExecutionElapsed\" Grid.Column=\"0\" FontSize=\"12\"") &&
-              xaml.Contains("ExecutionDetails\" Grid.Row=\"4\" Visibility=\"Collapsed\" Margin=\"0,1,0,1\" Padding=\"0\" CornerRadius=\"0\" BorderThickness=\"0,1,0,1\"") &&
-              xaml.Contains("TextWrapping=\"Wrap\"") &&
-              xaml.Contains("FontSize=\"11.5\" Padding=\"4,1\" Block.LineHeight=\"16\""),
-            "residual: activity dense one-line edge-to-edge, tiny clock");
+              !xaml.Contains("ExecutionDetails") &&
+              !xaml.Contains("ExecutionText") &&
+              xaml.Contains("TextWrapping=\"Wrap\""),
+            "residual: chat elapsed seconds only, no activity box");
         string settings = Read(root, "src/OMNIX.Core/Ui/Views/SettingsView.xaml");
         check(settings.Contains("FontFamily=\"Arial, Tahoma\" FontSize=\"14.5\"") &&
               settings.Contains("<Setter Property=\"FontSize\" Value=\"13.5\" />"),
@@ -221,7 +221,7 @@ internal static class ResidualFixTests
 
         // PR220 Windows harness must match the shipped UI semantics:
         // eye is a ToggleButton (Button cast throws on Windows),
-        // activity header is Waiting-only (stage in history), and
+        // chat is elapsed-seconds only (no activity box/line), and
         // the model combo holds kept/current only (discovered
         // models stay in the list). Stale assertions failed CI
         // while every Linux test stayed green.
@@ -232,11 +232,11 @@ internal static class ResidualFixTests
               !harness.Contains(
                   "(Button)settings.FindName(\"ApiKeyEyeButton\")") &&
               harness.Contains(
-                  "liveText.Text==\"Waiting for model\"") &&
-              !harness.Contains("liveText.Text.Contains(\"3/12\")") &&
+                  "Elapsed seconds row not visible while busy") &&
+              harness.Contains("FindName(\"ExecutionText\")==null") &&
               harness.Contains(
                   "!model.Items.Contains(\"CaseModel\")"),
-            "residual: Windows harness matches eye/header/combo UI");
+            "residual: Windows harness matches eye/seconds/combo UI");
 
         // Docs: failover/switch dialog removed from current docs.
         string docs = Read(root, "docs/PROVIDER_MATRIX.md") +
