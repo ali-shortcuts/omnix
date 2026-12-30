@@ -95,9 +95,15 @@ internal static class MonitorCompletenessTests
 
     public static void Run(Action<bool, string> check)
     {
+        // Restore the Logger root found on entry: FreshDir
+        // points OverrideBaseDir at this lane's temp root,
+        // and leaking it split Logger.LogsDir from
+        // BugMonitor.LogsDir for every later group in the
+        // shard (mon1907 single log root, shard 3).
+        string oldBase = Logger.OverrideBaseDir;
         string secret = "can" + "ary-laned-456";
         string logs = FreshDir();
-        RuntimeDiagnosticJournal.BeginRequest(
+        string trace1 = RuntimeDiagnosticJournal.BeginRequest(
             "Excel", true, 10, 0, false);
         using (BugMonitor.BeginBuildSession("test_build"))
         {
@@ -227,11 +233,18 @@ internal static class MonitorCompletenessTests
               reportText.Contains("PROMPT-TAIL-MARKER") &&
               !reportText.Contains(secret),
             "laned: export includes spool, redacted");
+        // Terminate each request this lane begins: a live
+        // trace left current is restored as the enclosing
+        // request of the next group's Begin, so its
+        // duplicate-terminal calls completed/abandoned this
+        // lane's leftovers instead (mon1337, shard 3).
+        RuntimeDiagnosticJournal.CompleteRequest(
+            trace1, "success", 1, 0, true);
 
         // No dropping during a build: past the historical
         // breadcrumb (3000) and deferred-info (1024) caps.
         FreshDir();
-        RuntimeDiagnosticJournal.BeginRequest(
+        string trace2 = RuntimeDiagnosticJournal.BeginRequest(
             "Excel", true, 10, 0, false);
         const int flood = 3500;
         using (BugMonitor.BeginBuildSession("flood_build"))
@@ -265,12 +278,14 @@ internal static class MonitorCompletenessTests
             "in document");
         check(ShadowMonitor.DroppedQueuedCount == 0,
             "laned: shadow queue does not drop during build");
+        RuntimeDiagnosticJournal.CompleteRequest(
+            trace2, "success", 1, 0, true);
 
         // Verification through ExecutionPlan: expected from the
         // check, actual from the host, deduped repeats, changed
         // actual emits again.
         FreshDir();
-        RuntimeDiagnosticJournal.BeginRequest(
+        string trace3 = RuntimeDiagnosticJournal.BeginRequest(
             "Excel", true, 10, 0, false);
         var plan = new ExecutionPlan();
         plan.Begin("build shop", true);
@@ -319,6 +334,8 @@ internal static class MonitorCompletenessTests
         check(CountEvents(verifyDoc,
                   "verification_check") == 2,
             "laned: changed verification actual emits again");
+        RuntimeDiagnosticJournal.CompleteRequest(
+            trace3, "success", 1, 0, true);
 
         // Wiring contracts (gateway/tool executor/COM readback
         // are not compiled into this pure-logic assembly).
@@ -349,5 +366,6 @@ internal static class MonitorCompletenessTests
               decision.Contains("identity-only") &&
               decision.Contains("5,531"),
             "laned: one-vs-two decision documented with evidence");
+        Logger.OverrideBaseDir = oldBase;
     }
 }

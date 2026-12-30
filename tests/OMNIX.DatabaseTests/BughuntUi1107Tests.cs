@@ -189,12 +189,12 @@ internal static class BughuntUi1107Tests
               Has(chat, "ReviewRefreshButton.IsEnabled = !busy"),
             "ui1107: import txt + review refresh busy-gated");
 
-        // Localization parity stays exact (419 keys, fa+en).
+        // Localization parity stays exact (410 keys, fa+en).
         int enKeys = en.Split(new[] { "x:Key=" },
             StringSplitOptions.None).Length - 1;
         int faKeys = fa.Split(new[] { "x:Key=" },
             StringSplitOptions.None).Length - 1;
-        check(enKeys == faKeys && enKeys >= 419,
+        check(enKeys == faKeys && enKeys >= 410,
             "ui1107: localization key parity fa=en (" + enKeys + ")");
     }
 }

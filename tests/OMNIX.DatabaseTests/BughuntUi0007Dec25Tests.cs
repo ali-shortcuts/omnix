@@ -222,7 +222,7 @@ internal static class BughuntUi0007Dec25Tests
         check(Has(fa, "مورد دیگر فهرست نشده") &&
               !Has(fa, "تغییر دیگر فهرست نشده"),
             "ui0007d25: fa More note neutral for table columns");
-        check(Has(en, "earlier activity lines trimmed: {0}") &&
+        check(!Has(en, "earlier activity lines trimmed") &&
               !Has(en, "{0} earlier activity lines"),
             "ui0007d25: en activity-trimmed plural-neutral");
         // --- Batch 2: pane/settings/dialog source contracts ---

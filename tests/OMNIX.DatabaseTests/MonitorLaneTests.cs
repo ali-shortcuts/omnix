@@ -464,8 +464,7 @@ internal static class MonitorLaneTests
               excelCaps.Contains("PageSetupGuard.Execute") &&
               media.Contains("PageSetupGuard.Execute"),
             "lane: extensions/excel/media PageSetup guarded");
-        check(builder.Contains("CosmeticPageSetup") &&
-              builder.Contains("false,"),
+        check(builder.Contains("ExecuteCosmeticBatched("),
             "lane: builder cosmetic guard warning-continue");
         check(plan.Contains("\"page_setup\"") &&
               plan.Contains("compiled_native") &&
