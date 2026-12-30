@@ -13,7 +13,7 @@
 | Item | Value |
 |---|---|
 | Release | v0.2 |
-| Automated tests | 84,572 |
+| Automated tests | 84,504 |
 | UI language keys | 410 fa/en keys |
 | Capabilities | 323 total |
 | Excel capabilities | 161 |
