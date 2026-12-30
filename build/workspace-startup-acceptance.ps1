@@ -1796,8 +1796,13 @@ if ($p.ExitCode -ne 0) {
     # Surface the harness exception as a GitHub annotation: step logs are
     # not always readable (public log download can 403), annotations are.
     Write-StartupDiagnostics $outRead.Result $errRead.Result $p.ExitCode
-    $detail = (($outRead.Result + "`n" + $errRead.Result) -replace '%','%25' -replace "`r",'%0D' -replace "`n",'%0A')
-    if ($detail.Length -gt 1500) { $detail = $detail.Substring(0,1500) }
+    # Tail, not head: the exception and last PHASE are at the END of the
+    # output; truncating to the first 1500 chars showed only Prelude
+    # markers and hid the actual failure (PR226 cdd0cf3 red build).
+    $combined = $outRead.Result + "`n" + $errRead.Result
+    $lastPhase = @($outRead.Result -split "`n" | Where-Object { $_ -match '^PHASE ' }) | Select-Object -Last 1
+    if ($combined.Length -gt 1400) { $combined = $combined.Substring($combined.Length - 1400) }
+    $detail = (("lastPhase: " + $lastPhase + "`n" + $combined) -replace '%','%25' -replace "`r",'%0D' -replace "`n",'%0A')
     Write-Host "::error title=WPF workspace startup regression::$detail"
     throw "WPF startup regression failed ($($p.ExitCode))."
 }
