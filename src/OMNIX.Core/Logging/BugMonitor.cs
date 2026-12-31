@@ -105,7 +105,7 @@ namespace OMNIX.Core.Logging
         private static readonly Queue<JObject> Breadcrumbs = new Queue<JObject>();
         private static readonly string SessionId = Guid.NewGuid().ToString("N").Substring(0, 16);
         private static long _sequence;
-        private static string _overrideLogsDir;
+        private static volatile string _overrideLogsDir;
         private static string _cachedBuildStamp;
         // Monotonic event clock: wall-clock UtcNow can step backwards
         // (NTP correction, manual change, VM resume) or be sampled out
@@ -134,8 +134,8 @@ namespace OMNIX.Core.Logging
         // accepted event is spooled live and caps are raised.
         // Caller holds Gate for the counters; spool appends take
         // the log writer's own cross-process mutex.
-        private static int _buildSessionDepth;
-        private static string _buildSessionId;
+        private static volatile int _buildSessionDepth;
+        private static volatile string _buildSessionId;
         private static string _buildSessionLabel;
         private static long _spoolSequence;
         private static long _spoolFailures;
@@ -143,12 +143,18 @@ namespace OMNIX.Core.Logging
 
         internal static bool InBuildSession
         {
-            get { lock (Gate) return _buildSessionDepth > 0; }
+            // Lock-free: DualMonitor/ShadowMonitor call this
+            // under their own gates while FlushPending holds
+            // Gate and calls into them -- locking Gate here
+            // is a lock-order inversion deadlock (shard 2/8
+            // hang, mon2107 flush race). Writers hold Gate;
+            // volatile depth is enough for a boolean probe.
+            get { return _buildSessionDepth > 0; }
         }
 
         internal static string BuildSessionId
         {
-            get { lock (Gate) return _buildSessionId; }
+            get { return _buildSessionId; }
         }
 
         internal static long SpoolFailureCount
@@ -172,9 +178,8 @@ namespace OMNIX.Core.Logging
         {
             get
             {
-                lock (Gate)
-                    return _buildSessionDepth > 0
-                        ? BuildSessionMaxEvents : MaxEvents;
+                return _buildSessionDepth > 0
+                    ? BuildSessionMaxEvents : MaxEvents;
             }
         }
 
@@ -182,10 +187,9 @@ namespace OMNIX.Core.Logging
         {
             get
             {
-                lock (Gate)
-                    return _buildSessionDepth > 0
-                        ? BuildSessionMaxBreadcrumbs
-                        : MaxBreadcrumbs;
+                return _buildSessionDepth > 0
+                    ? BuildSessionMaxBreadcrumbs
+                    : MaxBreadcrumbs;
             }
         }
 
@@ -193,10 +197,9 @@ namespace OMNIX.Core.Logging
         {
             get
             {
-                lock (Gate)
-                    return _buildSessionDepth > 0
-                        ? BuildSessionMaxDocumentBytes
-                        : MaxDocumentBytes;
+                return _buildSessionDepth > 0
+                    ? BuildSessionMaxDocumentBytes
+                    : MaxDocumentBytes;
             }
         }
 
@@ -2312,7 +2315,7 @@ namespace OMNIX.Core.Logging
         // Tests point the monitor at a temp folder. Production never sets this.
         internal static string OverrideLogsDir
         {
-            get { lock (Gate) return _overrideLogsDir; }
+            get { return _overrideLogsDir; } // lock-free, see InBuildSession
             set
             {
                 lock (Gate)

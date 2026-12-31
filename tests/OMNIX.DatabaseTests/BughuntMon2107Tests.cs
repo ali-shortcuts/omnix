@@ -286,8 +286,19 @@ internal static class BughuntMon2107Tests
                     null, "Excel", "16.0", "t1", true);
         });
         producer.Start();
-        while (producer.IsAlive) BugMonitor.FlushPending();
-        producer.Join();
+        // FlushPending holds Gate across persist; spinning it
+        // without yielding starves the producer of Gate on a
+        // slow runner (Monitor reacquisition is unfair) and
+        // livelocks the shard until the job timeout. Yield
+        // between flushes and bound the wait.
+        var flushDeadline = DateTime.UtcNow.AddSeconds(60);
+        while (producer.IsAlive &&
+               DateTime.UtcNow < flushDeadline)
+        {
+            BugMonitor.FlushPending();
+            Thread.Sleep(5);
+        }
+        bool producerDone = producer.Join(60000);
         bool flushed9 = BugMonitor.FlushPending();
         JObject doc9 = Doc();
         int flushCount = 0;
@@ -295,7 +306,8 @@ internal static class BughuntMon2107Tests
             if (((string)token["operation"] ?? "")
                 .StartsWith("flush2107_"))
                 flushCount++;
-        check(flushed9 && BugMonitor.PendingBatchCount == 0 &&
+        check(producerDone && flushed9 &&
+              BugMonitor.PendingBatchCount == 0 &&
               flushCount == 50,
             "mon2107: flush drains concurrent info, none lost");
 
