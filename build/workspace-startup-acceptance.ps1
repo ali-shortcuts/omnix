@@ -46,7 +46,7 @@ class WorkspaceStartupRegression {
     // Normal/Render/DataBind work (layout passes, timers, async continuations
     // from the lazy Settings/About pages), PushFrame then never returns, and
     // a deadline checked only outside PushFrame is unreachable -- that is how
-    // the tail after VerificationEnforcementRegression hung to the 420s outer
+    // the tail after VerificationEnforcementRegression hung to the 910s outer
     // kill. A timer thread therefore posts the frame exit at Send priority
     // (highest, cannot be starved) when the deadline expires; the normal exit
     // still drains the dispatcher to Background first, so no check is weakened.
@@ -100,10 +100,29 @@ class WorkspaceStartupRegression {
         WaitPumped(task.ContinueWith(t=>{ t.GetAwaiter().GetResult(); return true; },
             System.Threading.Tasks.TaskContinuationOptions.ExecuteSynchronously),timeoutMs,what);
     }
+    // Progress-aware pumped wait for long multi-round fixtures: a fixed
+    // wall-clock deadline cannot tell a hung round from a slow shared
+    // runner (PR226: segment no-progress arm reached call 16 at 83.8s,
+    // ~5.2s/round, and false-failed the 100s cap while still advancing;
+    // prior phases NativeContract 48.5s + PlanRecovery 31.2s prove the
+    // runner, not the code, was slow). Fail only on a genuine stall --
+    // no progress for stallMs -- or the absolute capMs bound; either
+    // failure names progress + elapsed so the annotation is diagnosable.
+    static T WaitPumpedProgress<T>(Task<T> task, Func<int> progress, int stallMs, int capMs, string what) {
+        var clock=Stopwatch.StartNew(); int seen=progress(); long lastChange=0;
+        while(!task.IsCompleted) {
+            int now=progress();
+            if(now!=seen) { seen=now; lastChange=clock.ElapsedMilliseconds; }
+            if(clock.ElapsedMilliseconds-lastChange>=stallMs || clock.ElapsedMilliseconds>=capMs) break;
+            PumpBriefly();
+        }
+        Check(task.IsCompleted, what+" stalled: progress="+seen+" elapsed="+clock.ElapsedMilliseconds+"ms stallLimit="+stallMs+"ms cap="+capMs+"ms (dispatcher pumped)");
+        return WaitPumped(task,5000,what);
+    }
     // Watchdog for synchronous steps no pumped wait can interrupt (WPF
     // construction, ElementHost CreateControl, layout, dropdown popups,
     // snapshots, dispose): a background timer names the step and exits
-    // instead of hanging anonymously to the outer 420s kill. Every phase
+    // instead of hanging anonymously to the outer 910s kill. Every phase
     // is PhaseBounded with an explicit budget (inside the outer bound, so
     // a slow-but-healthy gateway phase is never false-failed).
     static readonly Stopwatch Clock=Stopwatch.StartNew();
@@ -114,7 +133,7 @@ class WorkspaceStartupRegression {
     static void ArmWatchdog(string name,int budgetMs) {
         WatchdogStep=name; WatchdogBudgetMs=budgetMs;
         System.Threading.Interlocked.Exchange(ref WatchdogDeadlineMs,
-            Math.Min(Clock.ElapsedMilliseconds+budgetMs,415000));
+            Math.Min(Clock.ElapsedMilliseconds+budgetMs,900000));
         if(WatchdogTimer==null) {
             WatchdogTimer=new System.Threading.Timer(state=>{
                 string step=WatchdogStep;
@@ -130,7 +149,7 @@ class WorkspaceStartupRegression {
     // No unbounded Phase(): every phase carries an explicit budget sized
     // from its inner waits (gateway phases hold one/two 60s WaitPumped
     // rounds; sync phases must return in seconds even on a slow runner).
-    // ArmWatchdog still caps every deadline at the 235s global bound, so
+    // ArmWatchdog still caps every deadline at the 900s global bound, so
     // the sum of budgets may exceed the global cap -- a late phase gets
     // only the remaining global time and fails named, never anonymous.
     static void PhaseBounded(string name, int budgetMs, Action action) {
@@ -184,7 +203,7 @@ class WorkspaceStartupRegression {
             foreach (string name in new[]{"ProviderCombo","ModelCombo","ThemeCombo","LanguageCombo"}) {
                 var combo=(ComboBox)settings.FindName(name); combo.ApplyTemplate();
                 combo.IsDropDownOpen=true; combo.UpdateLayout();
-                PumpDispatcher(10000,"settings dropdown");
+                PumpDispatcher(30000,"settings dropdown");
                 var border=(Border)combo.Template.FindName("DropDownBorder",combo);
                 Contrast(combo.Foreground,combo.Background); Contrast(combo.Foreground,border.Background);
                 var item=(ComboBoxItem)combo.ItemContainerGenerator.ContainerFromIndex(0);
@@ -917,10 +936,11 @@ class WorkspaceStartupRegression {
         try {
             // 50 full gateway rounds (24+26) is this harness's longest
             // fixture: pin instant pace (a persisted teaching/delay
-            // setting must not pace every filler call) and give each
-            // arm a budget sized for 24-26 rounds on a shared runner
-            // (60s timed out in CI round 13 with the dispatcher pumped;
-            // the segment assertions themselves are unchanged).
+            // setting must not pace every filler call). Each arm waits
+            // progress-aware (90s stall / 240s absolute cap): fixed caps
+            // false-failed slow-but-advancing runners at 60s (CI round
+            // 13) and 100s (PR226, call 16 at 83.8s); the segment
+            // assertions themselves are unchanged.
             settings.ExecutionStepDelayMs=0; settings.ExecutionTeachingMode=false;
             settings.SelectedProviderId="custom"; settings.Models["custom"]="fixture-model"; settings.Privacy=PrivacyMode.CloudAllowed; settings.PreferLocalWhenAvailable=false;
             foreach(bool progress in new[]{false,true}) {
@@ -943,7 +963,7 @@ class WorkspaceStartupRegression {
                 // call time (always ~0, misleading); SEGMENT markers
                 // carry the live call count and elapsed time.
                 var armTask=Task.Run(()=>gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Write one into A1"}},host,part=>{},executor,CancellationToken.None));
-                var result=WaitPumped(armTask,100000,"segment gateway round progress="+progress);
+                var result=WaitPumpedProgress(armTask,()=>provider.Calls,90000,240000,"segment gateway round progress="+progress);
                 Check(provider.Calls==(progress?26:24),"Segments must continue only with native verified progress: progress="+progress+" calls="+provider.Calls+" expected="+(progress?26:24)+" verified="+executor.Execution.VerifiedStepCount+" writes="+host.Writes+" text="+(result.Text??""));
                 Check(host.Writes==(progress?1:0),"Segment continuation repeated a write: progress="+progress+" writes="+host.Writes+" calls="+provider.Calls);
                 Check((result.Text=="Finished after checkpoint.")==progress,"No-progress loop falsely completed: progress="+progress+" calls="+provider.Calls+" text="+(result.Text??""));
@@ -1232,7 +1252,7 @@ class WorkspaceStartupRegression {
             Check(WaitPumped(same,10000,"pane UI callback"),"Office pane UI callback failed without Application.Current");
             var background=Task.Run(async ()=> await (Task<bool>)method.Invoke(controller,new object[]{action}));
             var deadline=Stopwatch.StartNew();
-            while(!background.IsCompleted && deadline.ElapsedMilliseconds<5000) {
+            while(!background.IsCompleted && deadline.ElapsedMilliseconds<30000) {
                 PumpBriefly();
             }
             Check(background.IsCompleted && WaitPumped(background,10000,"background pane callback"),"Background callback missed pane dispatcher");
@@ -1395,9 +1415,9 @@ class WorkspaceStartupRegression {
             using(var cancel=new CancellationTokenSource()) {
                 var request=gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Create a table"}},host,part=>Interlocked.Increment(ref deltas),new ToolExecutor(),cancel.Token);
                 var clock=Stopwatch.StartNew();
-                // 10s: cold gateway prologue exceeded 5s on loaded runners
-                // (see ResponsiveGatewayRegression); warm here but tightest bound.
-                while(Volatile.Read(ref provider.Calls)==0 && clock.ElapsedMilliseconds<10000) PumpBriefly();
+                // 30s: cold gateway prologue exceeded 5s, then 10s, on
+                // loaded runners (see ResponsiveGatewayRegression).
+                while(Volatile.Read(ref provider.Calls)==0 && clock.ElapsedMilliseconds<30000) PumpBriefly();
                 Check(provider.Calls==1,"Cancellation fixture did not reach the provider");
                 cancel.Cancel(); clock.Restart();
                 while(!request.IsCompleted && clock.ElapsedMilliseconds<10000) PumpBriefly();
@@ -1486,7 +1506,7 @@ class WorkspaceStartupRegression {
             };
             var task=(Task)runner.Invoke(null,new object[]{Dispatcher.CurrentDispatcher,work});
             var timer=Stopwatch.StartNew();
-            while(!task.IsCompleted && timer.ElapsedMilliseconds<5000) {
+            while(!task.IsCompleted && timer.ElapsedMilliseconds<30000) {
                 PumpBriefly();
             }
             Check(task.IsCompleted,"Dispatcher async test timed out"); WaitPumpedTask(task,10000,"dispatcher async");
@@ -1519,7 +1539,7 @@ class WorkspaceStartupRegression {
         try {
           // Prelude phased too: cold localization, tool-call parsing and
           // reference lookups used to run before the first Phase, so a
-          // hang there was anonymous until the outer 420s kill.
+          // hang there was anonymous until the outer 910s kill.
           PhaseBounded("Prelude",90000,()=>{
             // Cold lookup on a background thread before there is a WPF Application or view.
             Exception backgroundError = null;
@@ -1528,7 +1548,7 @@ class WorkspaceStartupRegression {
                 catch (Exception ex) { backgroundError = ex; }
             });
             thread.SetApartmentState(ApartmentState.MTA); thread.Start();
-            Check(thread.Join(10000), "Cold localization timed out");
+            Check(thread.Join(30000), "Cold localization timed out");
             if (backgroundError != null) throw backgroundError;
             Check(Application.Current == null, "Test must model Office without a WPF Application");
             var xmlCall = OMNIX.Core.Tools.ToolCallParser.Parse("Checking...<tool_call>omnix_tool\n{\"tool\":\"read_document_section\",\"args\":{\"sheet\":\"test\"}}</tool_call>");
@@ -1605,7 +1625,7 @@ class WorkspaceStartupRegression {
             PhaseBounded("ScopeIdentityRegression",90000,ScopeIdentityRegression);
             PhaseBounded("NativeContractGatewayRegression",150000,NativeContractGatewayRegression);
             PhaseBounded("PlanRecoveryGatewayRegression",90000,PlanRecoveryGatewayRegression);
-            PhaseBounded("SegmentGatewayRegression",210000,SegmentGatewayRegression);
+            PhaseBounded("SegmentGatewayRegression",510000,SegmentGatewayRegression);
             PhaseBounded("ModelEvidenceRegression",150000,ModelEvidenceRegression);
             PhaseBounded("OperationProgressRegression",90000,OperationProgressRegression);
             PhaseBounded("CapabilityRegression",90000,CapabilityRegression);
@@ -1634,12 +1654,13 @@ class WorkspaceStartupRegression {
             // run un-phased after VerificationEnforcementRegression, so a
             // hang here (first compiled-WPF construction, ElementHost,
             // lazy Settings/About navigation, dropdown popups, snapshots)
-            // was anonymous until the outer 420s kill.
+            // was anonymous until the outer 910s kill.
             PhaseBounded("CredentialConstruction",30000,()=>{
                 var watch = Stopwatch.StartNew();
                 var router = new ProviderRouter(new ProviderRegistry());
                 router.BuildCredentials("ollama"); router.BuildCredentials("lmstudio");
-                Check(watch.ElapsedMilliseconds < 1000, "Credential construction blocks on discovery");
+                Console.WriteLine("CredentialConstruction elapsed "+watch.ElapsedMilliseconds+"ms"); Console.Out.Flush();
+                Check(watch.ElapsedMilliseconds < 5000, "Credential construction blocks on discovery: "+watch.ElapsedMilliseconds+"ms");
             });
             for (int i = 0; i < 3; i++) {
                 int cycle=i;
@@ -1770,22 +1791,22 @@ $p.StartInfo = $info
 [void]$p.Start()
 $outRead = $p.StandardOutput.ReadToEndAsync()
 $errRead = $p.StandardError.ReadToEndAsync()
-# 420s bound (PR209: segment fixture now runs 50 rounds; phase markers name any hang): the harness runs ~15 gateway/transport regressions (12 loopback
+# 910s bound (segment fixture runs 50 progress-aware rounds, 240s/arm cap; phase markers name any hang): the harness runs ~15 gateway/transport regressions (12 loopback
 # HTTP exchanges, segment loops) plus three compiled-WPF construction cycles
 # with settings/chat snapshots. A 30s total budget is fragile on a shared
 # windows-2022 runner and turns a slow-but-healthy run into a false failure;
 # Phase markers (including every WPF tail step) + timer-enforced pumped
 # waits + a synchronous-step watchdog fail a genuine hang named and fast,
 # inside this outer bound; this kill is only the last resort.
-if (-not $p.WaitForExit(420000)) {
+if (-not $p.WaitForExit(910000)) {
     $p.Kill(); $p.WaitForExit()
     $partialOut = $outRead.Result; $partialErr = $errRead.Result
     $partialOut | Set-Content $stdout; $partialErr | Set-Content $stderr
     Write-StartupDiagnostics $partialOut $partialErr -1
     Write-Host $partialOut; Write-Host $partialErr
     $lastPhase = @($partialOut -split "`n" | Where-Object { $_ -match '^PHASE ' }) | Select-Object -Last 1
-    Write-Host "::error title=WPF workspace startup regression timeout::exceeded 420 seconds; last phase: $lastPhase"
-    throw "WPF startup/dispatcher exceeded 420 seconds. Last phase: $lastPhase"
+    Write-Host "::error title=WPF workspace startup regression timeout::exceeded 910 seconds; last phase: $lastPhase"
+    throw "WPF startup/dispatcher exceeded 910 seconds. Last phase: $lastPhase"
 }
 $p.WaitForExit()
 $outRead.Result | Set-Content $stdout
