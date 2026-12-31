@@ -34,6 +34,12 @@ namespace OMNIX.Core.Context
         // later unrelated write.
         private JournalSnapshot _pendingRangeSnapshot;
         private string _pendingRangeArgs;
+        // Live follow-along throttle + last ribbon tab activated:
+        // reveal runs per build stage on the UI thread, so repeat
+        // activations of the same sheet/range/tab are skipped.
+        private readonly Tools.FollowAlongGate _followAlong =
+            new Tools.FollowAlongGate();
+        private string _lastRibbonTab;
         private readonly Func<int> _maxCells;
         private readonly Func<int> _maxChars;
         private Office.IRibbonUI _ribbonUi;
@@ -123,17 +129,19 @@ namespace OMNIX.Core.Context
                     string address = nested != null && nested["address"] != null ? nested["address"].ToString() : "";
                     ActivateCapabilityRibbonTab(capability);
                     Excel.Workbook capabilityWorkbook=null; try{capabilityWorkbook=_app.ActiveWorkbook;}catch{}
-                    if (capabilityWorkbook != null && !string.IsNullOrWhiteSpace(sheetName))
+                    if (capabilityWorkbook != null && !string.IsNullOrWhiteSpace(sheetName) &&
+                        FollowAlongAllows(sheetName, address))
                     {
                         var ws = FindWorksheet(capabilityWorkbook, sheetName);
                         if (ws != null)
                         {
-                            ws.Activate();
                             if (HostGuards.IsUnqualifiedRangeAddress(address)) ShowRange(ws.Range[address]);
+                            else ActivateSheetVisible(ws);
                         }
                     }
                 }
                 catch { }
+                return;
             }
             ActivateRelevantRibbonTab(toolName);
             var wb = _app.ActiveWorkbook;
@@ -163,7 +171,8 @@ namespace OMNIX.Core.Context
                         ? _app.ActiveSheet as Excel.Worksheet
                         : FindWorksheet(wb, sheetName);
                     string address = args.Get("address", args.Get("range", ""));
-                    if (ws != null && HostGuards.IsUnqualifiedRangeAddress(address))
+                    if (ws != null && HostGuards.IsUnqualifiedRangeAddress(address) &&
+                        FollowAlongAllows(ws.Name, address))
                         ShowRange(ws.Range[address]);
                     return;
                 }
@@ -174,7 +183,8 @@ namespace OMNIX.Core.Context
                     if (string.IsNullOrWhiteSpace(sheetName)) return;
                     var ws = FindWorksheet(wb, sheetName);
                     if (ws == null) return;
-                    ws.Activate();
+                    if (!FollowAlongAllows(sheetName, "A1")) return;
+                    ActivateSheetVisible(ws);
                     Excel.Range target = null;
                     try
                     {
@@ -215,7 +225,12 @@ namespace OMNIX.Core.Context
             { error = "tab id is not in the governed Office map for Excel"; return false; }
             if (_ribbonUi == null)
             { error = "Ribbon UI is not bound yet (Office has not supplied IRibbonUI)"; return false; }
-            try { _ribbonUi.ActivateTabMso(tabIdMso); return true; }
+            try
+            {
+                _ribbonUi.ActivateTabMso(tabIdMso);
+                _lastRibbonTab = tabIdMso;
+                return true;
+            }
             catch (Exception ex) { error = ex.Message; return false; }
         }
 
@@ -249,23 +264,67 @@ namespace OMNIX.Core.Context
                 case ToolNames.CaptureCurrentViewAsImage: tab = "TabHome"; break;
             }
             if (tab == null || _ribbonUi == null) return;
-            try { _ribbonUi.ActivateTabMso(tab); }
+            if (string.Equals(tab, _lastRibbonTab,
+                    StringComparison.Ordinal)) return;
+            try
+            {
+                _ribbonUi.ActivateTabMso(tab);
+                _lastRibbonTab = tab;
+            }
             catch { }
+        }
+
+        private bool FollowAlongAllows(string sheet, string address)
+        {
+            long now = System.Diagnostics.Stopwatch.GetTimestamp() *
+                1000 / System.Diagnostics.Stopwatch.Frequency;
+            return _followAlong.ShouldReveal(sheet, address, now);
+        }
+
+        /// <summary>Activate a sheet so the user SEES it: follow-along
+        /// needs ScreenUpdating on at the activation moment even
+        /// when a performance batch turned it off; the prior setting
+        /// is restored so batching keeps its speed.</summary>
+        private void ActivateSheetVisible(Excel.Worksheet ws)
+        {
+            if (ws == null) return;
+            bool updating = true;
+            try { updating = _app.ScreenUpdating; } catch { }
+            try
+            {
+                if (!updating) _app.ScreenUpdating = true;
+                ws.Activate();
+            }
+            finally
+            {
+                if (!updating)
+                    try { _app.ScreenUpdating = false; } catch { }
+            }
         }
 
         private void ShowRange(Excel.Range range)
         {
             if (range == null) return;
+            bool updating = true;
+            try { updating = _app.ScreenUpdating; } catch { }
             try
             {
+                if (!updating) _app.ScreenUpdating = true;
                 var ws = range.Worksheet as Excel.Worksheet;
                 if (ws != null) ws.Activate();
+                // Goto scrolls the range into view; Select shows
+                // exactly what this stage is working on.
                 _app.Goto(range, true);
                 range.Select();
             }
             catch
             {
                 try { range.Select(); } catch { }
+            }
+            finally
+            {
+                if (!updating)
+                    try { _app.ScreenUpdating = false; } catch { }
             }
         }
 
@@ -1130,6 +1189,24 @@ namespace OMNIX.Core.Context
         {
             return ExcelChangeSnapshot.TryRevert(_app, entry, out error);
         }
+
+        /// <summary>Roll back sheets THIS build just created after an
+        /// incomplete/failed/stopped database build, so a retry uses
+        /// the original sheet names instead of colliding into
+        /// "Sheet 2" copies of a half-built system. Only names the
+        /// executor proved this build created (create stage landed,
+        /// name verified absent before the build) may be passed;
+        /// identity markers are re-verified here before any delete,
+        /// and sheets that fail verification are left in place and
+        /// reported, never deleted by name alone.</summary>
+        public bool TryRollbackCreatedSheets(
+            System.Collections.Generic.IList<string> sheets,
+            out System.Collections.Generic.List<string> deleted,
+            out string error)
+        {
+            return ExcelChangeSnapshot.TryRollbackCreatedSheets(
+                _app, sheets, out deleted, out error);
+        }
         public void ApplyCapability(string argumentsJson)
         {
             var pending = string.Equals(_pendingRangeArgs, argumentsJson,
@@ -1545,7 +1622,13 @@ namespace OMNIX.Core.Context
                     ApplyTypedCellValue(target, args.Token("value"));
                     break;
                 case ToolNames.InsertFormula:
-                    target.NumberFormat = "General";
+                    // Only a stale text format is reset: unconditional
+                    // "General" clobbered the number format a format
+                    // stage had already applied to this cell (real
+                    // Excel 2026-12-29: db-format-products-stock
+                    // passed, then failed after the aggregate
+                    // insert_formula rewrote G5 as General).
+                    ResetStaleTextFormat(target);
                     // Write the validated (trimmed) formula, not the raw
                     // argument: a leading-space formula would be stored
                     // as text or rejected after the preview promised a
@@ -6093,8 +6176,50 @@ namespace OMNIX.Core.Context
             }
         }
 
+        public static bool TryRollbackCreatedSheets(
+            Excel.Application app,
+            System.Collections.Generic.IList<string> sheets,
+            out System.Collections.Generic.List<string> deleted,
+            out string error)
+        {
+            deleted = new System.Collections.Generic.List<string>();
+            error = null;
+            if (sheets == null || sheets.Count == 0) return true;
+            try
+            {
+                var wb = app.ActiveWorkbook;
+                if (wb == null)
+                { error = "No workbook is active."; return false; }
+                var snapshot = new JournalSnapshot
+                {
+                    Kind = JournalRevertKind.ExcelNewSheets,
+                    Sheets = new System.Collections.Generic.List<string>(sheets),
+                    SheetMarkers = JournalSnapshot.SheetMarkersFor(
+                        new System.Collections.Generic.List<string>(sheets))
+                };
+                // Content hashes stamped NOW: the sheets hold only
+                // what this build wrote moments ago (the executor
+                // passes only sheets it created in this run), so
+                // the hash guard verifies delete-time integrity,
+                // not later user edits. A sheet that cannot be
+                // hashed stays undeleted and is reported.
+                StampSheetContentHashes(app, snapshot);
+                if (snapshot.Truncated)
+                {
+                    error = "Created sheets could not be verified " +
+                        "for rollback; they were left in place.";
+                    return false;
+                }
+                return DeleteSheets(app, wb, snapshot, out error,
+                    true, deleted);
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+
         private static bool DeleteSheets(Excel.Application app, Excel.Workbook wb,
-            JournalSnapshot snapshot, out string error)
+            JournalSnapshot snapshot, out string error,
+            bool rollbackMode = false,
+            System.Collections.Generic.List<string> deleted = null)
         {
             error = null;
             var names = snapshot.Sheets ?? new List<string>();
@@ -6159,6 +6284,8 @@ namespace OMNIX.Core.Context
                 if (!SheetMarkerMatches(wb, name,
                         snapshot.SheetMarkers[i]))
                 {
+                    if (rollbackMode)
+                    { renamed.Add(name); continue; }
                     error = "Sheet \"" + name + "\" is not the " +
                             "sheet OMNIX created (identity marker " +
                             "missing); not deleting it.";
@@ -6171,6 +6298,8 @@ namespace OMNIX.Core.Context
                         snapshot.SheetContentHashes[i],
                         StringComparison.Ordinal))
                 {
+                    if (rollbackMode)
+                    { renamed.Add(name); continue; }
                     error = "Sheet \"" + name + "\" has been " +
                             "edited since OMNIX created it; not " +
                             "deleting it.";
@@ -6182,9 +6311,14 @@ namespace OMNIX.Core.Context
             if (targets.Count == 0)
             {
                 error = renamed.Count > 0
-                    ? "Created sheet(s) " +
-                      string.Join(", ", renamed) +
-                      " were renamed; rename them back to revert."
+                    ? (rollbackMode
+                        ? "Rollback left sheet(s) " +
+                          string.Join(", ", renamed) +
+                          " in place (renamed or identity " +
+                          "unverified)."
+                        : "Created sheet(s) " +
+                          string.Join(", ", renamed) +
+                          " were renamed; rename them back to revert.")
                     : "The created sheet(s) no longer exist.";
                 return false;
             }
@@ -6232,6 +6366,8 @@ namespace OMNIX.Core.Context
                         // above, before any delete runs.
                         var sheet = targets[i];
                         sheet.Delete();
+                        if (deleted != null)
+                            deleted.Add(targetNames[i]);
                         CleanupSheetMarker(wb, targetNames[i]);
                     }
                     catch { remaining.Add(targetNames[i]); }
@@ -6247,9 +6383,13 @@ namespace OMNIX.Core.Context
                         " (remaining; retry the revert to " +
                         "finish)");
                 if (renamed.Count > 0)
-                    parts.Add("renamed sheet(s) " +
-                        string.Join(", ", renamed) +
-                        " still exist under their new name");
+                    parts.Add(rollbackMode
+                        ? "sheet(s) " + string.Join(", ", renamed) +
+                          " left in place (renamed or identity " +
+                          "unverified)"
+                        : "renamed sheet(s) " +
+                          string.Join(", ", renamed) +
+                          " still exist under their new name");
                 error = "Partial revert: " +
                         string.Join("; ", parts) + ".";
                 return false;

@@ -224,10 +224,17 @@ internal static class DesignTests
         var summaryTab = plan.Stages.FirstOrDefault(s => s.Id.StartsWith("ds-tab-") &&
             (string)s.Args["args"]["color"] == DesignSystem.TabSummary);
         Check(summaryTab != null, "design fa: summary tab colour distinct");
-        var print = plan.Stages.FirstOrDefault(s => s.Id.StartsWith("ds-print-") &&
-            (string)s.Args["args"]["sheet"] == "شاگردان");
-        Check(print != null && (string)print.Args["capability"] == "page.orientation",
-            "design fa: print orientation stage applied");
+        // v0.3: no ds-print stage — print setup is applied once
+        // per sheet from the create stage's design object.
+        Check(!plan.Stages.Any(s => s.Id.StartsWith("ds-print-")),
+            "design fa: no duplicate print-orientation stage");
+        var createDesign = Stage(plan, "db-create-students")
+            .Args["design"] as JObject;
+        Check(createDesign != null &&
+              (string)createDesign["print"]["orientation"] ==
+                  DesignSystem.OrientationFor(
+                      spec.Entities[0].Fields),
+            "design fa: print orientation in create design");
         var band = plan.Stages.FirstOrDefault(s => s.Id.StartsWith("ds-band-") &&
             (string)s.Args["args"]["sheet"] == "شاگردان");
         Check(band != null && (string)band.Args["capability"] == "conditional.formula" &&

@@ -78,12 +78,14 @@ internal static class ActivityMonitorGuardTests
         string root = FindRoot();
         string chat = File.ReadAllText(Path.Combine(root,
             "src/OMNIX.Core/Ui/Views/ChatView.xaml.cs"));
-        check(chat.Contains("headerExpectedVisible = true"),
-            "guard: ChatView expects visible header whenever busy");
-        check(chat.Contains("activity_header") &&
-              chat.Contains("activity_chronology") &&
-              chat.Contains("stop_latency"),
-            "guard: ChatView emits header/chronology/stop particles");
+        check(!chat.Contains("ExecutionText") &&
+              chat.Contains("ExecutionElapsed") &&
+              chat.Contains("headerShown=False"),
+            "guard: chat seconds only, no header/status line (v0.3)");
+        check(chat.Contains("activity_chronology") &&
+              chat.Contains("stop_latency") &&
+              chat.Contains("ActivityDisplay(activityId,"),
+            "guard: ChatView emits chronology/stop/display particles");
         check(chat.Contains("ToString(\"HH:mm:ss\",") &&
               !chat.Contains("ToString(\"HH\")"),
             "guard: history stamp is HH:mm:ss, never hour-only");

@@ -66,8 +66,8 @@ internal static class BughuntUi0007Tests
         // --- Dead key: no Stop button/hint surface exists (Ali spec) ---
         check(!en.Contains("\"S.Chat.Stop\"") && !fa.Contains("\"S.Chat.Stop\""),
             "ui0007: dead S.Chat.Stop key removed from both tables");
-        check(en.Contains("\"S.Chat.Stopping\"") && fa.Contains("\"S.Chat.Stopping\""),
-            "ui0007: live S.Chat.Stopping key kept in both tables");
+        check(!en.Contains("\"S.Chat.Stopping\"") && !fa.Contains("\"S.Chat.Stopping\""),
+            "ui0007: dead S.Chat.Stopping key removed (seconds only)");
 
         // --- BidiText: currency/sign/hash stay inside the isolate ---
         check(BidiText.IsolateLtr("قیمت $-50 است").Contains("\u2066$-50\u2069"),
@@ -122,11 +122,10 @@ internal static class BughuntUi0007Tests
               modelMenu.Contains("IsChecked = true"),
             "ui0007: model menu lists current model even when not kept");
 
-        // --- Pane: activity box stays closed over inline confirm ---
-        check(chat.Contains("_inlineConfirmTcs == null") &&
-              Between(chat, "Live activity stays open while busy",
-                      "bool terminal =").Contains("_inlineConfirmTcs == null"),
-            "ui0007: activity detail does not reopen over inline confirm");
+        // --- Pane: no activity box over inline confirm (v0.3) ---
+        check(!chat.Contains("ExecutionDetails") &&
+              !chatXaml.Contains("ExecutionToggle"),
+            "ui0007: no activity detail/box over inline confirm");
 
         // --- Pane: theme toggle flips on effective theme (System) ---
         string toggle = Between(chat, "private void OnMenuToggleTheme",

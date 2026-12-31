@@ -17,7 +17,7 @@
 //     day/night theme key parity, Waiting for
 //     model only, Ctrl+C stop present and no
 //     Stop button, no switch-provider dialog
-//     text, fa/en 428 keys, placeholder parity.
+//     text, fa/en 410 keys, placeholder parity.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -174,7 +174,7 @@ internal static class BughuntUi2007d26Tests
             "ui2007d26 pin: Waiting for model, Ctrl+C, no Stop/switch");
         var en = Strings(enXml);
         var fa = Strings(faXml);
-        bool parity = en.Count == 428 && fa.Count == 428;
+        bool parity = en.Count == 410 && fa.Count == 410;
         foreach (var kv in en)
         {
             string faValue;
@@ -184,6 +184,6 @@ internal static class BughuntUi2007d26Tests
                 parity = false;
         }
         check(parity,
-            "ui2007d26 pin: fa/en 428 keys, placeholder parity");
+            "ui2007d26 pin: fa/en 410 keys, placeholder parity");
     }
 }

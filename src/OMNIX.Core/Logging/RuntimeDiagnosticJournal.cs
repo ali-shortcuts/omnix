@@ -19,10 +19,16 @@ namespace OMNIX.Core.Logging
     /// The journal deliberately does NOT accept Office content, tool arguments,
     /// API keys, custom Base URLs, or stack traces. ONE explicit exception
     /// (Ali, temporary debugging, disclosed in Settings and in the bug
-    /// report, opt-out setting MonitorFullChatText default ON): full chat
-    /// user+model texts and exact user-visible error/refusal texts are
-    /// recorded via ChatText/UserVisibleOutcome, always secret-redacted
-    /// (LogRedactor.RedactForExport) before writing — keys never recorded.
+    /// report, opt-out setting MonitorFullChatText default ON): full
+    /// provider prompt, model response, chat user+model texts and exact
+    /// user-visible error/refusal texts are recorded via
+    /// PromptText/ResponseText/ChatText/UserVisibleOutcome, and every
+    /// action live with expected/actual, formula text written and
+    /// verification expected-vs-actual via ActionResult/
+    /// FormulaWritten/VerificationCheck — always secret-redacted
+    /// (LogRedactor.RedactForExport) before writing, keys never
+    /// recorded. Lane D: chars-only provider particles were the gap;
+    /// the text itself is the evidence.
     /// </summary>
     public static class RuntimeDiagnosticJournal
     {
@@ -741,9 +747,13 @@ namespace OMNIX.Core.Logging
             {
                 long now = Stopwatch.GetTimestamp();
                 string key = a + "|" + (detail ?? "");
-                bool programmatic = a.StartsWith("show_",
+                // Lane D: during a build session nothing is
+                // suppressed — every click/where/what happened
+                // is recorded live and spooled.
+                bool programmatic = !BugMonitor.InBuildSession &&
+                    (a.StartsWith("show_",
                         StringComparison.Ordinal) ||
-                    a == "reference_changed";
+                    a == "reference_changed");
                 if (programmatic && key == _lastUiAction &&
                     now - _lastUiTicks < Stopwatch.Frequency)
                 {
@@ -812,11 +822,13 @@ namespace OMNIX.Core.Logging
                     : detail));
         }
 
-        /// <summary>Proof the live activity box actually rendered (or
-        /// why it did not): Ali's file held 117 emitted "activity"
-        /// events and zero evidence any line reached the screen, so
-        /// "activity shows nothing" was undiagnosable from the file.
-        /// Status shown|not_shown; detail is flags/counts only.</summary>
+        /// <summary>Proof an emitted activity step was recorded by
+        /// the pane (or why it was not): Ali's file held 117 emitted
+        /// "activity" events and zero evidence any reached the pane,
+        /// so "activity shows nothing" was undiagnosable. Chat now
+        /// shows elapsed seconds only (live follow-along is on Excel
+        /// itself); the internal history/journal still record every
+        /// step. Status shown|not_shown; detail flags/counts only.</summary>
         public static void ActivityDisplay(string status, string detail)
         {
             Event("activity_display", null, status, null, null, detail);
@@ -845,6 +857,86 @@ namespace OMNIX.Core.Logging
                 detail, "chatText", text, 32000, null, null);
         }
 
+        /// <summary>Full provider prompt for one round (lane D):
+        /// system prompt + history + current turn exactly as sent
+        /// (pre-budgeter composition at the gateway), not only
+        /// systemChars/historyChars/currentChars. Caller gates on
+        /// MonitorFullChatTextEnabled. Secret-redacted here and
+        /// again in BugMonitor; API keys never recorded (the key
+        /// is a header, never part of the prompt text, and any
+        /// secret-shaped text inside is redacted).</summary>
+        public static void PromptText(string text, string detail)
+        {
+            if (text == null) return;
+            WriteRichEvent("prompt_text", "prompt", 40,
+                detail, "promptText", text,
+                BugMonitor.MaxPromptChars, null, null);
+        }
+
+        /// <summary>Full model response for one round (lane D),
+        /// including native tool-call names/arguments rendered by
+        /// the caller. Same gating/redaction as PromptText.</summary>
+        public static void ResponseText(string text, string detail)
+        {
+            if (text == null) return;
+            WriteRichEvent("response_text", "response", 40,
+                detail, "responseText", text,
+                BugMonitor.MaxResponseChars, null, null);
+        }
+
+        /// <summary>One formula text written to a cell/range
+        /// (lane D), live at stage apply. Detail carries
+        /// sheet/address/stage tokens; the formula itself is the
+        /// rich field, never a 100-char token.</summary>
+        public static void FormulaWritten(string formula,
+            string detail)
+        {
+            if (formula == null) return;
+            WriteRichEvent("formula_written", "written", 40,
+                detail, "formulaText", formula,
+                BugMonitor.MaxFormulaChars, null, null);
+        }
+
+        /// <summary>One verification check with expected vs
+        /// actual (lane D). Expected/actual are rich fields
+        /// (values, formulas, headings), not detail tokens that
+        /// split on ';'/'=' and cap at 100 chars.</summary>
+        public static void VerificationCheck(bool passed,
+            string expected, string actual, string detail)
+        {
+            var extra = new JObject();
+            if (expected != null)
+                extra["expectedText"] = expected;
+            if (actual != null)
+                extra["actualText"] = actual;
+            WriteRichEvent("verification_check",
+                passed ? "passed" : "failed", 40, detail,
+                "expectedText", expected ?? "",
+                BugMonitor.MaxExpectedActualChars, null, null,
+                extra);
+        }
+
+        /// <summary>Every action live with expected/actual
+        /// (lane D): tool dispatch intent (tool + arguments) vs
+        /// the actual result, stage intent vs outcome. Status is
+        /// success/failed/cancelled/error.</summary>
+        public static void ActionResult(string action,
+            string status, string expected, string actual,
+            string detail)
+        {
+            var extra = new JObject();
+            if (actual != null)
+                extra["actualText"] = actual;
+            WriteRichEvent("action_result",
+                string.IsNullOrEmpty(status) ? "recorded"
+                    : status, 40,
+                (string.IsNullOrEmpty(action) ? "" :
+                    "tool=" + action + ";") + (detail ?? ""),
+                "expectedText", expected ?? "",
+                BugMonitor.MaxExpectedActualChars, null, null,
+                extra);
+        }
+
         /// <summary>Exact user-visible error/refusal/outcome text with
         /// particle-level why: canonical whyNoValidAnswer token plus
         /// capability/tool-call evidence particles (transport, finish
@@ -867,18 +959,47 @@ namespace OMNIX.Core.Logging
         private static void WriteRichEvent(string eventName, string status,
             int statusMax, string detail, string textField,
             string text, int maxChars, string why,
-            string evidence)
+            string evidence, JObject extraTextFields = null)
         {
             lock (WriteGate)
                 WriteRichEventLocked(eventName, status,
                     statusMax, detail, textField, text,
-                    maxChars, why, evidence);
+                    maxChars, why, evidence, extraTextFields);
+        }
+
+        // Redact one rich field exactly like the main text:
+        // bound with secret headroom, export redaction, unsafe
+        // unicode removal, honest truncation.
+        private static string RedactRichField(string text,
+            int maxChars, out bool truncated)
+        {
+            long headroom = LogRedactor.KnownSecretHeadroom;
+            string window = text.Length <= maxChars + headroom
+                ? text
+                : text.Substring(0,
+                    (int)(maxChars + headroom));
+            string redacted = BugMonitor
+                .RemoveUnsafeUnicode(
+                    LogRedactor.RemoveChars(
+                        LogRedactor.RedactForExport(
+                            window), '\0'));
+            truncated = text.Length > maxChars ||
+                redacted.Length > maxChars;
+            string recorded = redacted.Length > maxChars
+                ? redacted.Substring(0, maxChars) : redacted;
+            if (recorded.Length > 0 &&
+                char.IsHighSurrogate(
+                    recorded[recorded.Length - 1]))
+                recorded = recorded.Substring(0,
+                    recorded.Length - 1);
+            return recorded;
         }
 
         private static void WriteRichEventLocked(string eventName,
             string rawStatus, int statusMax, string detail,
             string textField, string text, int maxChars,
-            string rawWhy, string evidence)
+            string rawWhy, string evidence,
+            JObject extraTextFields = null)
         {
             try
             {
@@ -890,6 +1011,7 @@ namespace OMNIX.Core.Logging
                 // the previous request's trace/provider/model.
                 var state = Current.Value ??
                     (eventName == "user_visible_outcome" ||
+                     eventName == "response_text" ||
                      (eventName == "chat_text" &&
                       string.Equals(rawStatus, "model",
                           StringComparison.OrdinalIgnoreCase))
@@ -1019,6 +1141,41 @@ namespace OMNIX.Core.Logging
                         : "ambiguous")
                     : OutcomeOf(status, detail);
                 o["outcome"] = richOutcome;
+                // Lane D extra rich fields, redacted at their
+                // own caps with truncation stamps; the mirror
+                // receives the same stored values and re-redacts.
+                JObject storedExtra = null;
+                if (extraTextFields != null)
+                    foreach (JProperty prop in
+                        extraTextFields.Properties())
+                    {
+                        if (!BugMonitor.IsRichTextField(
+                                prop.Name) ||
+                            prop.Name == textField ||
+                            prop.Value == null ||
+                            prop.Value.Type !=
+                                JTokenType.String)
+                            continue;
+                        string rawExtra =
+                            (string)prop.Value;
+                        bool extraCut;
+                        string stored = RedactRichField(
+                            rawExtra,
+                            BugMonitor.RichTextCap(prop.Name),
+                            out extraCut);
+                        o[prop.Name] = stored;
+                        o[prop.Name + "Chars"] =
+                            rawExtra.Length;
+                        if (extraCut)
+                            o[prop.Name + "Truncated"] =
+                                true;
+                        if (storedExtra == null)
+                            storedExtra = new JObject();
+                        // Raw to the mirror: it re-redacts at
+                        // the same cap and stamps the raw
+                        // length, matching the journal Chars.
+                        storedExtra[prop.Name] = rawExtra;
+                    }
                 AddStructuredFields(o, null, detail);
                 bool detailCut;
                 int detailChars;
@@ -1104,7 +1261,7 @@ namespace OMNIX.Core.Logging
                     storedEvidence,
                     string.IsNullOrEmpty(evidence)
                         ? (bool?)null : evidenceCut,
-                    evidenceChars);
+                    evidenceChars, storedExtra);
                 Logger.RuntimeJourney("seq=" + seq +
                     " tsLocal=" + BugMonitor.FormatLocal(utc) +
                     " trace=" + traceId +
@@ -2005,7 +2162,8 @@ namespace OMNIX.Core.Logging
             "errorType",
             // PageSetup particles, transition ledger, activity
             // correlation, imperfections:
-            "valueKind", "expected", "observed", "before", "explicit",
+            "valueKind", "expected", "observed", "actual", "address",
+            "before", "explicit",
             "continued", "properties", "activityId", "generation",
             "lines", "kind", "transition", "fromState", "toState",
             "stepId", "stepIndex", "stepCount", "attempt",
@@ -2053,6 +2211,8 @@ namespace OMNIX.Core.Logging
             "valueKindTruncated", "valueKindChars",
             "expectedTruncated", "expectedChars",
             "observedTruncated", "observedChars",
+            "actualTruncated", "actualChars",
+            "addressTruncated", "addressChars",
             "beforeTruncated", "beforeChars",
             "kindTruncated", "kindChars",
             "transitionTruncated", "transitionChars",
@@ -2113,7 +2273,7 @@ namespace OMNIX.Core.Logging
                 "stepMs", "totalMs", "click", "suppressedRepeats",
                 "waitMs", "phaseElapsedMs", "previousElapsedMs",
                 "detailChars", "originalChars", "recordedChars",
-                "operationChars", "categoryChars", "statusChars", "traceIdChars", "hostChars", "officeVersionChars", "toolChars", "capabilityChars", "skillChars", "modeChars", "providerChars", "modelChars", "whyNoValidAnswerChars", "summaryChars", "stageChars", "sheetChars", "rangeChars", "propertyChars", "rootCauseChars", "phaseChars", "stepChars", "targetChars", "exceptionTypeChars", "errorTypeChars", "valueKindChars", "expectedChars", "observedChars", "beforeChars", "kindChars", "transitionChars", "fromStateChars", "toStateChars", "stepIdChars", "checkKindChars", "checkKindsChars", "provenanceChars", "aspectChars", "surfaceChars", "reasonChars", "versionChars", "waitingForChars", "previousPhaseChars", "checkIdChars", "auditCategoryChars", "auditRunIdChars", "valueChars",
+                "operationChars", "categoryChars", "statusChars", "traceIdChars", "hostChars", "officeVersionChars", "toolChars", "capabilityChars", "skillChars", "modeChars", "providerChars", "modelChars", "whyNoValidAnswerChars", "summaryChars", "stageChars", "sheetChars", "rangeChars", "propertyChars", "rootCauseChars", "phaseChars", "stepChars", "targetChars", "exceptionTypeChars", "errorTypeChars", "valueKindChars", "expectedChars", "observedChars", "actualChars", "addressChars", "beforeChars", "kindChars", "transitionChars", "fromStateChars", "toStateChars", "stepIdChars", "checkKindChars", "checkKindsChars", "provenanceChars", "aspectChars", "surfaceChars", "reasonChars", "versionChars", "waitingForChars", "previousPhaseChars", "checkIdChars", "auditCategoryChars", "auditRunIdChars", "valueChars",
                 "elapsedMs", "hresult",
                 "disagreements", "disagreementsOmitted",
                 "checksRun", "checksSkipped",
@@ -2785,6 +2945,9 @@ namespace OMNIX.Core.Logging
                 Family(e, "host_context") ||
                 Family(e, "preflight") ||
                 Family(e, "agent_mode")) return "tool";
+            if (Family(e, "prompt_text") ||
+                Family(e, "response_text")) return "provider";
+            if (Family(e, "action_result")) return "tool";
             if (Family(e, "chat_text")) return "chat";
             if (Family(e, "user_visible")) return "error";
             if (Family(e, "request")) return "request";

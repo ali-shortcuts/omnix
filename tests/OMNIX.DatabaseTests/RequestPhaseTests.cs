@@ -57,7 +57,7 @@ internal static class RequestPhaseTests
         check(te.Contains("ribbon=") && te.Contains("tool=") && te.Contains("request_phase") && te.Contains("office_reveal"), "phase: live tool/ribbon + monitor wired");
         string chat = File.ReadAllText(Path.Combine(root, "src/OMNIX.Core/Ui/Views/ChatView.xaml.cs"));
         check(chat.Contains("ClearExecutionStatus()") &&
-              chat.Contains("ExecutionText.Text = \"\"") &&
+              !chat.Contains("ExecutionText") &&
               chat.Contains("ExecutionElapsed.Text = \"\"") &&
               chat.Contains("_executionProviderLabel = \"\"") &&
               chat.Contains("_executionGeneration") &&

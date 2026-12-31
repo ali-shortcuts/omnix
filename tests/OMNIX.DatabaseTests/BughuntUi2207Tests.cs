@@ -280,7 +280,7 @@ internal static class BughuntUi2207Tests
         // --- Localization parity stays exact ---
         int enKeys = Regex.Matches(en, "x:Key=\"").Count;
         int faKeys = Regex.Matches(fa, "x:Key=\"").Count;
-        check(enKeys == 428 && faKeys == 428,
-            "ui2207: fa/en key parity 428=428");
+        check(enKeys == 410 && faKeys == 410,
+            "ui2207: fa/en key parity 410=410");
     }
 }

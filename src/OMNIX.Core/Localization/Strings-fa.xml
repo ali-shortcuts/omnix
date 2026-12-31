@@ -16,7 +16,6 @@
 
     <!-- === Chat === -->
     <sys:String x:Key="S.Chat.Send">ارسال</sys:String>
-    <sys:String x:Key="S.Chat.Stopping">در حال توقف…</sys:String>
     <sys:String x:Key="S.Chat.SendHint">Enter برای ارسال، Shift+Enter برای خط جدید</sys:String>
     <sys:String x:Key="S.Chat.NewChat">گفت‌وگوی جدید</sys:String>
     <sys:String x:Key="S.Chat.AllChats">همهٔ گفت‌وگوها</sys:String>
@@ -207,9 +206,6 @@
     <sys:String x:Key="S.Chat.CopyAll">کپی همه</sys:String>
     <sys:String x:Key="S.Chat.MessageCards">کارت‌های پیام</sys:String>
     <sys:String x:Key="S.Chat.ImportTxt">وارد کردن TXT</sys:String>
-    <sys:String x:Key="S.Chat.Steps">مراحل</sys:String>
-    <sys:String x:Key="S.Chat.Expanded">باز</sys:String>
-    <sys:String x:Key="S.Chat.Collapsed">بسته</sys:String>
     <sys:String x:Key="S.Chat.JumpToBottom">پایین</sys:String>
     <sys:String x:Key="S.Chat.ShowEarlier">پیام‌های قبلی</sys:String>
     <sys:String x:Key="S.Settings.Endpoint">نوع API</sys:String>
@@ -337,7 +333,6 @@
     <sys:String x:Key="S.Activity.Preview">پیش‌نمایش</sys:String>
     <sys:String x:Key="S.Activity.Complete">تمام شد</sys:String>
     <sys:String x:Key="S.Activity.Failed">ناموفق</sys:String>
-    <sys:String x:Key="S.Activity.Trimmed">…{0} خط فعالیت قدیمی‌تر حذف شد.</sys:String>
     <sys:String x:Key="S.Activity.Cancelled">لغو شد</sys:String>
     <sys:String x:Key="S.Activity.Visual">بررسی دیداری</sys:String>
     <sys:String x:Key="S.Activity.At">در</sys:String>
@@ -354,18 +349,6 @@
     <sys:String x:Key="S.Activity.ReadingReply">خواندن پاسخ مدل</sys:String>
     <sys:String x:Key="S.Activity.Retrying">تلاش دوباره</sys:String>
     <sys:String x:Key="S.Activity.Settings">تنظیمات</sys:String>
-    <sys:String x:Key="S.Activity.Step">گام</sys:String>
-    <sys:String x:Key="S.Execution.Lesson.Inspect">مقصد واقعی پیش از تغییر بررسی می‌شود.</sys:String>
-    <sys:String x:Key="S.Execution.Lesson.Preview">محدوده و تغییر پیشنهادی آماده می‌شود.</sys:String>
-    <sys:String x:Key="S.Execution.Lesson.Apply">ابزار واقعی Office تغییر را اجرا می‌کند.</sys:String>
-    <sys:String x:Key="S.Execution.Lesson.Verify">محتوا و فرمول‌ها با معیارهای طرح مقایسه می‌شوند.</sys:String>
-    <sys:String x:Key="S.Execution.Lesson.Incomplete">معیارهای طرح هنوز کامل نیست؛ همان مقصد نیاز به اصلاح دارد.</sys:String>
-    <sys:String x:Key="S.Execution.Lesson.Verified">همهٔ معیارهای ثبت‌شدهٔ طرح در این بررسی موفق شدند.</sys:String>
-    <sys:String x:Key="S.Execution.Lesson.Complete">این ابزار پایان یافت؛ تکمیل کل درخواست جدا بررسی می‌شود.</sys:String>
-    <sys:String x:Key="S.Execution.Lesson.Waiting">OMNIX منتظر پاسخ مدل انتخاب‌شده است.</sys:String>
-    <sys:String x:Key="S.Execution.Lesson.Processing">OMNIX درخواست، مهارت و مقصد دقیق Office را آماده می‌کند.</sys:String>
-    <sys:String x:Key="S.Execution.Lesson.Failed">این مرحله به‌صورت امن متوقف شد؛ پیش از تلاش دوباره علت ثبت‌شده را بررسی کنید.</sys:String>
-    <sys:String x:Key="S.Execution.Lesson.Cancelled">این مرحله لغو شد؛ کار تکمیل و بررسی‌شده حفظ می‌شود.</sys:String>
     <sys:String x:Key="S.Chat.Interrupted">[قطع شد — پیش از کوشش دوباره، تغییرات اعمال‌شده را بررسی کنید.]</sys:String>
     <sys:String x:Key="S.Reference.SearchTopic">جستجوی نام تابع یا موضوع</sys:String>
     <sys:String x:Key="S.A11y.ChatView">گفت‌وگوی OMNIX</sys:String>
@@ -392,7 +375,6 @@
     <sys:String x:Key="S.Ribbon.OpenKeytip">م</sys:String>
     <sys:String x:Key="S.Ribbon.SettingsKeytip">ت</sys:String>
     <sys:String x:Key="S.Context.Slide">اسلاید {0}</sys:String>
-    <sys:String x:Key="S.A11y.ExecutionHistory">تاریخچهٔ گام‌های اجرا</sys:String>
     <sys:String x:Key="S.A11y.BugFilePath">مسیر فایل مانیتور باگ</sys:String>
     <sys:String x:Key="S.Settings.Milliseconds">{0} میلی‌ثانیه</sys:String>
     <sys:String x:Key="S.Settings.ModelState.Working">کار می‌کند</sys:String>

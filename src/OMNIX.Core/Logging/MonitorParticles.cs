@@ -600,6 +600,98 @@ namespace OMNIX.Core.Logging
             return false;
         }
 
+        /// <summary>
+        /// Cosmetic print setup for ONE newly created sheet, batched:
+        /// every property keeps its isolation (a rejected
+        /// FitToPagesTall never blocks orientation/paper/footer and
+        /// rolls back only itself), failures still emit the exact
+        /// property particle, but successes emit ONE group particle
+        /// per sheet instead of snapshot/attempted/applied/readback
+        /// per property. The per-property particle flood was 506
+        /// page_setup events across Ali's two builds and drowned the
+        /// monitor; the applied values remain in the group detail.
+        /// Returns true when every property read back as expected.
+        /// </summary>
+        public static bool ExecuteCosmeticBatched(string tool,
+            string stage, string sheet, string range,
+            IList<PageSetupSpec> specs)
+        {
+            if (specs == null || specs.Count == 0) return true;
+            long groupStart = RuntimeDiagnosticJournal.StartTimer();
+            int verified = 0;
+            var applied = new System.Collections.Generic.List<string>();
+            var failed = new System.Collections.Generic.List<string>();
+            foreach (var spec in specs)
+            {
+                if (spec == null || spec.Read == null ||
+                    spec.Write == null)
+                {
+                    failed.Add(spec == null ? "null" : spec.Property);
+                    continue;
+                }
+                object before;
+                try { before = spec.Read(); }
+                catch (Exception ex)
+                {
+                    Particle(tool, stage, sheet, range, null, false,
+                        spec, "snapshot_failed",
+                        "rootCause=page_setup_snapshot_failed", ex);
+                    failed.Add(spec.Property);
+                    continue;
+                }
+                try
+                {
+                    spec.Write(spec.Expected);
+                    object observed = spec.Read();
+                    if (PageSetupValue.Matches(spec.Expected, observed,
+                            spec.Kind, spec.Tolerance))
+                    {
+                        verified++;
+                        applied.Add(spec.Property + "=" +
+                            PageSetupValue.Format(spec.Expected,
+                                spec.Kind)
+                                .Replace(";", "_").Replace(",", "_"));
+                        continue;
+                    }
+                    Particle(tool, stage, sheet, range, null, false,
+                        spec, "readback_mismatch",
+                        "expected=" + PageSetupValue.Format(
+                            spec.Expected, spec.Kind) +
+                        ";observed=" + PageSetupValue.Format(
+                            observed, spec.Kind) +
+                        ";verified=false" +
+                        ";rootCause=page_setup_readback_mismatch",
+                        null);
+                    failed.Add(spec.Property);
+                    try { spec.Write(before); } catch { }
+                }
+                catch (Exception ex)
+                {
+                    Particle(tool, stage, sheet, range, null, false,
+                        spec, "apply_failed",
+                        "expected=" + PageSetupValue.Format(
+                            spec.Expected, spec.Kind) +
+                        ";rootCause=page_setup_apply_failed", ex);
+                    failed.Add(spec.Property);
+                    try { spec.Write(before); } catch { }
+                }
+            }
+            RuntimeDiagnosticJournal.PageSetupParticle(tool, stage,
+                sheet, range, null, false, "group",
+                PageSetupValue.Int,
+                failed.Count == 0 ? "verified" : "warning_continued",
+                "properties=" + specs.Count +
+                ";verified=" + verified +
+                ";applied=" + string.Join(",", applied.ToArray()) +
+                (failed.Count > 0
+                    ? ";failed=" + string.Join(",", failed.ToArray())
+                    : "") +
+                ";totalMs=" + RuntimeDiagnosticJournal
+                    .ElapsedMs(groupStart),
+                null);
+            return failed.Count == 0;
+        }
+
         private static bool Rollback(string tool, string stage,
             string sheet, string range, string capability,
             bool explicitRequest, IList<PageSetupSpec> specs,

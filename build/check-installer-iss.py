@@ -11,7 +11,7 @@ This gate simulates the two ISCC stages that produced those failures:
    quoted value keeps its quote characters), #define/#ifndef/#ifdef,
    StringChange normalization into the *Text forms, {#...} emission,
    #include of runtime-policy.iss. Expanded for Lite/Offline x
-   release 0.2 / smoke 0.2-smoke, plus the quoted-caller regression
+   release 0.3 / smoke 0.3-smoke, plus the quoted-caller regression
    and the no-defines default, and the expanded [Setup]/[Code] lines
    are checked for stray quotes and exact expected values.
 
@@ -43,6 +43,12 @@ This gate simulates the two ISCC stages that produced those failures:
    message would print %1 literally), unknown {prefix:...} forms
    fail closed, and a defined-but-unused CustomMessage fails unless
    it is on the reasoned allowlist below.
+
+4. English only (Ali, v0.3): no Persian/Arabic script anywhere in
+   installer.iss or runtime-policy.iss (messages, comments, code),
+   the only [Languages] entry is english/compiler:Default.isl, and
+   every [CustomMessages] entry carries the english. prefix. The
+   in-app pane UI stays fa/en; only the installer lost Persian.
 
 What this can NOT prove (only ISCC on Windows can): the real ISPP/
 Pascal Script compiler accepting every construct, [Setup]/[Files]
@@ -247,15 +253,15 @@ def expand(cli_defines, label):
 HASH = "0123456789abcdef" * 4
 SCENARIOS = [
     # label, cli defines, version, suffix, hash-in-code (None = not in Lite code path check)
-    ("lite-release", {"MyAppVersion": "0.2", "VstoSha256": HASH}, "0.2", "-Lite", HASH),
-    ("lite-smoke", {"MyAppVersion": "0.2-smoke", "VstoSha256": HASH}, "0.2-smoke", "-Lite", HASH),
-    ("offline-release", {"MyAppVersion": "0.2", "OfflineBundle": None}, "0.2", "-Offline", None),
-    ("offline-smoke", {"MyAppVersion": "0.2-smoke", "OfflineBundle": None}, "0.2-smoke", "-Offline", None),
-    ("default-no-defines", {}, "0.2", "-Lite", ""),
+    ("lite-release", {"MyAppVersion": "0.3", "VstoSha256": HASH}, "0.3", "-Lite", HASH),
+    ("lite-smoke", {"MyAppVersion": "0.3-smoke", "VstoSha256": HASH}, "0.3-smoke", "-Lite", HASH),
+    ("offline-release", {"MyAppVersion": "0.3", "OfflineBundle": None}, "0.3", "-Offline", None),
+    ("offline-smoke", {"MyAppVersion": "0.3-smoke", "OfflineBundle": None}, "0.3-smoke", "-Offline", None),
+    ("default-no-defines", {}, "0.3", "-Lite", ""),
     # Regression: a caller that quotes the /D values anyway. The quote
     # characters become part of the raw value; *Text must strip them.
-    ("lite-quoted-caller", {"MyAppVersion": "'0.2-smoke'", "VstoSha256": "'" + HASH + "'"},
-     "0.2-smoke", "-Lite", HASH),
+    ("lite-quoted-caller", {"MyAppVersion": "'0.3-smoke'", "VstoSha256": "'" + HASH + "'"},
+     "0.3-smoke", "-Lite", HASH),
 ]
 
 
@@ -286,7 +292,7 @@ def check_scenario(label, cli, version, suffix, hash_in_code):
         if hash_in_code is not None and ("'%s'" % hash_in_code) not in text:
             fail("[%s] pinned VSTO hash not emitted bare inside its Pascal "
                  "string (expected '%s')" % (label, hash_in_code))
-        if "OMNIX-Setup-%s-Offline.exe" % version in text and version not in ("0.2",):
+        if "OMNIX-Setup-%s-Offline.exe" % version in text and version not in ("0.3",):
             pass  # error messages name the Offline file; expected
     else:
         if "ExtractTemporaryFile('vstor_redist.exe')" not in text:
@@ -311,7 +317,7 @@ SUPPORT = {
     "fileexists": (1, {}), "filesize64": (2, {1: "Int64"}),
     "forcedirectories": (1, {}), "format": (2, {}),
     # FmtMessage(S, Args): documented Inno support function expanding
-    # %1..%n in CustomMessage text (ui2107 bilingual PrepareToInstall).
+    # %1..%n in CustomMessage text (ui2107 PrepareToInstall).
     "fmtmessage": (2, {}),
     "getarraylength": (1, {0: "TArrayOfString"}), "getdatetimestring": (3, {}),
     "getexceptionmessage": (0, {}), "getenv": (1, {}),
@@ -531,7 +537,7 @@ ALLOWED_ENV_CONSTANTS = {"userprofile", "username", "sessionname",
 # Registry hives Inno accepts in {reg:HIVE\Subkey,Value|Default}.
 REG_HIVES = {"hkcr", "hkcu", "hklm", "hku", "hkcc", "hka"}
 # Defined-but-unused [CustomMessages], grandfathered with reasons.
-# A NEW unused message fails the gate (dead bilingual copy drifts
+# A NEW unused message fails the gate (dead copy drifts
 # out of sync with the flow that replaced it); an entry here that
 # becomes used, or whose message is deleted, also fails, so this
 # list can only shrink. PrepareDowngradeBlocked was the seventh
@@ -690,10 +696,9 @@ def parse_custom_messages(lines, label):
     """[CustomMessages] of an expanded (or raw) script:
     lower-name -> (display name, placeholder arity, where).
     Arity is the highest %<digit> placeholder; %n is a newline and
-    %% a literal percent, neither is an argument. The bilingual
-    messages repeat %1 in the Persian half, which FmtMessage fills
-    from the same argument, so arity is the max index, not a count
-    of occurrences."""
+    %% a literal percent, neither is an argument. Arity is the
+    max placeholder index, not a count of occurrences (a message
+    may repeat %1, which FmtMessage fills from the same argument)."""
     messages = {}
     in_msgs = False
     for where, text in lines:
@@ -1339,7 +1344,7 @@ def check_uninstall_completeness():
             fail("uninstall completeness: %r appears %d time(s), need "
                  "declaration + call(s) >= %d"
                  % (needle, text.count(needle), minimum))
-    # Version is always exactly two numbers (v0.2, never v0.2.0), in the
+    # Version is always exactly two numbers (v0.3, never v0.3.0), in the
     # installer default and the build.bat caller alike.
     version_re = re.compile(r"^\d+\.\d+(-smoke)?$")
     for where, pattern in [
@@ -1352,13 +1357,13 @@ def check_uninstall_completeness():
                 encoding="utf-8", errors="replace")):
             if not version_re.match(value):
                 fail("%s: version %r is not exactly two numbers "
-                     "(v0.2 form, optional -smoke)" % (where, value))
+                     "(v0.3 form, optional -smoke)" % (where, value))
 
 
 def check_unused_custom_messages():
     """Defined-but-unused [CustomMessages] (union over the Lite and
-    Offline expansions in USED_CUSTOM_MESSAGES): dead bilingual copy
-    drifts from the flow that replaced it, so a new unused message
+    Offline expansions in USED_CUSTOM_MESSAGES): dead copy drifts
+    from the flow that replaced it, so a new unused message
     fails unless allowlisted with a reason in
     UNUSED_CUSTOM_MESSAGES; a stale allowlist entry (message deleted
     or now used) fails too, so the list only shrinks."""
@@ -1382,6 +1387,57 @@ def check_unused_custom_messages():
                  % defined[lower][0])
 
 
+# Persian/Arabic script blocks: Arabic, Arabic Supplement, Arabic
+# Extended-A, Arabic Presentation Forms-A/B. The UTF-8 BOM is read
+# away by utf-8-sig; a FEFF anywhere else is presentation-form text.
+ARABIC_SCRIPT = re.compile(
+    "[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF"
+    "\uFB50-\uFDFF\uFE70-\uFEFF]")
+
+
+def check_english_only_installer():
+    """Installer is English only (Ali, v0.3): ban Persian/Arabic
+    script in both .iss files, keep [Languages] to the single
+    english entry, and keep every CustomMessage english.-prefixed
+    (a fa. entry would reintroduce a second installer language)."""
+    # Controls: the ban must catch Persian and pass plain English,
+    # or a broken regex would silently allow the old bilingual copy.
+    if not ARABIC_SCRIPT.search("\u0646\u0635\u0628"):
+        fail("english-only control: Arabic-script ban missed Persian")
+    if ARABIC_SCRIPT.search("OMNIX Setup will exit."):
+        fail("english-only control: Arabic-script ban flags English")
+    for path in (INSTALLER, RUNTIME):
+        for lineno, line in enumerate(
+                path.read_text(encoding="utf-8-sig").splitlines(), 1):
+            if ARABIC_SCRIPT.search(line):
+                fail("%s:%d: Persian/Arabic script in installer "
+                     "(English only): %s"
+                     % (path.name, lineno, line.strip()[:80]))
+    section = ""
+    languages = []
+    for lineno, line in enumerate(
+            INSTALLER.read_text(encoding="utf-8-sig").splitlines(), 1):
+        stripped = line.strip()
+        if re.match(r"\[.+\]$", stripped):
+            section = stripped.lower()
+            continue
+        if not stripped or stripped.startswith(";"):
+            continue
+        if section == "[languages]":
+            languages.append(stripped)
+        elif section == "[custommessages]":
+            m = re.match(r"([A-Za-z_]+)\.[A-Za-z_][A-Za-z0-9_]*\s*=",
+                         stripped)
+            if not m or m.group(1).lower() != "english":
+                fail("installer.iss:%d: CustomMessage without the "
+                     "english. prefix (English only): %s"
+                     % (lineno, stripped[:80]))
+    if languages != ['Name: "english"; '
+                      'MessagesFile: "compiler:Default.isl"']:
+        fail("installer.iss: [Languages] must be exactly the english "
+             "Default.isl entry, got %r" % (languages,))
+
+
 def main():
     if not INSTALLER.exists() or not RUNTIME.exists():
         print("FAIL: installer.iss / runtime-policy.iss not found under %s" % ROOT)
@@ -1394,6 +1450,7 @@ def main():
     check_code(expanded["lite-smoke"], "lite-smoke")
     check_code(expanded["offline-release"], "offline-release")
     check_unused_custom_messages()
+    check_english_only_installer()
     check_uninstall_completeness()
     check_forbidden_pascal_negative_controls()
     if FAILURES:
@@ -1401,11 +1458,12 @@ def main():
         for problem in FAILURES:
             print(" -", problem)
         return 1
-    print("OK: installer.iss ISPP expansion (Lite/Offline x 0.2/0.2-smoke, "
+    print("OK: installer.iss ISPP expansion (Lite/Offline x 0.3/0.3-smoke, "
           "quoted-caller, defaults) + Pascal Script signature/type shape "
           "+ Delphi-construct ban (raise/Exception/...; negative and "
           "positive controls) + prefixed constants ({code:}/{%ENV}/"
-          "{reg:}/{cm:}) and CustomMessage existence/arity/unused checks")
+          "{reg:}/{cm:}), CustomMessage existence/arity/unused and "
+          "English-only (no Persian/Arabic script) checks")
     return 0
 
 

@@ -48,11 +48,9 @@ namespace OMNIX.Core.Ui
         public event Action<bool> BusyChanged;
         public event Action ConfirmationRequested;
         private string _lastOperationPhase;
-        private bool _activityUserCollapsed;
         private string _lastActivityDisplayKey = "";
         private bool _stopRequested;
         private System.Diagnostics.Stopwatch _stopWatch;
-        private int _headerViolationGen = -1;
         private int _chronologyViolationGen = -1;
         private readonly List<long> _activityElapsedMs = new List<long>();
         private readonly Queue<string> _operationHistory = new Queue<string>();
@@ -87,7 +85,7 @@ namespace OMNIX.Core.Ui
         private int _unseenCount;            // messages arrived while scrolled up
         private bool _scrollQueued;          // a deferred scroll-to-bottom is pending
         private DispatcherTimer _jumpTimer;  // smooth jump-to-bottom animation
-        // Composer status row state: elapsed clock + resolved provider/model
+        // Elapsed-seconds row state + resolved provider/model
         // (metadata only, never credentials/prompts/document content).
         private DispatcherTimer _elapsedTimer;
         private DispatcherTimer _statusTimer;
@@ -96,7 +94,7 @@ namespace OMNIX.Core.Ui
         private string _executionProviderLabel = "";
         // Bumped on every busy transition: progress/provider updates
         // queued on the dispatcher by a finished request must never
-        // resurrect its waiting row inside the next request.
+        // resurrect its elapsed row inside the next request.
         private int _executionGeneration;
         private System.Threading.Tasks.TaskCompletionSource<bool> _inlineConfirmTcs;
         // Drag-selection auto-scroll: dragging above/below the visible
@@ -119,7 +117,6 @@ namespace OMNIX.Core.Ui
         public ChatView()
         {
             InitializeComponent();
-            OfficeUi.AttachScrollChaining(ExecutionHistory);
             OfficeUi.AttachScrollChaining(InlineConfirmDetails);
             Loaded += (sender,args)=>{
                 // Loaded can re-fire on reparenting; never stack duplicates.
@@ -208,7 +205,6 @@ namespace OMNIX.Core.Ui
             InputBox.GotKeyboardFocus += (sender, args) => ClearRangeSelection();
             UpdateEmptyHero(); // Preview badge only on a truly empty chat
             ApplyA11yLabels(); // names/tooltips/help + earlier/jump pills
-            ApplyExecutionDetails(false); // Steps collapsed by default, inside composer
         }
 
         public void Initialize(WorkspaceController controller)
@@ -358,7 +354,7 @@ namespace OMNIX.Core.Ui
 
         // Ctrl+C while busy: copy wins whenever a selection exists
         // in the transcript, a message bubble / drag range, the
-        // activity box, the composer or the inline-confirm details;
+        // composer or the inline-confirm details;
         // it stops the request only when nothing is selected.
         // Exactly Ctrl (Ctrl+Shift+C / Ctrl+Alt+C are not copy and
         // must not stop either). The copy is performed here, not
@@ -399,10 +395,10 @@ namespace OMNIX.Core.Ui
                 return;
             }
             // Copy wins when text is actually selected anywhere:
-            // bubble range, composer draft, transcript, activity
-            // lines or inline-confirm details (Ali rule). The copy
-            // is performed HERE: focus may sit on the activity
-            // toggle/a tab while the selection lives elsewhere, so
+            // bubble range, composer draft, transcript or
+            // inline-confirm details (Ali rule). The copy
+            // is performed HERE: focus may sit on a tab while the
+            // selection lives elsewhere, so
             // returning early left Ctrl+C doing neither copy nor
             // Stop. Only an empty selection falls through to Stop.
             string selected = SelectedCopyText();
@@ -445,7 +441,7 @@ namespace OMNIX.Core.Ui
                 return focusedRich.Selection.Text;
             // Only VISIBLE surfaces may win copy over Stop: WPF
             // selections persist invisibly when a surface collapses
-            // (activity box, inline confirm, transcript toggle), so
+            // (inline confirm, transcript toggle), so
             // a stale hidden selection made Ctrl+C copy invisible
             // text forever and never stop the request.
             if (_selectionRangeMode && MessagesScroll.IsVisible)
@@ -463,9 +459,6 @@ namespace OMNIX.Core.Ui
             if (ConversationBox.IsVisible &&
                 !ConversationBox.Selection.IsEmpty)
                 return ConversationBox.Selection.Text;
-            if (ExecutionHistory.IsVisible &&
-                ExecutionHistory.SelectionLength > 0)
-                return ExecutionHistory.SelectedText;
             if (InlineConfirmDetails.IsVisible &&
                 InlineConfirmDetails.SelectionLength > 0)
                 return InlineConfirmDetails.SelectedText;
@@ -681,8 +674,7 @@ namespace OMNIX.Core.Ui
             // Transient status line is code-set text with no key to
             // re-render: clear it rather than leave the old language.
             SetStatus("");
-            ApplyExecutionDetails(ExecutionDetails.Visibility == Visibility.Visible);
-            if (_busy) RenderExecutionStatus();
+            if (_busy) RenderElapsed();
             if (_inlineConfirmPreview != null) RenderInlineConfirm(_inlineConfirmPreview, preserveExpanded: true);
             ApplyA11yLabels(); // code-set names/tooltips/help + pill labels
             if (ReviewBorder.Visibility == Visibility.Visible)
@@ -720,8 +712,6 @@ namespace OMNIX.Core.Ui
             SendButton.ToolTip = sendHint;
             System.Windows.Automation.AutomationProperties.SetHelpText(
                 SendButton, sendHint);
-            ExecutionToggle.ToolTip = Localization.Strings.T(
-                "S.Chat.Steps", lang);
             string closeReview = Localization.Strings.T(
                 "S.A11y.CloseReview", lang);
             System.Windows.Automation.AutomationProperties.SetName(
@@ -1643,40 +1633,6 @@ namespace OMNIX.Core.Ui
 
         private bool _transcriptThemeRenderDeferred;
 
-        // After an activity rewrite (append or >400-line trim),
-        // re-select the surviving part of the user's selection:
-        // dropping it on trim made the next busy Ctrl+C stop the
-        // request instead of copying (copy-wins rule).
-        private void RestoreActivitySelection(string activityText,
-            string selectedText, int selectionStart, bool trimmed)
-        {
-            if (string.IsNullOrEmpty(selectedText)) return;
-            string surviving = selectedText;
-            while (surviving.Length > 0)
-            {
-                int from = Math.Max(0, Math.Min(selectionStart,
-                    Math.Max(0, activityText.Length -
-                        surviving.Length)));
-                int index = activityText.IndexOf(surviving, from,
-                    StringComparison.Ordinal);
-                if (index < 0)
-                    index = activityText.IndexOf(surviving,
-                        StringComparison.Ordinal);
-                if (index >= 0)
-                {
-                    ExecutionHistory.Select(index,
-                        surviving.Length);
-                    return;
-                }
-                if (!trimmed) return;
-                // Head of the selection was trimmed away: drop
-                // its first line and keep the remainder.
-                int newline = surviving.IndexOf('\n');
-                if (newline < 0) return;
-                surviving = surviving.Substring(newline + 1);
-            }
-        }
-
         private void RefreshConversationTheme()
         {
             if (Dispatcher.HasShutdownStarted) return;
@@ -2291,13 +2247,13 @@ namespace OMNIX.Core.Ui
             // Composer stays a compact fixed bottom frame: never more
             // than ~38% of the pane, however tall the pane/float is.
             ApplyComposerMaxHeight();
-            // Steps stay collapsed until the user opens them: the composer
-            // status row must never grow into a giant card on tall panes.
+            // The elapsed-seconds row must never grow into a giant
+            // card on tall panes (no activity box any more).
         }
 
-        // Busy composer must never clip Stop/activity: status row +
-        // activity history (114) + toolbar + margins need ~190-240;
-        // the old 190 cap cut Stop off in Ali's photo. Recomputed on
+        // Busy composer must never clip inline-confirm Apply/Cancel:
+        // elapsed row + confirm + toolbar + margins need ~190-240;
+        // the old 190 cap cut controls off in Ali's photo. Recomputed on
         // every busy transition too, not only on pane resize.
         private void ApplyComposerMaxHeight()
         {
@@ -2327,51 +2283,22 @@ namespace OMNIX.Core.Ui
             foreach (var bubble in _bubbles) ApplyBubbleWidth(bubble);
         }
 
-        private void ApplyExecutionDetails(bool expanded)
-        {
-            // Expanded alone decides: "_busy || expanded" made the
-            // toggle a lie while busy (arrow flipped, box stayed
-            // open) and inline-confirm could not reclaim the space.
-            ExecutionDetails.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
-            string steps = Localization.Strings.T("S.Chat.Steps", UiLanguage);
-            // Visible activity header is only "Waiting for model":
-            // the toggle is an arrow, no Steps/provider/elapsed text.
-            ExecutionToggle.Content = expanded ? "▾"
-                : Localization.Strings.IsPersian(UiLanguage) ? "◂" : "▸";
-            System.Windows.Automation.AutomationProperties.SetName(ExecutionToggle, steps);
-            System.Windows.Automation.AutomationProperties.SetItemStatus(
-                ExecutionToggle,
-                Localization.Strings.T(
-                    expanded ? "S.Chat.Expanded" : "S.Chat.Collapsed", UiLanguage));
-        }
-
-        private void OnExecutionToggle(object sender, RoutedEventArgs e)
-        {
-            RuntimeDiagnosticJournal.Ui("on_execution_toggle");
-            bool expand = ExecutionDetails.Visibility != Visibility.Visible;
-            _activityUserCollapsed = !expand;
-            ApplyExecutionDetails(expand);
-            if (_pinned) QueueScrollToBottom();
-        }
-
         // ------------------------------------------------------------- state
 
         public void SetBusy(bool busy)
         {
             // Capture focus BEFORE anything below disables or
             // collapses a control: Model/Attach disable and
-            // ClearExecutionStatus collapses the status row +
-            // activity box first, so the old late capture read
+            // ClearExecutionStatus collapses the elapsed row
+            // first, so the old late capture read
             // IsKeyboardFocused on already-dead elements and the
-            // re-home never fired (focus in the activity history
-            // or on Review Refresh / inline-confirm was never
-            // captured at all).
+            // re-home never fired (focus on Review Refresh /
+            // inline-confirm was never captured at all).
             bool sendFocused = SendButton.IsKeyboardFocused ||
                 InputBox.IsKeyboardFocused ||
                 ComposerToolbarLeft.IsKeyboardFocusWithin ||
                 ReviewRefreshButton.IsKeyboardFocused;
-            bool statusFocused = ExecutionToggle.IsKeyboardFocused ||
-                ExecutionHistory.IsKeyboardFocusWithin ||
+            bool statusFocused =
                 InlineConfirmBorder.IsKeyboardFocusWithin;
             bool wasBusy = _busy;
             _busy = busy;
@@ -2400,7 +2327,6 @@ namespace OMNIX.Core.Ui
             ModelMenuButton.IsEnabled = !busy;
             AttachMenuButton.IsEnabled = !busy;
             if (!busy) SyncModeSelector();
-            ExecutionLesson.Text = ""; ExecutionLesson.Visibility = Visibility.Collapsed;
             if (busy && !wasBusy)
             {
                 // A stale error/status from the previous request
@@ -2425,14 +2351,12 @@ namespace OMNIX.Core.Ui
                 _lastHistoryContent = "";
                 _lastStepStartElapsed = TimeSpan.Zero;
                 _hasStepStart = false;
-                ExecutionHistory.Clear();
-                _activityUserCollapsed = false;
-                // Live activity box open by default while busy
-                // (DeepSeek-style): thinking/current step/tool/target.
-                ApplyExecutionDetails(true);
+                // Elapsed seconds only in chat while busy (Ali,
+                // v0.3): no thinking/activity box, no status line;
+                // live follow-along is on Excel itself.
                 ComposerStatusRow.Visibility = Visibility.Visible;
                 StartElapsedTimer();
-                RenderExecutionStatus();
+                RenderElapsed();
             }
             else if (!busy)
             {
@@ -2456,12 +2380,12 @@ namespace OMNIX.Core.Ui
                 RefreshReviewPanel();
             SendButton.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
             // Focus must not die with the collapsed Send/Input:
-            // land on the activity toggle while busy (Ctrl+C Stop
-            // stays reachable), back on Send when the request ends.
-            if (busy && sendFocused) ExecutionToggle.Focus();
+            // land on the message area while busy (pane-wide
+            // Ctrl+C Stop stays reachable), back on Send at end.
+            if (busy && sendFocused) MessagesScroll.Focus();
             if (!busy && statusFocused) SendButton.Focus();
-            // While working the bottom frame shows the compact
-            // thinking/to-do/activity summary + Stop, and the MODE
+            // While working the bottom frame shows only the
+            // elapsed seconds, and the MODE
             // selector stays visible: collapsing the whole toolbar
             // hid Ask/Plan/Full exactly when tightening mid-run
             // (Full -> Plan/Ask) must be reachable from this pane.
@@ -2522,9 +2446,10 @@ namespace OMNIX.Core.Ui
                    phase == "incomplete";
         }
 
-        /// <summary>Terminal clear: waiting/provider/elapsed/heartbeat
-        /// state is erased, not merely collapsed. Operation history is
-        /// kept for the finished request and cleared by the next
+        /// <summary>Terminal clear: the elapsed seconds disappear
+        /// (replaced by the result in chat), not
+        /// merely collapsed. Internal operation history is kept for
+        /// the finished request and cleared by the next
         /// SetBusy(true).</summary>
         private void ClearExecutionStatus()
         {
@@ -2532,13 +2457,8 @@ namespace OMNIX.Core.Ui
             _lastOperationPhase = "";
             _executionOperation = "";
             _executionProviderLabel = "";
-            ExecutionText.Text = "";
-            ExecutionText.ToolTip = null;
             ExecutionElapsed.Text = "";
-            ExecutionLesson.Text = "";
-            ExecutionLesson.Visibility = Visibility.Collapsed;
             ComposerStatusRow.Visibility = Visibility.Collapsed;
-            ExecutionDetails.Visibility = Visibility.Collapsed;
         }
 
         private void StartElapsedTimer()
@@ -2567,29 +2487,27 @@ namespace OMNIX.Core.Ui
             if (!_busy)
             {
                 // A timer tick queued before request end must not
-                // resurrect the elapsed clock after the clear.
+                // resurrect the elapsed seconds after the clear.
                 ExecutionElapsed.Text = "";
                 return;
             }
             TimeSpan elapsed = _elapsedWatch != null
                 ? _elapsedWatch.Elapsed : TimeSpan.Zero;
-            // Total clock + live duration of the current step, so a
-            // long model wait shows its own speed ticking, not only
-            // the request total.
-            string clock = ExecutionSpeed.FormatElapsed(elapsed);
-            if (_hasStepStart)
-                clock += " · " +
-                    Localization.Strings.T("S.Activity.Step", UiLanguage) +
-                    " " +
-                    Localization.ActivityLabels.FormatDuration(
-                        elapsed - _lastStepStartElapsed, UiLanguage);
+            // Elapsed seconds only in chat (Ali: "42s"), ticking
+            // in place; no status line, no step suffix, no
+            // activity box. Digits follow the pane language.
+            long seconds = (long)elapsed.TotalSeconds;
+            if (seconds < 0) seconds = 0;
+            string clock = seconds +
+                (Localization.Strings.IsPersian(UiLanguage)
+                    ? " \u062b" : "s");
             ExecutionElapsed.Text = Localization.BidiText.LocalizeDigits(
                 clock, Localization.Strings.IsPersian(UiLanguage));
         }
 
-        /// <summary>Resolved provider/model for the waiting row (metadata
-        /// only). Called by the gateway after failover resolution, so the
-        /// row names the provider actually being waited on.</summary>
+        /// <summary>Resolved provider/model, internal only (metadata
+        /// only). Called by the gateway after failover resolution;
+        /// kept internal -- chat shows elapsed seconds only.</summary>
         public void SetExecutionProvider(string providerName, string model)
         {
             SetExecutionProvider(providerName, model, _executionGeneration);
@@ -2618,58 +2536,6 @@ namespace OMNIX.Core.Ui
                     char.IsHighSurrogate(label[31]) ? 31 : 32) + "…";
             _executionProviderLabel = label.Length == 0 ? m
                 : m.Length == 0 ? label : label + " · " + m;
-            RenderExecutionStatus();
-        }
-
-        private void RenderExecutionStatus()
-        {
-            if (!_busy)
-            {
-                ExecutionText.Text = "";
-                ExecutionText.ToolTip = null;
-                return;
-            }
-            // Ali: the header is ONLY "Waiting for model"
-            // (localized). Provider/model/phase/operation/Ctrl+C
-            // must never be appended to it; operation detail lives
-            // in the chronological activity lines below (old at
-            // top, latest at bottom), and Ctrl+C stopping is
-            // explained in the guide, not in the header.
-            // While busy the header is ALWAYS Waiting (or Stopping):
-            // complete/failed/cancelled are per-TOOL phases too, and
-            // blanking on them left no header/clock mid-request until
-            // the next round. The header clears only when the whole
-            // request ends (not busy / ClearExecutionStatus).
-            ExecutionText.Text = _stopRequested
-                ? Localization.Strings.T("S.Chat.Stopping", UiLanguage)
-                : Localization.Strings.T(
-                    "S.Execution.Phase.Waiting", UiLanguage);
-            // Busy: the header must be visible. An empty header here
-            // is the "activity showed nothing" failure and records an
-            // activity_header particle instead of passing as legal.
-            bool headerExpectedVisible = true;
-            string headerViolation = ActivityMonitorGuard.HeaderViolation(
-                ExecutionText.Text,
-                Localization.Strings.T("S.Execution.Phase.Waiting", UiLanguage),
-                Localization.Strings.T("S.Chat.Stopping", UiLanguage),
-                headerExpectedVisible);
-            if (headerViolation.Length > 0 &&
-                _headerViolationGen != _executionGeneration)
-            {
-                _headerViolationGen = _executionGeneration;
-                BugMonitor.RecordStructured("error", "ui",
-                    "activity_header", headerViolation,
-                    "ui/activity_header " + headerViolation,
-                    "generation=" + _executionGeneration, 0, null,
-                    null, Logger.OfficeVersion,
-                    BugMonitor.CurrentTraceId, true);
-            }
-            // No Stop tooltip on a non-clickable header: hovering
-            // "Waiting for model" promised an action a click
-            // never performed.
-            ExecutionText.ToolTip = null;
-            ExecutionText.SetResourceReference(TextBlock.ForegroundProperty,
-                "B.Foreground");
             RenderElapsed();
         }
 
@@ -2716,44 +2582,23 @@ namespace OMNIX.Core.Ui
             }
             _lastOperationPhase = phase;
             // Heartbeat/phase-only reports carry no operation text:
-            // keep the last tool/stage/skill label instead of wiping
-            // the activity box back to a generic line (Ali: live
-            // activity not shown at all).
+            // keep the last tool/stage/skill label for the internal
+            // history instead of wiping it back to a generic line.
+            // Nothing is shown in chat but elapsed seconds; live
+            // follow-along is on Excel itself (build engine).
             if (!string.IsNullOrEmpty(operation))
                 _executionOperation = operation;
-            // Live activity stays open while busy unless the user
-            // collapsed it themselves this request.
-            if (!_activityUserCollapsed &&
-                _inlineConfirmTcs == null &&
-                ExecutionDetails.Visibility != Visibility.Visible)
-                ApplyExecutionDetails(true);
-            // Per-tool terminal phases do not end the request: the
-            // elapsed clock keeps running while busy (a following
-            // repair/failover round resumes the same count).
-            if (_elapsedTimer == null) StartElapsedTimer();
-            ComposerStatusRow.Visibility = Visibility.Visible;
-            RenderExecutionStatus();
-            string lesson = TeachingLesson(phase, UiLanguage);
-            bool teaching = false;
-            try { teaching = OMNIX.Core.Settings.SettingsManager.Instance.Settings.ExecutionTeachingMode && !string.IsNullOrEmpty(lesson); }
-            catch { }
-            // No lesson/other text in the activity box (Ali): only
-            // Waiting for model above chronological activity lines.
-            ExecutionLesson.Text = "";
-            ExecutionLesson.Visibility = Visibility.Collapsed;
-            // One line per real change: heartbeat repeats of the same
-            // section/tool/stage must not flood or overlap the box.
-            // Tool lifecycle phases ride in the line: inspect ->
-            // preview -> complete of the SAME tool label are three
-            // real steps, and content-only dedupe collapsed them
-            // into one line (precise live display, Ali).
+            // Tool lifecycle phases ride in the history line:
+            // inspect -> preview -> complete of the SAME tool label
+            // are three real steps, and content-only dedupe
+            // collapsed them into one (precise live display, Ali).
             string rawOperation = _executionOperation;
             if (IsTerminalExecutionPhase(phase) &&
                 string.IsNullOrEmpty(operation))
                 // Terminal report with no operation of its own:
-                // reusing the last tool/stage label appended a stale
-                // line that read as still-running (net0937 backlog).
-                // The terminal phase itself is the line.
+                // reusing the last tool/stage label read as still
+                // running (net0937 backlog). The terminal phase
+                // itself is the history line until the next op.
                 rawOperation = phase;
             else if (!string.IsNullOrEmpty(rawOperation) &&
                 (phase == "inspect" || phase == "preview" ||
@@ -2761,39 +2606,47 @@ namespace OMNIX.Core.Ui
                  phase == "cancelled" || phase == "visual" ||
                  phase == "verify" || phase == "apply" ||
                  phase == "repair"))
-                rawOperation += " · " + phase;
+                rawOperation += " \u00b7 " + phase;
+            // Per-tool terminal phases do not end the request: the
+            // elapsed seconds keep running while busy (a following
+            // repair/failover round resumes the same count).
+            if (_elapsedTimer == null) StartElapsedTimer();
+            ComposerStatusRow.Visibility = Visibility.Visible;
+            RenderElapsed();
+            // Internal monitor history only (Ali, v0.3): chat
+            // shows elapsed seconds only, never a status line or
+            // chronological activity box; every step is still
+            // recorded here and in the diagnostic journal below.
             string content = !string.IsNullOrEmpty(rawOperation) &&
                     rawOperation != "request"
                 ? Localization.ActivityLabels.Localize(
                     rawOperation, UiLanguage,
                     key => Localization.Strings.T(key, UiLanguage))
-                : ExecutionText.Text;
-            // One line per real change: operation text carrying a
-            // newline forged extra chronological lines, and bidi
-            // overrides could reverse a tool/sheet target. Flatten
-            // and strip before dedupe/render.
+                : Localization.Strings.T(
+                    "S.Execution.Phase.Waiting", UiLanguage);
+            // Operation text carrying a newline forged extra chronological lines,
+            // and bidi overrides could reverse a
+            // tool/sheet target. Flatten and strip before dedupe.
             content = Localization.BidiText.StripSpoofingControls(
                 (content ?? "").Replace("\r", " ").Replace("\n", " "));
             // Dedupe on the RAW operation, not the localized line:
             // a fa/en switch mid-request changed the localized
             // content, so the next heartbeat of the same step
-            // appended a duplicate chronological line and reset
-            // the step timer.
+            // appended a duplicate history line and reset the
+            // step timer.
             string historyKey = (phase ?? "") + "|" +
                 (!string.IsNullOrEmpty(rawOperation) &&
                  rawOperation != "request"
                     ? rawOperation.Replace("\r", " ").Replace("\n", " ")
                     : "waiting-header");
             long stepMs = 0, totalMs = 0;
-            // Terminal phase with no operation: content is the
-            // (empty) header — never enqueue a blank timestamp line.
             if (!string.IsNullOrWhiteSpace(content) &&
                 historyKey != _lastHistoryContent)
             {
                 _lastHistoryContent = historyKey;
-                // Chronological, old top / latest bottom. Minute
-                // timestamp + speed: previous step's duration and
-                // request total at this step's start.
+                // Chronological internal history. Timestamp + speed:
+                // previous step's duration and request total at
+                // this step's start (monitor evidence, not pane UI).
                 TimeSpan elapsedNow = _elapsedWatch != null
                     ? _elapsedWatch.Elapsed : TimeSpan.Zero;
                 TimeSpan stepSpan = _hasStepStart
@@ -2831,7 +2684,6 @@ namespace OMNIX.Core.Ui
                     // sheet targets) so segments never reorder in RTL.
                     " " + Localization.BidiText.ForUi(content,
                         Localization.Strings.IsPersian(UiLanguage)));
-                bool activityTrimmed = _operationHistory.Count > 400;
                 while (_operationHistory.Count > 400)
                 {
                     _operationHistory.Dequeue();
@@ -2839,68 +2691,12 @@ namespace OMNIX.Core.Ui
                     if (_activityElapsedMs.Count > 0)
                         _activityElapsedMs.RemoveAt(0);
                 }
-                // Preserve an activity selection across the rewrite
-                // (appended lines keep indices valid; a trim shifts
-                // them, so then the selection is dropped honestly):
-                // Ctrl+C copy-wins is useless if the next line wipes
-                // what the user just selected.
-                int activitySelectionStart = ExecutionHistory.SelectionStart;
-                int activitySelectionLength = ExecutionHistory.SelectionLength;
-                bool historySelecting = activitySelectionLength > 0;
-                bool historyPinned = !historySelecting &&
-                    (ExecutionHistory.ExtentHeight <= 0 ||
-                     ExecutionHistory.VerticalOffset +
-                         ExecutionHistory.ViewportHeight >=
-                         ExecutionHistory.ExtentHeight - PinThreshold);
-                // Trimmed lines were counted only in the journal;
-                // the visible history looked complete. Announce
-                // the trim at the top (oldest position, keeping
-                // chronological order).
-                string activityText =
-                    string.Join(Environment.NewLine, _operationHistory);
-                if (_activityTrimmedTotal > 0)
-                    activityText = string.Format(
-                        Localization.Strings.T(
-                            "S.Activity.Trimmed", UiLanguage),
-                        Localization.BidiText.FormatCount(
-                            _activityTrimmedTotal,
-                            Localization.Strings.IsPersian(
-                                UiLanguage))) +
-                        Environment.NewLine + activityText;
-                string activitySelectedText =
-                    activitySelectionLength > 0 &&
-                    activitySelectionStart >= 0 &&
-                    activitySelectionStart + activitySelectionLength <=
-                        ExecutionHistory.Text.Length
-                        ? ExecutionHistory.Text.Substring(
-                            activitySelectionStart,
-                            activitySelectionLength)
-                        : "";
-                ExecutionHistory.Text = activityText;
-                RestoreActivitySelection(activityText,
-                    activitySelectedText, activitySelectionStart,
-                    activityTrimmed);
-                // Scroll after layout so wrapped lines are measured:
-                // clean top-to-bottom flow, newest fully visible,
-                // never half-clipped or overlapping.
-                int scrollGeneration = generation;
-                Dispatcher.BeginInvoke(new Action(() =>
-                {
-                    if (!historyPinned || !_busy ||
-                        scrollGeneration != _executionGeneration) return;
-                    if (ExecutionHistory.SelectionLength == 0)
-                        ExecutionHistory.CaretIndex = ExecutionHistory.Text.Length;
-                    else return; // never yank a live selection
-                    ExecutionHistory.ScrollToEnd();
-                    // One-line (NoWrap) entries: never let the end
-                    // scroll hide the start of every line.
-                    ExecutionHistory.ScrollToHorizontalOffset(0);
-                }), DispatcherPriority.Background);
             }
-            // Rendered proof on every new activity line (and first
-            // line of a request): flags/counts only, never the line
-            // text (sheet names stay in the pane). Ali's bug file
-            // proved emission, never that anything was visible.
+            // Recorded proof on every new activity step (and first
+            // step of a request): flags/counts only, never the line
+            // text. detailsVisible / headerShown / userCollapsed
+            // stay False: chat shows elapsed seconds only, there is
+            // no activity box, status line or toggle any more.
             string shownKey = "shown|" + generation + "|" +
                 _operationHistory.Count + "|" + phase;
             if (shownKey != _lastActivityDisplayKey)
@@ -2911,18 +2707,18 @@ namespace OMNIX.Core.Ui
                     "phase=" + phase +
                     ";lines=" + _operationHistory.Count +
                     ";trimmed=" + _activityTrimmedTotal +
-                    ";detailsVisible=" +
-                        (ExecutionDetails.Visibility == Visibility.Visible) +
+                    ";detailsVisible=False" +
                     ";statusRowVisible=" +
                         (ComposerStatusRow.Visibility == Visibility.Visible) +
-                    ";headerShown=" + (ExecutionText.Text.Length > 0) +
-                    ";userCollapsed=" + _activityUserCollapsed +
+                    ";headerShown=False" +
+                    ";userCollapsed=False" +
                     ";stepMs=" + stepMs + ";totalMs=" + totalMs +
                     ";generation=" + generation);
             }
-            // No terminal clear here: while busy, header + elapsed
-            // stay visible through per-tool complete/failed phases.
-            // ClearExecutionStatus (request end) erases them.
+            // No terminal clear here: while busy, the elapsed
+            // seconds stay visible through per-tool
+            // complete/failed phases. ClearExecutionStatus
+            // (request end) erases them, replaced by the result.
         }
 
         // ------------------------------------------------ inline confirmation
@@ -2945,15 +2741,12 @@ namespace OMNIX.Core.Ui
                 _inlineConfirmPreview = preview;
                 _inlineConfirmTcs = tcs;
                 RenderInlineConfirm(preview);
-                // Confirmation replaces the activity detail so the
-                // composer stays compact and never rises over chat.
-                ApplyExecutionDetails(false);
                 InlineConfirmBorder.Visibility = Visibility.Visible;
                 if (ConfirmationRequested != null) ConfirmationRequested();
                 _lastOperationPhase = "confirmation_wait";
                 _executionOperation = preview.ToolName ?? "";
                 ComposerStatusRow.Visibility = Visibility.Visible;
-                RenderExecutionStatus();
+                RenderElapsed();
                 // Safe choice focused, like every modal dialog
                 // (ui2207): a reflexive Enter/Space must cancel,
                 // never approve an unread write.
@@ -3074,14 +2867,13 @@ namespace OMNIX.Core.Ui
                 else
                     MessagesScroll.Focus();
             }
-            if (_busy && !_activityUserCollapsed) ApplyExecutionDetails(true);
             if (focusWithin && !Dispatcher.HasShutdownStarted)
             {
                 try
                 {
                     Dispatcher.BeginInvoke(new Action(() =>
                     {
-                        if (_busy) ExecutionToggle.Focus();
+                        if (_busy) MessagesScroll.Focus();
                         else if (InputBox.Visibility ==
                                  Visibility.Visible)
                             InputBox.Focus();
@@ -3164,38 +2956,6 @@ namespace OMNIX.Core.Ui
                     .GetParent(node);
             }
             return false;
-        }
-
-        internal static string TeachingLesson(string phase, string language)
-        {
-            string key;
-            switch (phase)
-            {
-                case "inspect": key = "S.Execution.Lesson.Inspect"; break;
-                case "preview": case "confirmation_wait":
-                    key = "S.Execution.Lesson.Preview"; break;
-                case "apply": case "stage_execution": case "repair":
-                case "deterministic_rescue":
-                    key = "S.Execution.Lesson.Apply"; break;
-                case "verify": case "stage_verify": case "visual":
-                    key = "S.Execution.Lesson.Verify"; break;
-                case "incomplete": key = "S.Execution.Lesson.Incomplete"; break;
-                case "verified": key = "S.Execution.Lesson.Verified"; break;
-                case "complete": key = "S.Execution.Lesson.Complete"; break;
-                case "waiting": case "provider_request_sent":
-                case "first_token": case "streaming": case "retry":
-                case "failover": key = "S.Execution.Lesson.Waiting"; break;
-                case "preparing": case "processing": case "context_read":
-                case "skill_load": case "provider_resolved":
-                case "tool_call_received": case "plan_compile":
-                case "skill_loaded_waiting_build":
-                    key = "S.Execution.Lesson.Processing"; break;
-                case "timeout": case "failed":
-                    key = "S.Execution.Lesson.Failed"; break;
-                case "cancelled": key = "S.Execution.Lesson.Cancelled"; break;
-                default: return "";
-            }
-            return Localization.Strings.T(key, language);
         }
 
         public void SetContextText(string text)
@@ -3369,13 +3129,13 @@ namespace OMNIX.Core.Ui
             RuntimeDiagnosticJournal.Ui("ctrl_c_stop");
             // Instant visual stop: the pane must react in the same
             // click, not only when the provider/tool unwinds (Ali:
-            // Stop did nothing). Header switches to Stopping, the
+            // Stop did nothing). Chat keeps only elapsed seconds; the
             // button disables against double-clicks, then the real
             // cancellation runs; SetBusy(false) restores Stop.
             _stopRequested = true;
             if (_busy && _stopWatch == null)
                 _stopWatch = System.Diagnostics.Stopwatch.StartNew();
-            RenderExecutionStatus();
+            RenderElapsed();
             if (_controller != null) _controller.StopStreaming();
         }
 

@@ -36,7 +36,7 @@
 //     model only, Ctrl+C stop present and no
 //     Stop button, no switch-provider dialog
 //     text, masked API key with eye toggle,
-//     fa/en 428 keys, placeholder parity.
+//     fa/en 410 keys, placeholder parity.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -285,7 +285,7 @@ internal static class BughuntUi0137d27Tests
             "ui0137d27 pin: masked API key with eye toggle");
         var en = Strings(enXml);
         var fa = Strings(faXml);
-        bool parity = en.Count == 428 && fa.Count == 428;
+        bool parity = en.Count == 410 && fa.Count == 410;
         foreach (var kv in en)
         {
             string faValue;
@@ -295,6 +295,6 @@ internal static class BughuntUi0137d27Tests
                 parity = false;
         }
         check(parity,
-            "ui0137d27 pin: fa/en 428 keys, placeholder parity");
+            "ui0137d27 pin: fa/en 410 keys, placeholder parity");
     }
 }

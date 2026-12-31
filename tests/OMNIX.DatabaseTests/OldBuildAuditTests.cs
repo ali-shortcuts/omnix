@@ -119,10 +119,10 @@ internal static class OldBuildAuditTests
         check(BraceCommentsSafe("[Code]\n{ it's fine } X := '{app}'; // {ignored}\n", out problem),
             "old-build: brace scanner ignores apostrophes/braces in strings and // comments");
 
-        // 3. Local build path: handoff-producing build, correct v0.2 name.
+        // 3. Local build path: handoff-producing build, correct v0.3 name.
         string buildBat = Read(root, "build/build.bat");
-        check(buildBat.Contains("build-with-fallbacks.ps1") && buildBat.Contains("OMNIX-Setup-0.2-Lite.exe"),
-            "old-build: build.bat builds via fallbacks handoff and names v0.2 Lite output");
+        check(buildBat.Contains("build-with-fallbacks.ps1") && buildBat.Contains("OMNIX-Setup-0.3-Lite.exe"),
+            "old-build: build.bat builds via fallbacks handoff and names v0.3 Lite output");
         check(!buildBat.Contains("1.0.0"), "old-build: build.bat has no three-number version");
         check(buildBat.Contains("Get-AuthenticodeSignature") && buildBat.Contains("thumbprint.txt is empty"),
             "old-build: build.bat verifies nuget signature and non-empty thumbprint");
@@ -155,7 +155,7 @@ internal static class OldBuildAuditTests
                 "old-build: " + wf + " cannot auto-file issues");
         }
         string smoke = Read(root, ".github/workflows/windows-smoke.yml");
-        check(smoke.Contains("SMOKE_VERSION: 0.2-smoke") && smoke.Contains("SIZE_GUARD: Lite installer") &&
+        check(smoke.Contains("SMOKE_VERSION: 0.3-smoke") && smoke.Contains("SIZE_GUARD: Lite installer") &&
               // Round 16: payload identity must be stamped with the
               // installer version or verify exits 22 (Phase B 10
               // instead of trust-pending 11).

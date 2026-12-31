@@ -1,7 +1,7 @@
 @echo off
 REM ============================================================================
 REM build.bat -- local Windows build (no CI needed).
-REM Produces: bin outputs + installer/payload + installer/Output/OMNIX-Setup-0.2-Lite.exe
+REM Produces: bin outputs + installer/payload + installer/Output/OMNIX-Setup-0.3-Lite.exe
 REM (Lite downloads the Microsoft VSTO Runtime at install time only if missing.
 REM  For the Offline variant, put vstor_redist.exe in installer\payload and run
 REM  ISCC /DOfflineBundle installer\installer.iss -- see docs\SIZE-AUDIT.md.)
@@ -79,15 +79,15 @@ if not exist %ISCC% (
 )
 REM Delete any stale installer first: ISCC success + a pre-existing
 REM exe must never let an old unsigned artifact pass as this build.
-if exist "installer\Output\OMNIX-Setup-0.2-Lite.exe" del /q "installer\Output\OMNIX-Setup-0.2-Lite.exe"
-%ISCC% /DMyAppVersion=0.2 installer\installer.iss
+if exist "installer\Output\OMNIX-Setup-0.3-Lite.exe" del /q "installer\Output\OMNIX-Setup-0.3-Lite.exe"
+%ISCC% /DMyAppVersion=0.3 installer\installer.iss
 if errorlevel 1 exit /b 1
-if not exist "installer\Output\OMNIX-Setup-0.2-Lite.exe" (
-    echo ERROR: ISCC reported success but installer\Output\OMNIX-Setup-0.2-Lite.exe is missing.
+if not exist "installer\Output\OMNIX-Setup-0.3-Lite.exe" (
+    echo ERROR: ISCC reported success but installer\Output\OMNIX-Setup-0.3-Lite.exe is missing.
     exit /b 1
 )
 
 echo.
-echo === DONE: installer\Output\OMNIX-Setup-0.2-Lite.exe ===
+echo === DONE: installer\Output\OMNIX-Setup-0.3-Lite.exe ===
 echo Run it, open Excel/Word/PowerPoint and look for the OMNIX tab.
 endlocal

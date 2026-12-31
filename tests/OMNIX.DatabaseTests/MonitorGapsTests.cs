@@ -376,7 +376,7 @@ internal static class MonitorGapsTests
             "v02: SettingsView WorkspaceView methods exist");
         string builder = read("src/OMNIX.Core/Tools/ExcelTableBuilder.cs");
         string capability = read("src/OMNIX.Core/Context/OfficeCapabilityEngine.cs");
-        check(builder.Contains("CosmeticPageSetup(sheet, area") &&
+        check(builder.Contains("ExecuteCosmeticBatched(") &&
               builder.Contains("\"FitToPagesTall\"") &&
               capability.Contains("PageSetupGuard.Execute") &&
               capability.Contains("\"FitToPagesTall\"") &&

@@ -25,6 +25,16 @@ namespace OMNIX.Core.Logging
     /// Repair reseeds whichever store is missing/corrupt/empty from
     /// the survivor. Recording is async and bounded; overflow is
     /// counted, never silent. Never throws into Office.
+    ///
+    /// Lane D decision: this shadow is a WITNESS, not a second
+    /// complete monitor. It duplicates the primary batch with the
+    /// same 5000 caps, a 5000 drop-oldest queue, 5-30s flush
+    /// debounce and breadcrumbs stripped, so during a database
+    /// build it dropped/delayed the same events the primary did.
+    /// Completeness lives in BugMonitor + its build spool; the
+    /// shadow stays for corrupt-primary reseed/divergence, with
+    /// caps raised and journal rotation off during a build so it
+    /// does not diverge falsely. See docs/MONITOR-COMPLETENESS.md.
     /// </summary>
     public static class ShadowMonitor
     {
@@ -33,6 +43,26 @@ namespace OMNIX.Core.Logging
         public const int SchemaVersion = 1;
         public const int MaxEvents = 5000;
         public const int MaxQueuedEvents = 5000;
+
+        private static int EffectiveMaxEvents
+        {
+            get
+            {
+                return BugMonitor.InBuildSession
+                    ? BugMonitor.BuildSessionMaxEvents
+                    : MaxEvents;
+            }
+        }
+
+        private static int EffectiveMaxQueuedEvents
+        {
+            get
+            {
+                return BugMonitor.InBuildSession
+                    ? BugMonitor.BuildSessionMaxEvents
+                    : MaxQueuedEvents;
+            }
+        }
 
         private static readonly object Gate = new object();
         // Serializes Flush: the 250ms timer flush and an explicit
@@ -130,7 +160,7 @@ namespace OMNIX.Core.Logging
                         copy["primarySeq"] = ev["seq"] == null
                             ? null : ev["seq"].DeepClone();
                         Queue.Enqueue(copy);
-                        while (Queue.Count > MaxQueuedEvents)
+                        while (Queue.Count > EffectiveMaxQueuedEvents)
                         {
                             Queue.Dequeue();
                             _droppedQueued++;
@@ -223,7 +253,7 @@ namespace OMNIX.Core.Logging
                                 Queue.Enqueue(ev);
                             foreach (JObject ev in rest)
                                 Queue.Enqueue(ev);
-                            while (Queue.Count > MaxQueuedEvents)
+                            while (Queue.Count > EffectiveMaxQueuedEvents)
                             {
                                 Queue.Dequeue();
                                 _droppedQueued++;
@@ -276,7 +306,7 @@ namespace OMNIX.Core.Logging
                     dropped += queuedDropped - merged;
                     byReason["shadow_queue_cap"] = queuedDropped;
                 }
-                while (events.Count > MaxEvents)
+                while (events.Count > EffectiveMaxEvents)
                 {
                     events.RemoveAt(0);
                     dropped++;
@@ -296,8 +326,13 @@ namespace OMNIX.Core.Logging
                 foreach (JObject ev in batch)
                     journal.Append(ev.ToString(Formatting.None))
                         .Append('\n');
-                LogFileWriter.TryAppend(ShadowJournalPath,
-                    journal.ToString());
+                if (BugMonitor.InBuildSession)
+                    LogFileWriter.TryAppendNoRotate(
+                        ShadowJournalPath,
+                        journal.ToString());
+                else
+                    LogFileWriter.TryAppend(ShadowJournalPath,
+                        journal.ToString());
                 return true;
             }
             finally
@@ -352,7 +387,7 @@ namespace OMNIX.Core.Logging
                 ["schema"] = SchemaVersion,
                 ["kind"] = "omnix-shadow-monitor",
                 ["app"] = "OMNIX",
-                ["appVersion"] = "v0.2",
+                ["appVersion"] = "v0.3",
                 ["createdUtc"] = BugMonitor.FormatUtc(now),
                 ["updatedUtc"] = BugMonitor.FormatUtc(now),
                 ["privacy"] = "Shadow copy of the bug monitor. " +
@@ -732,7 +767,8 @@ namespace OMNIX.Core.Logging
         // Shadow-side redaction (independent pass): secret-shaped
         // field names and export-grade string redaction, same rules
         // as the primary export.
-        private static JToken RedactToken(JToken token, int depth)
+        private static JToken RedactToken(JToken token, int depth,
+            string fieldName = null)
         {
             if (token == null) return null;
             if (depth > 32) return new JValue("<truncated-depth>");
@@ -764,7 +800,7 @@ namespace OMNIX.Core.Logging
                         copy[prop.Name] = "<redacted>";
                     else
                         copy[prop.Name] = RedactToken(prop.Value,
-                            depth + 1);
+                            depth + 1, prop.Name);
                 }
                 return copy;
             }
@@ -779,8 +815,14 @@ namespace OMNIX.Core.Logging
             if (token.Type == JTokenType.String)
             {
                 string text = (string)token;
-                if (text.Length > 32768)
-                    text = text.Substring(0, 32768);
+                // Rich fields keep their full field cap in the
+                // shadow too (lane D): the flat 32768 cut lost
+                // exactly the prompt/response evidence.
+                int cap = BugMonitor.IsRichTextField(fieldName)
+                    ? BugMonitor.RichTextCap(fieldName)
+                    : 32768;
+                if (text.Length > cap)
+                    text = text.Substring(0, cap);
                 return new JValue(
                     LogRedactor.RedactForExport(text));
             }

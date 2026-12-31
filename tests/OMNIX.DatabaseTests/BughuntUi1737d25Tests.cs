@@ -222,7 +222,7 @@ internal static class BughuntUi1737d25Tests
             new[] { "x:Key=\"" }, StringSplitOptions.None).Length - 1;
         int enKeys = enXml.Split(
             new[] { "x:Key=\"" }, StringSplitOptions.None).Length - 1;
-        check(faKeys == 428 && enKeys == 428,
-            "ui1737d25: fa/en key parity 428=428");
+        check(faKeys == 410 && enKeys == 410,
+            "ui1737d25: fa/en key parity 410=410");
     }
 }

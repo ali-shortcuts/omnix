@@ -13,8 +13,8 @@
 | Item | Value |
 |---|---|
 | Release | v0.2 |
-| Automated tests | 84,421 |
-| UI language keys | 428 fa/en keys |
+| Automated tests | 84,504 |
+| UI language keys | 410 fa/en keys |
 | Capabilities | 323 total |
 | Excel capabilities | 161 |
 | Word capabilities | 83 |
@@ -89,7 +89,7 @@ government offices (بست/قدم, وارده/صادره, تحویلخانه, ت
 A lexicon of 130+ canonical headings is enforced in code: forbidden
 substitutes are rejected in generated output. Persian UI is fully RTL
 and English fully LTR, selected never mixed, with bidi isolation;
-428 fa/en keys are kept in exact parity by a localization gate.
+410 fa/en keys are kept in exact parity by a localization gate.
 Unverified official rates are never invented; they stay configurable.
 
 ### 1.5 Parallel lanes plus integration

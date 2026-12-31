@@ -688,44 +688,21 @@
                                     Content="✕" MinWidth="20" MinHeight="18" Padding="4,0" Click="OnStatusClose" VerticalAlignment="Top" />
                         </Grid>
                     </Border>
-                        <!-- Compact waiting/execution status row: INSIDE the composer
-                             frame only. Elapsed + phase/operation/provider/model +
-                             labelled Steps toggle. Build pace lives in
-                             Settings / the model settings tool, never here.
-                         Stop stays visible in the toolbar below. -->
+                        <!-- Elapsed seconds ONLY in chat (Ali, v0.3): no
+                             thinking/activity box and no status line in
+                             the pane. Live follow-along (where OMNIX is /
+                             what it did) is shown on Excel itself by the
+                             build engine; the full activity history stays
+                             in the internal monitor log. This row shows
+                             only the ticking elapsed seconds while busy
+                             and disappears at request end. -->
                     <Grid x:Name="ComposerStatusRow" Grid.Row="2" Visibility="Collapsed" Margin="3,0,3,0">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
                         <TextBlock x:Name="ExecutionElapsed" Grid.Column="0" FontSize="12"
                                    Foreground="{DynamicResource B.ForegroundDim}"
                                    VerticalAlignment="Center" Margin="2,0,2,0"
                                    AutomationProperties.AutomationId="OMNIX.ExecutionElapsed"
                                    AutomationProperties.LiveSetting="Off" />
-                        <TextBlock x:Name="ExecutionText" Grid.Column="1" FontFamily="Arial, Tahoma" FontSize="11.5" FontWeight="Bold"
-                                   Foreground="{DynamicResource B.Foreground}"
-                                   TextWrapping="Wrap" VerticalAlignment="Center"
-                                   AutomationProperties.AutomationId="OMNIX.ExecutionStatus"
-                                   AutomationProperties.LiveSetting="Polite" />
-                        <Button x:Name="ExecutionToggle" Grid.Column="2" Style="{StaticResource MiniButton}"
-                                MinHeight="16" Padding="3,0" FontSize="11" Margin="1,0,1,0"
-                                ToolTip="{DynamicResource S.Chat.Steps}" Click="OnExecutionToggle"
-                                AutomationProperties.AutomationId="OMNIX.ExecutionToggle"
-                                AutomationProperties.Name="{DynamicResource S.Chat.Steps}" />
                     </Grid>
-                    <!-- Steps detail: live activity only (section/tool/stage),
-                         scrolls top-to-bottom, newest at bottom. -->
-                    <TextBlock x:Name="ExecutionLesson" Grid.Row="3" Visibility="Collapsed" FontSize="11" TextWrapping="Wrap" MaxHeight="34" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource B.Foreground}" Margin="8,2,8,0" AutomationProperties.AutomationId="OMNIX.ExecutionLesson" AutomationProperties.LiveSetting="Polite" />
-                    <Border x:Name="ExecutionDetails" Grid.Row="4" Visibility="Collapsed" Margin="0,1,0,1" Padding="0" CornerRadius="0" BorderThickness="0,1,0,1" BorderBrush="{DynamicResource B.Border}" Background="{DynamicResource B.Background}">
-                      <StackPanel>
-                        <TextBox x:Name="ExecutionHistory" IsReadOnly="True" TextWrapping="Wrap" HorizontalScrollBarVisibility="Disabled"
-                                 MaxHeight="120" VerticalScrollBarVisibility="Auto" FontFamily="Arial, Tahoma" FontSize="11.5" Padding="4,1" Block.LineHeight="16" SelectionBrush="{DynamicResource B.Accent}" SelectionTextBrush="{DynamicResource B.AccentForeground}" SelectionOpacity="0.85" VerticalContentAlignment="Top"
-                                 Background="Transparent" Foreground="{DynamicResource B.Foreground}"
-                                 BorderThickness="0" AutomationProperties.AutomationId="OMNIX.ExecutionHistory" AutomationProperties.Name="{DynamicResource S.A11y.ExecutionHistory}" />
-                      </StackPanel>
-                    </Border>
                     <!-- Compact inline write confirmation: inside the composer,
                          summary first, exact details expandable/scrollable,
                          clear primary Apply. Destructive/existing-data writes

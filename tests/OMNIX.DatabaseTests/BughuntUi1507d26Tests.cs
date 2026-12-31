@@ -49,7 +49,7 @@ using OMNIX.Core.Agent;
 //     day/night theme key parity, Waiting for
 //     model only, Ctrl+C stop present and no
 //     Stop button, no switch-provider dialog
-//     text, fa/en 428 keys, placeholder parity.
+//     text, fa/en 410 keys, placeholder parity.
 internal static class BughuntUi1507d26Tests
 {
     private static string RepoRoot()
@@ -222,7 +222,7 @@ internal static class BughuntUi1507d26Tests
             "ui1507d26 pin: Waiting for model, Ctrl+C, no Stop/switch");
         var en = Strings(enXml);
         var fa = Strings(faXml);
-        bool parity = en.Count == 428 && fa.Count == 428;
+        bool parity = en.Count == 410 && fa.Count == 410;
         foreach (var kv in en)
         {
             string faValue;
@@ -232,6 +232,6 @@ internal static class BughuntUi1507d26Tests
                 parity = false;
         }
         check(parity,
-            "ui1507d26 pin: fa/en 428 keys, placeholder parity");
+            "ui1507d26 pin: fa/en 410 keys, placeholder parity");
     }
 }

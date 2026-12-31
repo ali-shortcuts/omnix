@@ -107,10 +107,10 @@ internal static class BughuntUi0137Dec25Tests
             StringComparison.Ordinal);
         check(setBusy >= 0 && capture > setBusy && capture < clear,
             "ui0137d25: SetBusy captures focus before collapse");
-        check(Has(chat, "ExecutionHistory.IsKeyboardFocusWithin") &&
+        check(!Has(chat, "ExecutionHistory") &&
               Has(chat, "ReviewRefreshButton.IsKeyboardFocused") &&
               Has(chat, "InlineConfirmBorder.IsKeyboardFocusWithin"),
-            "ui0137d25: activity/refresh/confirm focus captured");
+            "ui0137d25: refresh/confirm focus captured, no activity box");
 
         // --- Self-collapsing controls dropped keyboard focus:
         // status close + its 4s timer, pending-image remove,
@@ -127,7 +127,7 @@ internal static class BughuntUi0137Dec25Tests
               Has(chat, "ReviewPanel.IsKeyboardFocusWithin"),
             "ui0137d25: review close/rebuild re-home focus");
 
-        check(CountKeys(en) == 428 && CountKeys(fa) == 428,
-            "ui0137d25: fa/en key parity 428=428");
+        check(CountKeys(en) == 410 && CountKeys(fa) == 410,
+            "ui0137d25: fa/en key parity 410=410");
     }
 }

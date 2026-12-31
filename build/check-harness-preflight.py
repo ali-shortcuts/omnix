@@ -10,7 +10,7 @@ future hang named, bounded and fast -- before push, without Windows:
 
   * every phase is PhaseBounded with an explicit budget (no unbounded
     Phase()), including the prelude and every WPF tail step;
-  * the watchdog global cap (235s) sits inside the outer kill (240s),
+  * the watchdog global cap (900s) sits inside the outer kill (910s),
     so a phase budget larger than the remaining global time still
     fails named at the cap instead of hanging to the kill;
   * no naked blocking wait on the STA thread: GetResult() only inside
@@ -79,16 +79,16 @@ for name, budget in named:
     print("  %-42s %6d" % (name, budget))
 print("  worst-case budget sum (3 WPF cycles): %d ms" % worst)
 check(len(named) >= 24, "harness: >=24 bounded phases enumerated (%d)" % len(named))
-check(all(0 < b <= 415000 for _, b in named),
-      "harness: every phase budget explicit and <= 415s global cap")
+check(all(0 < b <= 900000 for _, b in named),
+      "harness: every phase budget explicit and <= 900s global cap")
 check(not re.search(r'(?<!Bounded)\bPhase\("', harness),
       "harness: no unbounded Phase() remains")
 check(any(n == "Prelude" for n, _ in named),
       "harness: prelude (cold localization/parsers) is phased")
-check("Math.Min(Clock.ElapsedMilliseconds+budgetMs,415000)" in harness,
-      "harness: watchdog deadline capped at 415s global bound")
-check("WaitForExit(420000)" in harness,
-      "harness: outer kill 420s, outside the 415s watchdog cap")
+check("Math.Min(Clock.ElapsedMilliseconds+budgetMs,900000)" in harness,
+      "harness: watchdog deadline capped at 900s global bound")
+check("WaitForExit(910000)" in harness,
+      "harness: outer kill 910s, outside the 900s watchdog cap, inside the 60m job")
 
 # --- waits --------------------------------------------------------------
 getresult = [ln.strip() for ln in harness.splitlines()
@@ -106,8 +106,11 @@ pumped = [int(x) for x in re.findall(r'WaitPumped(?:Task)?\(.*?,\s*(\d+),', harn
 check(pumped and all(1000 <= b <= 100000 for b in pumped),
       "harness: %d pumped waits, budgets 1s..100s (segment arms 24-26 rounds)" % len(pumped))
 pumps = [int(x) for x in re.findall(r'PumpDispatcher\((\d+),', harness)]
-check(pumps and all(b <= 10000 for b in pumps),
-      "harness: %d strict dispatcher drains, budgets <=10s" % len(pumps))
+check(pumps and all(b <= 30000 for b in pumps),
+      "harness: %d strict dispatcher drains, budgets <=30s" % len(pumps))
+check("WaitPumpedProgress(armTask,()=>provider.Calls,90000,240000" in harness
+      and 'PhaseBounded("SegmentGatewayRegression",510000' in harness,
+      "harness: segment arms progress-aware (90s stall / 240s cap), phase 510s")
 sleeps = re.findall(r'Thread\.Sleep\((\d+)\)', harness)
 check(sorted(sleeps) == ["250", "5", "5"],
       "harness: Thread.Sleep only at audited sites (pump yield x2, slow fixture)")
@@ -1302,5 +1305,5 @@ if failures:
     print("HARNESS PREFLIGHT FAILED: %d check(s)" % len(failures))
     sys.exit(1)
 print("HARNESS PREFLIGHT PASS: %d phases, worst-case sum %d ms, "
-      "global watchdog cap 415000 ms < outer kill 420000 ms"
+      "global watchdog cap 900000 ms < outer kill 910000 ms"
       % (len(named), worst))

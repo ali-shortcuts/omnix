@@ -205,8 +205,8 @@ internal static class BughuntUi2137d25Tests
                 enValue.Trim().Length == 0)
                 noEmpty = false;
         }
-        check(setsEqual && fa.Count == 428,
-            "ui2137d25: fa/en key set parity 428");
+        check(setsEqual && fa.Count == 410,
+            "ui2137d25: fa/en key set parity 410");
         check(placeholdersEqual && noEmpty,
             "ui2137d25: fa/en placeholder parity, none empty");
         check(KeyCount(faXml) == fa.Count &&

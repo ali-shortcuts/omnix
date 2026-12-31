@@ -9,14 +9,13 @@ namespace OMNIX.Core.Logging
     /// BugMonitor particle for the header, the chronological lines or
     /// Stop latency, so a wrong header / hour-only timestamp / slow
     /// Stop left no trace in omnix-bugs.json):
-    ///  1. While waiting, the header is ONLY the localized
-    ///     "Waiting for model" label — no operation, provider, round
-    ///     or Ctrl+C suffix. Stopping is the only other visible
-    ///     state; empty is legal only when nothing is being waited
-    ///     on (idle/terminal). Empty while waiting is exactly the
-    ///     "activity showed nothing" class Ali saw in Excel, so it
-    ///     must produce a particle, not silence.
-    ///  2. Activity lines are chronological (old top, latest bottom)
+    ///  1. HeaderViolation is retained for classifying monitor
+    ///     particles from older builds: their header was ONLY the
+    ///     localized "Waiting for model" label (Stopping the only
+    ///     other state). Chat now shows elapsed seconds only, with
+    ///     live follow-along on Excel itself, so no header is
+    ///     rendered; the guard still validates imported particles.
+    ///  2. Internal activity lines are chronological (old top, latest bottom)
     ///     with a full HH:mm:ss stamp; an hour-only stamp makes order
     ///     unprovable within the hour.
     ///  3. Stop reacts immediately: request-to-idle latency over the

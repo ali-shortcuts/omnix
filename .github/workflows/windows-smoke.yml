@@ -64,7 +64,7 @@ concurrency:
 env:
   SOLUTION: OMNIX.sln
   CONFIGURATION: Release
-  SMOKE_VERSION: 0.2-smoke
+  SMOKE_VERSION: 0.3-smoke
   # AppId from installer/installer.iss; Inno writes <AppId>_is1 uninstall keys.
   OMNIX_APP_ID: '{D5F28A04-617E-4C29-8F5D-A014E8C6B537}'
 
@@ -249,7 +249,7 @@ jobs:
         shell: pwsh
         # Round 16: stamp the payload identity with the SAME
         # version the installer is compiled with. package.ps1
-        # defaulted to 0.2 while ISCC got 0.2-smoke, so the
+        # defaulted to 0.3 while ISCC got 0.3-smoke, so the
         # installer's -ExpectedVersion check failed payload
         # identity (verify exit 22) and Phase B exited 10
         # instead of the trust-pending 11.

@@ -219,11 +219,11 @@ internal static class BughuntMon1907Tests
         foreach (JObject f in findings)
             if ((string)f["checkId"] == "version.assembly_mismatch")
                 versionWarn = true;
-        // Test assembly version may not be 0.2; the check is that a
-        // 0.2 assembly would not warn — pinned by evidence expected.
+        // Test assembly version may not be 0.3; the check is that a
+        // 0.3 assembly would not warn — pinned by evidence expected.
         check(!versionWarn ||
-              ((string)findings[0]["evidence"]["expected"]) == "0.2",
-            "mon1907: audit version expects v0.2 (not inverted)");
+              ((string)findings[0]["evidence"]["expected"]) == "0.3",
+            "mon1907: audit version expects v0.3 (not inverted)");
         findings = new List<JObject>();
         BugMonitorAudit.AuditTable(
             new List<string> { "Name", "Name" },

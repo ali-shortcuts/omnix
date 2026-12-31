@@ -160,11 +160,11 @@ internal static class BughuntUi0407Dec25Tests
               Has(chat, "ConversationBox.SelectionChanged +="),
             "ui0407: transcript theme re-render defers over selection");
 
-        // 10. Activity trim keeps the surviving selection instead
-        // of dropping it (Ctrl+C then stopped the request).
-        check(Has(chat, "RestoreActivitySelection(activityText,") &&
-              !Has(chat, "if (!activityTrimmed && activitySelectionLength > 0"),
-            "ui0407: activity trim shifts selection, never drops it");
+        // 10. No activity box/selection in the pane (v0.3): the
+        // internal history trim is monitor-only.
+        check(!Has(chat, "RestoreActivitySelection") &&
+              Has(chat, "_activityTrimmedTotal++"),
+            "ui0407: activity trim internal only, no box selection");
 
         // 11. Inline-confirm title/summary/undo exact text is
         // reachable even when ellipsized at narrow width.

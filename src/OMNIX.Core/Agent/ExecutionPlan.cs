@@ -71,8 +71,27 @@ namespace OMNIX.Core.Agent
             new Dictionary<string,string>(StringComparer.Ordinal);
         private readonly HashSet<string> _ledgerChecks =
             new HashSet<string>(StringComparer.Ordinal);
+        // Last failure text per check identity: postcondition_failed
+        // emits on first sight / changed expected-vs-actual, never on
+        // every cumulative VerifyAll repeat (real Excel 2026-12-29:
+        // 945 heading + 665 table + 994 formula records for ~30
+        // distinct failing checks, drowning the bug file).
+        private readonly Dictionary<string,string> _failureState =
+            new Dictionary<string,string>(StringComparer.Ordinal);
         private string _currentStepId;
         private string _lastCompletedSegment;
+        // Deterministically compiled plan (database build, up to
+        // 240 stages) vs model plan (<=36 steps). Compiled builds
+        // verify each stage's own checks as it lands and run ONE
+        // full VerifyAll at the end (executor); re-verifying every
+        // applied step after every stage was O(stages^2) native
+        // checks (~28k COM reads at 240 stages) — the main build
+        // slowness and a long batch Ctrl+C could not cut short.
+        // Model plans keep per-write full re-verification: a later
+        // model write regressing an earlier step is reported to
+        // the model immediately, and 36 steps make it cheap.
+        private bool _compiledPlan;
+        private int _checkpointCalls;
         public string OriginalRequest { get; private set; }
         public bool Required { get; private set; }
         public string LastPlanRejectionDetail { get; private set; }
@@ -161,6 +180,7 @@ namespace OMNIX.Core.Agent
         public void Begin(string request, bool required)
         {
             OriginalRequest = request ?? ""; Required = required; _plan = null; _host = null;
+            _compiledPlan = false; _checkpointCalls = 0;
             _applied.Clear(); _started.Clear(); _passed.Clear(); _warningContinued.Clear(); _attempts.Clear();
             _ledgerState.Clear(); _ledgerChecks.Clear();
             _currentStepId = null; _lastCompletedSegment = null;
@@ -310,6 +330,7 @@ namespace OMNIX.Core.Agent
                 Steps.Select(x => (string)x["id"]));
             _currentStepId = null;
             _plan = plan;
+            _compiledPlan = false;
             _host = host.ToString();
             foreach (var step in Steps)
                 if (!priorIds.Contains((string)step["id"]) ||
@@ -444,6 +465,7 @@ namespace OMNIX.Core.Agent
                 new JObject { ["steps"] = steps.DeepClone() }
                     .ToString(Formatting.None));
             _host = host.ToString();
+            _compiledPlan = true; _checkpointCalls = 0;
             _started.Clear(); _applied.Clear(); _passed.Clear(); _warningContinued.Clear(); _attempts.Clear();
             _currentStepId = null;
             _ledgerState.Clear(); _ledgerChecks.Clear();
@@ -623,6 +645,10 @@ namespace OMNIX.Core.Agent
             if (kind == "heading" && c["aboveTable"] != null &&
                 (c["aboveTable"].Type != JTokenType.String || string.IsNullOrWhiteSpace((string)c["aboveTable"])))
                 throw new ArgumentException("aboveTable must identify the exact table range on the same sheet.");
+            if (c["allowExpansion"] != null &&
+                (c["allowExpansion"].Type != JTokenType.Boolean ||
+                 (kind != "heading" && kind != "table")))
+                throw new ArgumentException("allowExpansion must be a boolean on heading/table checks.");
             if (kind == "table")
             {
                 if (c["rows"] != null && (c["rows"].Type != JTokenType.Integer || (int)c["rows"] < 0 || (int)c["rows"] > 511))
@@ -1046,7 +1072,11 @@ namespace OMNIX.Core.Agent
                 failures.Count == 0 ? "verified" : "needs_repair",
                 "checkFailures=" + failures.Count);
             var previouslyPassed = new HashSet<string>(_passed);
-            VerifyAll(host); // A later write can invalidate an earlier accepted result.
+            // Compiled build: own-stage checks above + one final
+            // VerifyAll by the executor; per-stage full re-verify
+            // is the O(stages^2) batch removed in v0.3.
+            if (!_compiledPlan)
+                VerifyAll(host); // A later write can invalidate an earlier accepted result.
             _currentStepId = null;
             return AfterWriteVerdict(id, failures, previouslyPassed);
         }
@@ -1067,7 +1097,8 @@ namespace OMNIX.Core.Agent
                     failures.Count == 0 ? "verified" : "needs_repair",
                     "checkFailures=" + failures.Count);
                 var previouslyPassed = new HashSet<string>(_passed);
-                await VerifyAllAsync(host, ct, validateScope).ConfigureAwait(true);
+                if (!_compiledPlan)
+                    await VerifyAllAsync(host, ct, validateScope).ConfigureAwait(true);
                 return AfterWriteVerdict(id, failures, previouslyPassed);
             }
             finally
@@ -1089,6 +1120,7 @@ namespace OMNIX.Core.Agent
             {
             foreach (var step in Steps)
             {
+                ct.ThrowIfCancellationRequested();
                 string id = (string)step["id"];
                 if (!_applied.Contains(id)) continue;
                 var failures = await CheckAsync(host, step, ct, validateScope).ConfigureAwait(true);
@@ -1107,7 +1139,7 @@ namespace OMNIX.Core.Agent
             {
                 // Cancellation mid-verify still checkpoints the
                 // pass/fail state established so far.
-                Checkpoint();
+                Checkpoint(true);
             }
             return Summary() + (details.Count == 0 ? "" : "\n" + string.Join("\n", details));
         }
@@ -1152,7 +1184,7 @@ namespace OMNIX.Core.Agent
                         "applied", state,
                         "checkFailures=" + failures.Count);
             }
-            Checkpoint(); return Summary() + (details.Count == 0 ? "" : "\n" + string.Join("\n", details));
+            Checkpoint(true); return Summary() + (details.Count == 0 ? "" : "\n" + string.Join("\n", details));
         }
         private List<string> Check(IPlanVerificationHost host,JObject step)
         {
@@ -1163,6 +1195,8 @@ namespace OMNIX.Core.Agent
                 string kind = (string)check["kind"] ?? "unknown";
                 string provenance = (string)check["provenance"] ??
                     "model";
+                string address = check["address"] == null ? ""
+                    : (string)check["address"];
                 string detail = "stepId=" + (string)step["id"] +
                     ";step=" + (string)step["id"] +
                     ";checkKind=" + kind +
@@ -1170,31 +1204,65 @@ namespace OMNIX.Core.Agent
                     (check["property"] == null ? ""
                         : ";property=" + (string)check["property"]) +
                     (check["sheet"] == null ? ""
-                        : ";sheet=" + (string)check["sheet"]);
+                        : ";sheet=" + (string)check["sheet"]) +
+                    (address.Length == 0 ? "" : ";address=" + address);
+                // Per-check identity includes the address: one step
+                // carries several formula/format checks, and deduping
+                // by kind alone hid every check after the first.
+                string identity = (string)step["id"] + "|" + kind +
+                    "|" + provenance + "|" + address;
                 try {
                     string failure=host.CheckPostcondition(check);
                     string result = failure == null
                         ? "check_passed" : "check_failed";
-                    // Per-check ledger particle, deduped on repeat
-                    // VerifyAll passes with the same result.
-                    string key = (string)step["id"] + "|" + kind +
-                        "|" + provenance + "|" + result;
+                    // Bounded expected-vs-actual from the checker,
+                    // detail-safe (';' is the field separator).
+                    string failureDetail = failure == null ? "" :
+                        ";failure=" + OfficePostconditions.Describe(
+                            failure, 420);
+                    string key = identity + "|" + result;
                     if (_ledgerChecks.Add(key))
                         RuntimeDiagnosticJournal.Transition("plan",
-                            result, kind, detail +
+                            result, kind, detail + failureDetail +
                             ";fromState=applied;toState=" +
                             (failure == null ? "verified"
                                              : "needs_repair"));
+                    // Lane D: every verification check live with
+                    // expected vs actual. VerifyAll re-runs every
+                    // check after every stage, so emit on first
+                    // sight and whenever expected/actual/result
+                    // changes — identical repeats are the flood
+                    // that dropped 5,531 events, changed actuals
+                    // are evidence and always emit.
+                    string expectedText =
+                        check.ToString(Formatting.None);
+                    string actualText = failure ??
+                        "readback matched expected";
+                    string verifyKey = "verify|" +
+                        (string)step["id"] + "|" + kind + "|" +
+                        expectedText + "|" + actualText;
+                    if (_ledgerChecks.Add(verifyKey))
+                        RuntimeDiagnosticJournal
+                            .VerificationCheck(
+                                failure == null,
+                                expectedText, actualText,
+                                detail);
                     if(failure!=null) {
-                        RuntimeDiagnosticJournal.Event(
-                            "postcondition_failed", kind, "failed",
-                            null, null, detail);
+                        string prior;
+                        if (!_failureState.TryGetValue(identity, out prior) ||
+                            prior != failure)
+                        {
+                            _failureState[identity] = failure;
+                            RuntimeDiagnosticJournal.Event(
+                                "postcondition_failed", kind, "failed",
+                                null, null, detail + failureDetail);
+                        }
                         failures.Add(failure);
                     }
+                    else _failureState.Remove(identity);
                 }
                 catch(Exception ex) {
-                    string key = (string)step["id"] + "|" + kind +
-                        "|" + provenance + "|check_error";
+                    string key = identity + "|check_error";
                     if (_ledgerChecks.Add(key))
                         RuntimeDiagnosticJournal.Transition("plan",
                             "check_error", kind, detail +
@@ -1205,6 +1273,18 @@ namespace OMNIX.Core.Agent
                     RuntimeDiagnosticJournal.ExceptionEvent(
                         "postcondition_error", kind, "failed",
                         null, ex);
+                    string errorExpected =
+                        check.ToString(Formatting.None);
+                    string errorActual = "check error: " +
+                        ex.GetType().Name + " " + ex.Message;
+                    if (_ledgerChecks.Add("verify|" +
+                            (string)step["id"] + "|" + kind +
+                            "|" + errorExpected + "|" +
+                            errorActual))
+                        RuntimeDiagnosticJournal
+                            .VerificationCheck(false,
+                                errorExpected, errorActual,
+                                detail);
                     failures.Add("Native check could not complete for " + kind + "; inspect the target.");
                 }
             }
@@ -1219,8 +1299,19 @@ namespace OMNIX.Core.Agent
         {
             return new JObject { ["version"]=2, ["host"]=_host, ["request"]=OriginalRequest, ["plan"]=_plan, ["applied"]=new JArray(_applied), ["started"]=new JArray(_started), ["warning"]=new JArray(_warningContinued), ["attempts"]=JObject.FromObject(_attempts), ["status"]=Summary() }.ToString(Formatting.None);
         }
-        private void Checkpoint()
+        private void Checkpoint(bool force = false)
         {
+            // Compiled build: Snapshot() serializes the whole
+            // (up to 240-stage) plan and the history store writes
+            // it to disk; doing that at MarkApplying + AfterWrite
+            // for every stage was hundreds of full-plan writes per
+            // build. Persist every 8th call (~every 4 stages);
+            // VerifyAll forces. Resume revalidates native state,
+            // so a few stages of checkpoint lag cannot replay a
+            // landed create (destination-exists guard).
+            if (_compiledPlan && !force &&
+                (++_checkpointCalls % 8) != 0)
+                return;
             // Persistence failure must not turn an applied Office operation into a retryable write failure.
             try { if(SaveCheckpoint!=null) SaveCheckpoint(Snapshot()); }
             catch(Exception) { /* Native verification remains authoritative. */ }

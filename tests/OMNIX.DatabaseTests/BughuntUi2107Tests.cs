@@ -5,8 +5,8 @@ using OMNIX.Core.Updates;
 // Bughunt ui2107 (2026-12-23 21:07 Kabul): clears the 20:37 UI backlog
 // (pane hide mid-download silently installed, progress % needed
 // Content-Length, silent VSTO download logging) + PrepareToInstall /
-// AcquireVstoRedist return-string messages were English-only (the
-// channel ui2037's SuppressibleMsgBox sweep missed) + pane hide never
+// AcquireVstoRedist return-string messages bypassed CustomMessages
+// (the channel ui2037's SuppressibleMsgBox sweep missed) + pane hide never
 // reached View.OnPaneClosing (Settings edits / CancelPending).
 // Behavioural checks for progress math; source contracts for
 // WPF/installer paths that cannot run on Linux.
@@ -108,7 +108,8 @@ public static class BughuntUi2107Tests
                   iss.IndexOf("DownloadTemporaryFile('"),
             "ui2107 vsto: silent download intentional + logged");
 
-        // Every PrepareToInstall/Acquire return message en+fa.
+        // Every PrepareToInstall/Acquire return message is an
+        // English-only CustomMessage (Ali v0.3: installer lost Persian).
         string[] names =
         {
             "VstoBundledMissing", "VstoBundledSignatureFailed",
@@ -121,19 +122,21 @@ public static class BughuntUi2107Tests
             "PrepareVstoUnverifiedAfterRestart",
             "PrepareVstoFailedExit", "PrepareOfficeDetectFailed"
         };
-        bool allBilingual = true;
+        bool allEnglish = true;
         foreach (string name in names)
             if (!iss.Contains("english." + name + "=") ||
                 !iss.Contains("CustomMessage('" + name + "')"))
-                allBilingual = false;
-        check(allBilingual,
-            "ui2107 installer: Prepare/Acquire messages en+fa (16)");
+                allEnglish = false;
+        foreach (char c in iss)
+            if (c >= '\u0600' && c <= '\u06FF') allEnglish = false;
+        check(allEnglish && checker.Contains("check_english_only_installer"),
+            "ui2107 installer: Prepare/Acquire English only, no Persian (16)");
         check(!iss.Contains("ErrorMessage := 'The ") &&
               !iss.Contains("ErrorMessage := 'Microsoft ") &&
               !iss.Contains("Result := 'OMNIX cannot") &&
               !iss.Contains("Result := 'Restart Windows") &&
               !iss.Contains("Result := 'Installation cancelled"),
-            "ui2107 installer: no English-only return message left");
+            "ui2107 installer: no hard-coded return message left");
         // Banner/badge follow fa/en switches (code-set text).
         check(workspaceCs.Contains("RefreshUpdateLanguage") &&
               workspaceCs.Contains("_updateBannerKey") &&
@@ -162,7 +165,7 @@ public static class BughuntUi2107Tests
             "ui2107 dialogs: handoff/destructive/cloud strip spoofing");
         // Inline confirm focus return + journal SR names/focus.
         check(chatCs.Contains("InlineConfirmBorder.IsKeyboardFocusWithin") &&
-              chatCs.Contains("ExecutionToggle.Focus()"),
+              chatCs.Contains("MessagesScroll.Focus()"),
             "ui2107 focus: inline confirm returns focus");
         check(bubble.Contains("OMNIX.JournalAccept\", target") &&
               bubble.Contains("_body.Focus()"),
@@ -182,7 +185,7 @@ public static class BughuntUi2107Tests
               iss.Contains("OMNIX.Core.dll") &&
               !iss.Contains("or FileExists(App + '\\unins000.exe')"),
             "ui2107 appdir: OMNIX identity conjunction required");
-        // Username redaction in URI forms + ReadyMemo {app}/bilingual
+        // Username redaction in URI forms + ReadyMemo {app} English
         // + cert fallback read-back + uninstall admin-mode block.
         check(iss.Contains("RedactProfilePaths") &&
               iss.Contains("'%USERPROFILE%'") &&

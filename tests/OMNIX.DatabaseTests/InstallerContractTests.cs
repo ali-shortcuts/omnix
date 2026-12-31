@@ -370,7 +370,7 @@ internal static class InstallerContractTests
               smoke.Contains("\"/DVstoSha256=$vstoSha256\""),
             "ci: windows-smoke.yml passes bare raw-string ISPP defines (version + VSTO hash pin)");
         string buildBat = Read(root, "build/build.bat");
-        check(buildBat.Contains("/DMyAppVersion=0.2 installer"),
+        check(buildBat.Contains("/DMyAppVersion=0.3 installer"),
             "build.bat: local ISCC version define is bare (raw string, unquoted)");
         check(!buildWorkflow.Contains("/DMyAppVersion='") &&
               !buildWorkflow.Contains("/DVstoSha256='") &&
@@ -410,7 +410,7 @@ internal static class InstallerContractTests
         check(System.IO.File.Exists(System.IO.Path.Combine(root, "build", "development-license.lic")),
             "payload: build/development-license.lic exists for Inno LicenseFile reference");
         check(harnessPs.Contains("WaitPumped(gateway.ChatAsync") &&
-              harnessPs.Contains("PHASE ") && harnessPs.Contains("420000") &&
+              harnessPs.Contains("PHASE ") && harnessPs.Contains("910000") &&
               harnessPs.Contains("last phase"),
             "harness: pumped bounded gateway waits, phase markers, output preserved on timeout");
         // Preflight class audit: every phase bounded (incl. prelude), no
@@ -423,7 +423,7 @@ internal static class InstallerContractTests
         check(getResultSites == 2 && !harnessPs.Contains(".Wait()") &&
               harnessPs.Contains("PhaseBounded(\"Prelude\"") &&
               !harnessPs.Contains("Phase(\"") &&
-              harnessPs.Contains("415000") && harnessPs.Contains("WaitForExit(120000)"),
+              harnessPs.Contains("900000") && harnessPs.Contains("WaitForExit(120000)"),
             "harness preflight: all phases bounded, GetResult only inside pumped waits, csc bounded");
         string runtimePolicyPs = Read(root, "build/runtime-policy-acceptance.ps1");
         string setupPsPs = Read(root, "build/setup-powershell-acceptance.ps1");

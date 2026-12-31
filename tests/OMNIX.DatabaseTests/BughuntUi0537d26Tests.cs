@@ -48,7 +48,7 @@ using OMNIX.Core.Agent;
 //     Templates|Settings|menu only, no OMNIX label,
 //     black chat background, Waiting for model
 //     only, Ctrl+C stop present, no switch-provider
-//     dialog text, fa/en 428 keys, placeholder
+//     dialog text, fa/en 410 keys, placeholder
 //     parity.
 internal static class BughuntUi0537d26Tests
 {
@@ -213,7 +213,7 @@ internal static class BughuntUi0537d26Tests
             "ui0537d26 pin: Waiting for model, Ctrl+C, no switch dlg");
         var en = Strings(enXml);
         var fa = Strings(faXml);
-        bool parity = en.Count == 428 && fa.Count == 428;
+        bool parity = en.Count == 410 && fa.Count == 410;
         foreach (var kv in en)
         {
             string faValue;
@@ -223,6 +223,6 @@ internal static class BughuntUi0537d26Tests
                 parity = false;
         }
         check(parity,
-            "ui0537d26 pin: fa/en 428 keys, placeholder parity");
+            "ui0537d26 pin: fa/en 410 keys, placeholder parity");
     }
 }

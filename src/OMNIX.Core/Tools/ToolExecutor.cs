@@ -89,10 +89,11 @@ namespace OMNIX.Core.Tools
         }
 
         /// <summary>Single live-activity path: every section/tool/
-        /// instruction/database-stage step the user must see as it
-        /// happens goes through here — composer activity box AND a
-        /// bug-monitor "activity" event (label/phase only, never
-        /// arguments, document values or skill content).</summary>
+        /// instruction/database-stage step goes through here —
+        /// internal activity history AND a bug-monitor "activity"
+        /// event (label/phase only, never arguments, document
+        /// values or skill content). Chat shows elapsed seconds
+        /// only; live follow-along is on Excel itself.</summary>
         public void EmitActivity(string label, string phase)
         {
             // Stage/skill/tool progress reached the pane but
@@ -247,7 +248,7 @@ namespace OMNIX.Core.Tools
             RuntimeDiagnosticJournal.Event("request_phase", null,
                 PhaseTracker.Phase, null, null, diagnostic);
             // Detail is monitor-only diagnostic text (round=/nativeTools=…);
-            // the activity box gets the explicit safe label, or keeps
+            // internal history gets the explicit safe label, or keeps
             // the previous tool/stage label when none is given.
             EmitActivity(activityLabel, PhaseTracker.Phase);
         }
@@ -276,12 +277,12 @@ namespace OMNIX.Core.Tools
 
         private void NotifyOperation(ToolCall call, string phase)
         {
-            // Live activity box shows exact tool incl. load_skill
-            // (name/target only, never skill content/arguments).
+            // Internal activity history records exact tool incl.
+            // load_skill (name/target only, never skill content).
             try
             {
                 string target = TargetDetail(call);
-                // Where it goes + why + safe scope counts, so the box
+                // Where it goes + why + safe scope counts, so history
                 // reads e.g. "search_document · at=document ·
                 // why=find_in_document · queryChars=12 · inspect".
                 EmitActivity(
@@ -1111,6 +1112,20 @@ namespace OMNIX.Core.Tools
                     result != null && result.Success ? null :
                     RuntimeDiagnosticJournal.FailureReason(
                         result == null ? null : result.ContentForModel));
+                // Lane D: every action live with expected/actual.
+                RecordActionResult(call,
+                    result != null && result.Success
+                        ? "success" : "failed",
+                    result == null ? "null result" :
+                        "success=" + result.Success +
+                        ";appliedWrites=" + result.AppliedWrites +
+                        ";verifiedWrites=" +
+                        result.VerifiedWrites +
+                        ";failedWrites=" + result.FailedWrites +
+                        "\n" + (result.ContentForModel ?? ""));
+                if (result != null && result.Success &&
+                    ToolNames.IsWriteTool(call.Name))
+                    RecordFormulasFromArguments(call);
                 return result;
             }
             catch (OperationCanceledException)
@@ -1118,6 +1133,8 @@ namespace OMNIX.Core.Tools
                 NotifyOperation(call, "cancelled");
                 RuntimeDiagnosticJournal.Event("executor_result", call != null ? call.Name : null,
                     "cancelled", RuntimeDiagnosticJournal.ElapsedMs(dispatchTimer), null, null);
+                RecordActionResult(call, "cancelled",
+                    "cancelled by user/scope");
                 // Cancellation/scope loss is a request boundary. Never convert it into a
                 // model-visible TOOL ERROR because the caller must abort the entire tool loop.
                 throw;
@@ -1127,6 +1144,8 @@ namespace OMNIX.Core.Tools
                 NotifyOperation(call, "failed");
                 RuntimeDiagnosticJournal.Event("executor_result", call != null ? call.Name : null,
                     "omnix_error", RuntimeDiagnosticJournal.ElapsedMs(dispatchTimer), ex.Code, null);
+                RecordActionResult(call, "failed",
+                    "error=" + ex.Code + "\n" + ex.Message);
                 return ToolResult.Fail("TOOL ERROR [" + ex.Code + "]: " + ex.Message);
             }
             catch (Exception ex)
@@ -1134,6 +1153,9 @@ namespace OMNIX.Core.Tools
                 NotifyOperation(call, "failed");
                 RuntimeDiagnosticJournal.ExceptionEvent("executor_result", call != null ? call.Name : null,
                     "exception", RuntimeDiagnosticJournal.ElapsedMs(dispatchTimer), ex);
+                RecordActionResult(call, "failed",
+                    "exception=" + ex.GetType().Name +
+                    "\n" + ex.Message);
                 Logger.Error("gateway", "Tool execution failed: " + call.Name, ex);
                 return ToolResult.Fail("TOOL ERROR: " + ex.Message);
             }
@@ -2185,6 +2207,128 @@ namespace OMNIX.Core.Tools
 
 
 
+        // Lane D: every action live with expected/actual.
+        // Expected is the exact tool + arguments intent; actual
+        // is the result the model/user got. Redaction/caps live
+        // in the journal + BugMonitor.
+        private static void RecordActionResult(ToolCall call,
+            string status, string actual)
+        {
+            try
+            {
+                if (call == null) return;
+                RuntimeDiagnosticJournal.ActionResult(call.Name,
+                    status,
+                    call.Name + " " +
+                        (call.ArgumentsJson ?? "{}"),
+                    actual,
+                    "hostAction=true");
+            }
+            catch { }
+        }
+
+        private static void RecordFormulasFromArguments(
+            ToolCall call)
+        {
+            try
+            {
+                if (call == null ||
+                    string.IsNullOrEmpty(call.ArgumentsJson))
+                    return;
+                JToken args = JToken.Parse(call.ArgumentsJson);
+                RecordFormulas(args, null,
+                    "tool=" + call.Name);
+            }
+            catch { }
+        }
+
+        // Every distinct formula text in a stage/tool argument
+        // tree, with sheet/address when the node carries them.
+        // Row formulas differ per row and each distinct text is
+        // recorded once per stage/action with its occurrence
+        // count, so the monitor proves exactly what was written
+        // without one event per cell.
+        internal static void RecordFormulas(JToken token,
+            string sheet, string detailPrefix)
+        {
+            try
+            {
+                var found = new Dictionary<string, int>(
+                    StringComparer.Ordinal);
+                var where = new Dictionary<string, string>(
+                    StringComparer.Ordinal);
+                CollectFormulas(token, sheet, found, where);
+                foreach (var pair in found)
+                {
+                    string at;
+                    where.TryGetValue(pair.Key, out at);
+                    RuntimeDiagnosticJournal.FormulaWritten(
+                        pair.Key,
+                        (detailPrefix ?? "") +
+                        (string.IsNullOrEmpty(at)
+                            ? "" : ";" + at) +
+                        ";occurrences=" + pair.Value);
+                }
+            }
+            catch { }
+        }
+
+        private static void CollectFormulas(JToken token,
+            string sheet, Dictionary<string, int> found,
+            Dictionary<string, string> where)
+        {
+            if (token == null) return;
+            var obj = token as JObject;
+            if (obj != null)
+            {
+                string localSheet = sheet;
+                JToken sheetToken = obj["sheet"];
+                if (sheetToken != null &&
+                    sheetToken.Type == JTokenType.String &&
+                    !string.IsNullOrEmpty((string)sheetToken))
+                    localSheet = (string)sheetToken;
+                JToken formulaToken = obj["formula"];
+                if (formulaToken != null &&
+                    formulaToken.Type == JTokenType.String)
+                {
+                    string formula = (string)formulaToken;
+                    if (!string.IsNullOrEmpty(formula))
+                    {
+                        int n;
+                        found.TryGetValue(formula, out n);
+                        found[formula] = n + 1;
+                        if (!where.ContainsKey(formula))
+                        {
+                            string address = obj["address"] !=
+                                    null &&
+                                obj["address"].Type ==
+                                    JTokenType.String
+                                ? (string)obj["address"]
+                                : null;
+                            where[formula] =
+                                (string.IsNullOrEmpty(
+                                    localSheet)
+                                    ? "" : "sheet=" +
+                                        localSheet) +
+                                (string.IsNullOrEmpty(address)
+                                    ? "" : (string.IsNullOrEmpty(
+                                        localSheet)
+                                        ? "" : ";") +
+                                        "address=" + address);
+                        }
+                    }
+                }
+                foreach (JProperty prop in obj.Properties())
+                    CollectFormulas(prop.Value, localSheet,
+                        found, where);
+                return;
+            }
+            var arr = token as JArray;
+            if (arr != null)
+                foreach (JToken item in arr)
+                    CollectFormulas(item, sheet, found, where);
+        }
+
         /// <summary>
         /// build_database: the model supplies a template name or a compact spec;
         /// deterministic code validates, compiles and executes the whole database
@@ -2194,6 +2338,19 @@ namespace OMNIX.Core.Tools
         /// write is started, so the model can fix and retry.
         /// </summary>
         private async Task<ToolResult> ExecuteDatabaseAsync(ToolCall call, IHostAdapter adapter, CancellationToken ct)
+        {
+            // Lane D: no-drop monitor build session for the whole
+            // build (nested inside the gateway session when the
+            // intent was predicted there).
+            using (BugMonitor.BeginBuildSession(
+                "build_database"))
+            {
+                return await ExecuteDatabaseCoreAsync(call,
+                    adapter, ct).ConfigureAwait(true);
+            }
+        }
+
+        private async Task<ToolResult> ExecuteDatabaseCoreAsync(ToolCall call, IHostAdapter adapter, CancellationToken ct)
         {
             EnsureRequestScope(ct);
             if (adapter.Host != HostType.Excel)
@@ -2600,9 +2757,11 @@ namespace OMNIX.Core.Tools
                     }
                     else if (phase == "verify")
                     {
+                        // No second reveal for verify: follow-along
+                        // already activated this sheet/range at
+                        // apply; re-activating per phase tripled
+                        // reveal COM per stage and flickered.
                         EmitActivity(label, "stage_verify");
-                        Reveal(adapter, RevealCall(stage, currentStageCall),
-                            OfficeExecutionStage.Verify);
                     }
                     else if (phase == "repair")
                     {
@@ -2644,6 +2803,7 @@ namespace OMNIX.Core.Tools
                     adapter.ApplyWrite(stage.Tool, currentStageCall.ArgumentsJson);
                 },
                 OnStageEnd = (stage, elapsedMs, outcome) =>
+                {
                     RuntimeDiagnosticJournal.Event("database_stage",
                         stage.Tool,
                         outcome == "verified" || outcome == "warning" ||
@@ -2653,7 +2813,36 @@ namespace OMNIX.Core.Tools
                         "stage=" + (plan.Stages.IndexOf(stage) + 1) + "/" +
                         plan.Stages.Count + ";id=" + stage.Id +
                         ";outcome=" + outcome +
-                        ";targetHash=" + TargetHash(stage)),
+                        ";targetHash=" + TargetHash(stage));
+                    // Follow-along: a just-created sheet did not
+                    // exist at apply-reveal time; show it now so
+                    // the user sees each new sheet appear on Excel.
+                    if (stage.Tool == ToolNames.CreateDataTable &&
+                        (outcome == "verified" || outcome == "warning" ||
+                         outcome == "unverified"))
+                        Reveal(adapter, RevealCall(stage, currentStageCall),
+                            OfficeExecutionStage.Apply);
+                    // Monitor: every stage live with
+                    // expected/actual, and the exact formula
+                    // texts it wrote.
+                    bool applied = outcome == "verified" ||
+                        outcome == "warning" ||
+                        outcome == "unverified";
+                    RuntimeDiagnosticJournal.ActionResult(
+                        stage.Tool,
+                        applied ? "success" : "failed",
+                        stage.Id + " " + stage.Description +
+                            "\n" + stage.Args.ToString(
+                                Newtonsoft.Json.Formatting.None),
+                        "outcome=" + outcome +
+                            ";elapsedMs=" + elapsedMs,
+                        "stage=" + stage.Id +
+                            ";databaseStage=true");
+                    if (applied)
+                        RecordFormulas(stage.Args, null,
+                            "stage=" + stage.Id +
+                            ";tool=" + stage.Tool);
+                },
                 Verify = verifier == null
                     ? (Func<CompiledStage, System.Threading.Tasks.Task<string>>)null
                     : stage => Execution.AfterWriteAsync(verifier, ct, () => EnsureRequestScope(ct))
@@ -2934,7 +3123,52 @@ namespace OMNIX.Core.Tools
                     }
                     catch { }
                 }
-            var citations = DatabaseCitations.Build(spec, plan, applied);
+            // Roll back THIS build's own sheets (v0.3): a stopped /
+            // failed / incomplete build used to leave its sheets
+            // behind, so the retry collided into "Sheet 2" copies
+            // of a half-built system (Ali's _s2 log). Only sheets
+            // whose create stage landed in this run — plus a probed
+            // sheet whose name was verified absent before the
+            // build — are candidates; the adapter re-verifies each
+            // sheet's identity marker before deleting, and anything
+            // unverified stays and is journalled below as before.
+            var ownSheets = new List<string>();
+            if (run != null)
+                foreach (var stage in plan.Stages)
+                    if (stage.Tool == ToolNames.CreateDataTable &&
+                        run.AppliedStageIds.Contains(stage.Id) &&
+                        !string.IsNullOrEmpty(stage.RevealSheet) &&
+                        !ownSheets.Contains(stage.RevealSheet))
+                        ownSheets.Add(stage.RevealSheet);
+            foreach (string sheet in probedSheets)
+                if (!ownSheets.Contains(sheet)) ownSheets.Add(sheet);
+            var rollbackDeleted = new List<string>();
+            string rollbackError = null;
+            var rollbackAdapter = adapter as ExcelHostAdapter;
+            if (ownSheets.Count > 0 && rollbackAdapter != null)
+            {
+                try
+                {
+                    rollbackAdapter.TryRollbackCreatedSheets(
+                        ownSheets, out rollbackDeleted,
+                        out rollbackError);
+                }
+                catch (Exception ex) { rollbackError = ex.Message; }
+                RuntimeDiagnosticJournal.Event("database_apply",
+                    ToolNames.BuildDatabase,
+                    rollbackDeleted.Count == ownSheets.Count
+                        ? "rollback_complete" : "rollback_partial",
+                    null, null,
+                    "ownSheets=" + ownSheets.Count +
+                    ";deleted=" + rollbackDeleted.Count +
+                    ";remaining=" +
+                    (ownSheets.Count - rollbackDeleted.Count));
+            }
+            bool rolledBackAll = ownSheets.Count > 0 &&
+                rollbackDeleted.Count == ownSheets.Count;
+            var citations = DatabaseCitations.Build(spec, plan, applied)
+                .Where(c => !rollbackDeleted.Contains(c.Sheet))
+                .ToList();
             if (probedSheets.Count > 0)
                 // Only the table-level citation for a probed sheet:
                 // ready-range/formula/metric citations would claim
@@ -2942,6 +3176,7 @@ namespace OMNIX.Core.Tools
                 foreach (var extra in DatabaseCitations.Build(
                              spec, plan, completed + 1))
                     if (probedSheets.Contains(extra.Sheet) &&
+                        !rollbackDeleted.Contains(extra.Sheet) &&
                         (extra.Kind == CitationKind.Table ||
                          extra.Kind == CitationKind.ReferenceList ||
                          extra.Kind == CitationKind.Summary) &&
@@ -2980,7 +3215,11 @@ namespace OMNIX.Core.Tools
             int verifiedStages = run != null ? run.Verified : completed;
             var result = ToolResult.Fail("DATABASE BUILD INCOMPLETE: " + verifiedStages + "/" + plan.Stages.Count +
                 " stages verified (" + applied + " applied) before stopping. " + failure +
-                " Sheets already created remain in the workbook; inspect them and repair the existing sheets, do not rebuild duplicates. " +
+                (rolledBackAll
+                    ? " The sheets this build created were rolled back (deleted), so a retry uses the original sheet names with no duplicates. "
+                    : rollbackDeleted.Count > 0
+                        ? " Some sheets this build created were rolled back; the rest remain in the workbook (see citations) — inspect them or use Reject, do not rebuild duplicates. "
+                        : " Sheets already created remain in the workbook; inspect them and repair the existing sheets, do not rebuild duplicates. ") +
                 Execution.Summary() +
                 (citations.Count > 0
                     ? "\nAlready created (exact citations):\n" +
@@ -2996,11 +3235,17 @@ namespace OMNIX.Core.Tools
             result.AppliedButUnverified = applied > verifiedStages;
             bool createdAny = citations.Any(c =>
                 !string.IsNullOrEmpty(c.Sheet));
-            result.UserTextEn = createdAny
+            result.UserTextEn = rolledBackAll
+                ? "The database build stopped partway: " + applied + " of " +
+                  plan.Stages.Count + " steps done. The sheets it created were removed again, so trying again starts clean with the original names."
+                : createdAny
                 ? "The database build stopped partway: " + applied + " of " +
                   plan.Stages.Count + " steps done. The sheets already created are still in the file — check them or use Reject to remove them, then try again."
                 : "The database build didn't finish and nothing was created. Try again.";
-            result.UserTextFa = createdAny
+            result.UserTextFa = rolledBackAll
+                ? "ساخت دیتابیس نیمه‌کاره ماند: " + applied + " از " +
+                  plan.Stages.Count + " مرحله انجام شد. شیت‌های ساخته‌شده دوباره حذف شدند تا تلاش بعدی با نام‌های اصلی و بدون تکراری شروع شود."
+                : createdAny
                 ? "ساخت دیتابیس نیمه‌کاره ماند: " + applied + " از " +
                   plan.Stages.Count + " مرحله انجام شد. شیت‌های ساخته‌شده در فایل باقی مانده‌اند؛ آن‌ها را بررسی کنید یا با «رد کردن» برگردانید، بعد دوباره تلاش کنید."
                 : "ساخت دیتابیس کامل نشد و چیزی ساخته نشد. دوباره تلاش کنید.";
@@ -3011,6 +3256,7 @@ namespace OMNIX.Core.Tools
             var createdSheets = citations.Select(c => c.Sheet)
                 .Where(sh => !string.IsNullOrEmpty(sh))
                 .Concat(probedSheets)
+                .Where(sh => !rollbackDeleted.Contains(sh))
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             // No probe available: journal the failed stage's target
             // sheet as possibly-created so Reject can remove it if

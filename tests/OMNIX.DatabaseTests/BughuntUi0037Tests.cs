@@ -167,8 +167,9 @@ internal static class BughuntUi0037Tests
             "ui0037: invalid skill pin checks Auto");
         check(chatCode.Contains("!string.IsNullOrWhiteSpace(content)"),
             "ui0037: terminal phase enqueues no blank activity line");
-        check(chatCode.Contains("ExecutionText.ToolTip = null;"),
-            "ui0037: waiting header has no fake Stop tooltip");
+        check(!chatCode.Contains("ExecutionText") &&
+              chatCode.Contains("ExecutionElapsed.Text"),
+            "ui0037: no waiting header/status line, seconds only");
         check(chatCode.Contains("ct.IsCancellationRequested") &&
               chatCode.Contains("registration.Dispose()"),
             "ui0037: inline confirm honours pre-show cancellation");

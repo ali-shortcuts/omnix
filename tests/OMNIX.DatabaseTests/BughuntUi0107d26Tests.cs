@@ -37,7 +37,7 @@ using OMNIX.Core.Ui;
 //     the sweep at a device path.
 //  5. UI exact-rule pins (Ali): activity header is
 //     exactly "Waiting for model", no "Still waiting"
-//     text anywhere, fa/en key parity stays 428.
+//     text anywhere, fa/en key parity stays 410.
 internal static class BughuntUi0107d26Tests
 {
     private static string RepoRoot()
@@ -138,8 +138,8 @@ internal static class BughuntUi0107d26Tests
             StringSplitOptions.None).Length - 1;
         int enKeys = enXml.Split(new[] { "x:Key=\"" },
             StringSplitOptions.None).Length - 1;
-        check(faKeys == 428 && enKeys == 428,
-            "ui0107d26 pin: fa/en keys 428");
+        check(faKeys == 410 && enKeys == 410,
+            "ui0107d26 pin: fa/en keys 410");
         // Update check still fail-closed on a draft.
         check(UpdateCheck.ParseRelease(
                 "{\"draft\":true,\"tag_name\":\"v9.9\"}",

@@ -68,7 +68,7 @@ internal static class BugMonitorTests
             check(File.Exists(path), "bug: canonical file exists");
             string text = File.ReadAllText(path);
             JObject doc = JObject.Parse(text); // valid single JSON document
-            eq("v0.2", (string)doc["appVersion"], "bug: version stays v0.2");
+            eq("v0.3", (string)doc["appVersion"], "bug: version stays v0.3");
             string stamp = (string)doc["buildStamp"];
             check(stamp != null &&
                   System.Text.RegularExpressions.Regex.IsMatch(stamp,

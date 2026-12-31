@@ -158,7 +158,7 @@ internal static class BughuntUi0737Tests
         string selected = Slice(chat, "private string SelectedCopyText",
             "private void OnSelectionKeyDown");
         check(Has(selected, "ConversationBox.IsVisible") &&
-              Has(selected, "ExecutionHistory.IsVisible") &&
+              !Has(selected, "ExecutionHistory") &&
               Has(selected, "InlineConfirmDetails.IsVisible") &&
               Has(selected, "MessagesScroll.IsVisible"),
             "ui0737: hidden stale selections cannot hijack Ctrl+C stop");
