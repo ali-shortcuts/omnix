@@ -590,7 +590,7 @@ internal static class BughuntMon0337Tests
             "mon0337 audit: capability duplicates/malformed counted, totals reconcile");
 
         foreach (string version in new[]
-            { "banana", "1.2.3", "-1.-2", "v0.2" })
+            { "banana", "1.2.3", "-1.-2", "v0.3" })
         {
             var pack = new SkillPack
             {
@@ -611,9 +611,9 @@ internal static class BughuntMon0337Tests
                 if (finding.ToString().Contains(
                     "skill.version_unparseable"))
                     flagged = true;
-            check(flagged == (version != "v0.2"),
+            check(flagged == (version != "v0.3"),
                 "mon0337 audit: skill version " + version +
-                    (version == "v0.2" ? " passes" : " flagged"));
+                    (version == "v0.3" ? " passes" : " flagged"));
         }
     }
 

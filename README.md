@@ -6,12 +6,12 @@
 
 **Excel · Word · PowerPoint**
 
-[![Release](https://img.shields.io/github/v/release/ali-shortcuts/omnix?label=release&color=0f766e)](https://github.com/ali-shortcuts/omnix/releases/tag/v0.2)
+[![Release](https://img.shields.io/github/v/release/ali-shortcuts/omnix?label=release&color=0f766e)](https://github.com/ali-shortcuts/omnix/releases/tag/v0.3)
 [![CI](https://img.shields.io/github/actions/workflow/status/ali-shortcuts/omnix/build.yml?branch=main&label=Windows%20CI&color=2563eb)](https://github.com/ali-shortcuts/omnix/actions)
 [![License](https://img.shields.io/github/license/ali-shortcuts/omnix?color=7c3aed)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Office-0ea5e9)](#requirements)
 
-**[⬇ Download OMNIX v0.2](https://github.com/ali-shortcuts/omnix/releases/tag/v0.2)** ·
+**[⬇ Download OMNIX v0.3](https://github.com/ali-shortcuts/omnix/releases/tag/v0.3)** ·
 [Engineering playbook](docs/ENGINEERING-PLAYBOOK.md) ·
 [Documentation](docs/README.md) ·
 [Report a bug](https://github.com/ali-shortcuts/omnix/issues/new/choose)
@@ -21,7 +21,7 @@
 ---
 
 > [!IMPORTANT]
-> **Release status: v0.2.** OMNIX passes **84,504 tests** locally; a full green Windows CI run for this build and real desktop Excel, Word, and PowerPoint validation are still pending, tracked in [issue #53](https://github.com/ali-shortcuts/omnix/issues/53). Version numbers are always **exactly two numbers** — v0.2 stays v0.2 until real-Office proof is complete.
+> **Release status: v0.3.** OMNIX passes **84,504 tests** locally; a full green Windows CI run for this build and real desktop Excel, Word, and PowerPoint validation are still pending, tracked in [issue #53](https://github.com/ali-shortcuts/omnix/issues/53). Version numbers are always **exactly two numbers** — the version moves only on an owner-approved release, and v1.0 waits for complete real-Office proof.
 
 ## ✨ What is OMNIX?
 
@@ -39,8 +39,8 @@ You ask in plain language. OMNIX reads the relevant Office context, plans the wo
 
 | Installer | Size | Best for |
 | --- | ---: | --- |
-| **[OMNIX-Setup-0.2-Lite.exe](https://github.com/ali-shortcuts/omnix/releases/tag/v0.2)** | **4,624,067 bytes (~4.6 MB)** | Most users with internet access |
-| **[OMNIX-Setup-0.2-Offline.exe](https://github.com/ali-shortcuts/omnix/releases/tag/v0.2)** | **46,273,466 bytes (~46.3 MB)** | Offline or USB installation; everything bundled |
+| **[OMNIX-Setup-0.3-Lite.exe](https://github.com/ali-shortcuts/omnix/releases/tag/v0.3)** | **See release page** | Most users with internet access |
+| **[OMNIX-Setup-0.3-Offline.exe](https://github.com/ali-shortcuts/omnix/releases/tag/v0.3)** | **See release page** | Offline or USB installation; everything bundled |
 | `SHA256SUMS.txt` | — | Verify both installers |
 
 ### Install in four steps
@@ -104,7 +104,7 @@ It handles Jalali dates, AFN and USD separation, local headings, right-to-left l
 - **Reversible work** — journalled changes, accept/reject review, and guarded undo where Office allows it.
 - **Bug monitor** — failures are recorded locally in one sendable JSON file; nothing is uploaded automatically.
 
-## 📊 OMNIX v0.2 at a glance
+## 📊 OMNIX v0.3 at a glance
 
 | Measure | Current value |
 | --- | ---: |
@@ -115,8 +115,8 @@ It handles Jalali dates, AFN and USD separation, local headings, right-to-left l
 | PowerPoint capabilities | **79** |
 | UI localization | **410 localization keys** |
 | UI languages | Persian RTL / English LTR |
-| Lite installer | **4,624,067 bytes** |
-| Offline installer | **46,273,466 bytes** |
+| Lite installer | **Size published with the v0.3 release** |
+| Offline installer | **Size published with the v0.3 release** |
 
 The interface is fully selectable: Persian shows Persian with correct right-to-left layout; English shows English with correct left-to-right layout. Switching does not require restarting Office.
 

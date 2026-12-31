@@ -112,7 +112,7 @@ internal static class BughuntUi1107Tests
               package.IndexOf("Remove-TreeNoFollow $payload",
                   StringComparison.Ordinal),
             "ui1107: handoff identity checked before staging payload");
-        check(Has(bat, "del /q \"installer\\Output\\OMNIX-Setup-0.2-Lite.exe\"") &&
+        check(Has(bat, "del /q \"installer\\Output\\OMNIX-Setup-0.3-Lite.exe\"") &&
               Has(buildYml, "No stale unsigned artifact") &&
               Has(smokeYml, "No stale unsigned artifact"),
             "ui1107: stale installer exe deleted before ISCC");

@@ -22,7 +22,7 @@ param(
     # certificate; local dev packaging must opt out explicitly.
     [switch]$AllowDirtyTree,
     [switch]$AllowMissingCertificate,
-    [string]$Version = '0.2'
+    [string]$Version = '0.3'
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest

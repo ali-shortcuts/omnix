@@ -387,7 +387,7 @@ namespace OMNIX.Core.Logging
                 ["schema"] = SchemaVersion,
                 ["kind"] = "omnix-shadow-monitor",
                 ["app"] = "OMNIX",
-                ["appVersion"] = "v0.2",
+                ["appVersion"] = "v0.3",
                 ["createdUtc"] = BugMonitor.FormatUtc(now),
                 ["updatedUtc"] = BugMonitor.FormatUtc(now),
                 ["privacy"] = "Shadow copy of the bug monitor. " +

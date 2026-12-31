@@ -612,7 +612,7 @@ namespace OMNIX.Core.Logging
                 ["startedUtc"] = BugMonitor.FormatUtc(startedUtc),
                 ["durationMs"] = (long)((Stopwatch.GetTimestamp() -
                     startedTicks) * 1000.0 / Stopwatch.Frequency),
-                ["appVersion"] = "v0.2",
+                ["appVersion"] = "v0.3",
                 // Skipped areas mean the audit is incomplete, not
                 // passed: "pass" requires every area to have run.
                 ["overall"] = errors > 0 ? "fail"
@@ -2599,10 +2599,10 @@ namespace OMNIX.Core.Logging
             {
                 if (v != null && (v.Major != 0 || v.Minor != 2))
                     Add(findings, "warning", "version", "version.assembly_mismatch",
-                        "نسخهٔ داخلی برنامه با v0.2 یکی نیست؛ نصب ناقص یا مخلوط است.",
-                        "Internal assembly version does not match v0.2; install may be mixed.",
-                        Evidence("assemblyVersion", v.ToString(2), "expected", "0.2"),
-                        "نصاب v0.2 را دوباره اجرا کنید.", "Re-run the v0.2 installer.");
+                        "نسخهٔ داخلی برنامه با v0.3 یکی نیست؛ نصب ناقص یا مخلوط است.",
+                        "Internal assembly version does not match v0.3; install may be mixed.",
+                        Evidence("assemblyVersion", v.ToString(2), "expected", "0.3"),
+                        "نصاب v0.3 را دوباره اجرا کنید.", "Re-run the v0.3 installer.");
             }
             catch { }
         }

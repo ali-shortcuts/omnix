@@ -3,7 +3,7 @@
 ## Bug monitor (send this file)
 
 - Canonical bug file: **`%LOCALAPPDATA%\OMNIX\logs\omnix-bugs.json`** — one
-  valid JSON document (schema 1, appVersion `v0.2`), updated atomically,
+  valid JSON document (schema 1, appVersion `v0.3`), updated atomically,
   capped at 500 events / ~2 MB, cross-process mutex, corrupt-file recovery
   (original preserved as `omnix-bugs.json.corrupt-<timestamp>`).
 - Recorded automatically: installer stages/errors
@@ -85,7 +85,7 @@
   contrast (WCAG AA), font/row-height truncation risk, fa/en alignment;
   missing/placeholder-mismatched/untranslated/truncation-risk UI strings;
   LoadBehavior/registry, Office/Windows/bitness/.NET/VSTO; logs-folder
-  writability, free disk, corrupt-file recovery; assembly-vs-v0.2 version;
+  writability, free disk, corrupt-file recovery; assembly-vs-v0.3 version;
   capability completeness (duplicate/incomplete/shrunk surface vs the
   161 Excel / 83 Word / 79 PowerPoint baselines; the audit report carries
   `capabilityBaselines` + `capabilityCounts`, or `not_run` when rows were

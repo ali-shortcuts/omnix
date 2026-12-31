@@ -120,7 +120,7 @@ for key in sorted(set(en) | set(fa)):
             re.search(r"\{\d+\}\s+[A-Za-z]+\s+[A-Za-z]{3,}s\b",
                       en[key])):
         errors.append(f"en count string not plural-neutral: {key}: {en[key]!r}")
-    # User-visible versions are exactly two numbers (v0.2, never v0.2.0).
+    # User-visible versions are exactly two numbers (v0.3, never v0.3.0).
     for lang, table in (("en", en), ("fa", fa)):
         if re.search(r"v\d+\.\d+\.\d+", table[key]):
             errors.append(f"{lang} value has three-number version: {key}: {table[key]!r}")
@@ -130,10 +130,10 @@ readme = (ROOT / "README.md").read_text(encoding="utf-8")
 if ARABIC.search(readme):
     errors.append("README.md contains Persian/Arabic text (English-only rule)")
 if re.search(r"v\d+\.\d+\.\d+", readme):
-    errors.append("README.md contains a three-number version (v0.2.0 form)")
+    errors.append("README.md contains a three-number version (v0.3.0 form)")
 
 ALLOW = {
-    "OMNIX", "v0.2", "Excel", "Word", "PowerPoint", "English", "فارسی",
+    "OMNIX", "v0.3", "Excel", "Word", "PowerPoint", "English", "فارسی",
     # About page: fixed content mandated by spec Section 8.
     "Powered by Mr Ali", "Email", "Telegram", "Telegram Channel", "Facebook",
     "TikTok", "Instagram", "YouTube", "Ali.hekmati2026@gmail.com",

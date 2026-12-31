@@ -4705,7 +4705,7 @@ namespace OMNIX.Core.Logging
                 ["schema"] = SchemaVersion,
                 ["kind"] = "omnix-bug-report",
                 ["app"] = "OMNIX",
-                ["appVersion"] = "v0.2",
+                ["appVersion"] = "v0.3",
                 ["buildStamp"] = BuildStamp(),
                 ["generatedUtc"] = FormatUtc(generatedUtc),
                 ["generatedLocal"] = FormatLocal(generatedUtc),
@@ -6361,7 +6361,7 @@ namespace OMNIX.Core.Logging
                     // Refresh stamp on every persist: an existing bug
                     // file must never keep a stale/missing buildStamp.
                     doc["buildStamp"] = BuildStamp();
-                    doc["appVersion"] = "v0.2";
+                    doc["appVersion"] = "v0.3";
                     DateTime updatedUtc = MonotonicUtcNow();
                     // Never stamp the document updated before its
                     // newest event (future floor from another host).
@@ -10648,7 +10648,7 @@ namespace OMNIX.Core.Logging
                 ["schema"] = SchemaVersion,
                 ["kind"] = "omnix-bug-monitor",
                 ["app"] = "OMNIX",
-                ["appVersion"] = "v0.2",
+                ["appVersion"] = "v0.3",
                 ["buildStamp"] = BuildStamp(),
                 ["createdUtc"] = FormatUtc(createdUtc),
                 ["createdLocal"] = FormatLocal(createdUtc),
@@ -12009,7 +12009,7 @@ namespace OMNIX.Core.Logging
                     MergeSessionDroppedLocked(doc);
                     SealChain(events, doc, priorChain, legacyRefs);
                     doc["buildStamp"] = BuildStamp();
-                    doc["appVersion"] = "v0.2";
+                    doc["appVersion"] = "v0.3";
                     DateTime updatedUtc = MonotonicUtcNow();
                     DateTime floorUtc;
                     if (TryLastEventUtc(events, out floorUtc) &&
@@ -12807,7 +12807,7 @@ namespace OMNIX.Core.Logging
                         "yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture)
                     : System.IO.File.GetLastWriteTimeUtc(loc)
                         .ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
-                // Two-number version only (Ali rule): v0.2@<UTC ISO>.
+                // Two-number version only (Ali rule): v0.3@<UTC ISO>.
                 _cachedBuildStamp = "v" + asm.GetName().Version.ToString(2) + "@" + when;
                 return _cachedBuildStamp;
             }
@@ -12816,7 +12816,7 @@ namespace OMNIX.Core.Logging
                 // Cache the fallback too: uncached, every persist
                 // minted a new stamp and one build looked like many.
                 if (_cachedBuildStamp == null)
-                    _cachedBuildStamp = "v0.2@" + MonotonicUtcNow().ToString(
+                    _cachedBuildStamp = "v0.3@" + MonotonicUtcNow().ToString(
                         "yyyy-MM-dd'T'HH:mm:ss'Z'",
                         CultureInfo.InvariantCulture);
                 return _cachedBuildStamp;

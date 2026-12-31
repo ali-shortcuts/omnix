@@ -370,7 +370,7 @@ internal static class InstallerContractTests
               smoke.Contains("\"/DVstoSha256=$vstoSha256\""),
             "ci: windows-smoke.yml passes bare raw-string ISPP defines (version + VSTO hash pin)");
         string buildBat = Read(root, "build/build.bat");
-        check(buildBat.Contains("/DMyAppVersion=0.2 installer"),
+        check(buildBat.Contains("/DMyAppVersion=0.3 installer"),
             "build.bat: local ISCC version define is bare (raw string, unquoted)");
         check(!buildWorkflow.Contains("/DMyAppVersion='") &&
               !buildWorkflow.Contains("/DVstoSha256='") &&

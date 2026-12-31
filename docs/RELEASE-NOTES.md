@@ -1,4 +1,59 @@
-# OMNIX v0.2 — Release Notes / یادداشت انتشار
+# OMNIX v0.3 — Release Notes / یادداشت انتشار
+
+> Released 2026-12-31 as **v0.3** (Lite and Offline installers:
+> `OMNIX-Setup-0.3-Lite.exe` / `OMNIX-Setup-0.3-Offline.exe`). This is
+> the fix release for the real-Excel failures found in v0.2: database
+> builds no longer loop on repeated re-checks, formulas and totals are
+> built early and verified numerically, a failed or stopped build rolls
+> back its own sheets instead of leaving `_s2` duplicates, Ctrl+C stops
+> between stages, live progress shows on Excel itself (active sheet/cell
+> and ribbon), the chat shows only elapsed seconds (no thinking box),
+> the installer is English-only, and the bug monitor captures the full
+> prompt/response with expected versus actual (keys redacted).
+> Automated tests (84,504) and the full Windows CI run are green for
+> this build; real desktop Excel/Word/PowerPoint validation of v0.3 is
+> the next step, tracked in issue #53.
+
+## فارسی — نسخهٔ v0.3
+
+- **ساخت دیتابیس اصلاح شد:** بررسی‌های تکراری که ساخت را در حلقه
+  می‌انداخت حذف شد؛ فرمول‌ها و مجموع‌ها زود ساخته و با عدد آزمایش
+  می‌شوند، نه در مرحلهٔ آخر.
+- **بدون شیت تکراری:** اگر ساخت متوقف یا ناکام شود، شیت‌های خودش
+  برگردانده می‌شوند و شیت `_s2` ساخته نمی‌شود.
+- **پیشرفت زنده روی خود Excel:** شیت و خانهٔ در حال کار فعال و دیده
+  می‌شود و تب‌ها و ابزارهای ریبون زنده عوض می‌شوند؛ در چت فقط
+  ثانیه‌های گذشته دیده می‌شود و باکس فکرکردن حذف شده است.
+- **توقف سریع:** Ctrl+C بین مرحله‌ها ساخت را متوقف می‌کند.
+- **بدون قالب اجباری:** هر دیتابیسی از قطعه‌های پایه ساخته می‌شود و
+  هیچ‌چیز ساخته‌شده حساب نمی‌شود مگر در Excel بررسی شده باشد.
+- **نصاب فقط انگلیسی** و **مانیتور باگ کامل:** پرامپت و پاسخ کامل،
+  مورد انتظار در برابر واقعی، و کلیدها پنهان‌شده ثبت می‌شود.
+- تست خودکار (۸۴٬۵۰۴ تست) و CI کامل ویندوز سبز است؛ آزمایش v0.3 روی
+  Excel واقعی قدم بعدی است.
+
+## English — v0.3
+
+- **Database building fixed:** the repeated re-checks that looped the
+  build are gone; formulas and totals are built early and verified
+  numerically, not left to a final stage an incomplete build never
+  reaches.
+- **No duplicate sheets:** a stopped or failed build rolls back its
+  own sheets instead of leaving `_s2` collisions behind.
+- **Live progress on Excel itself:** the sheet and cell being worked
+  on stay active and visible and the ribbon tabs/tools switch live;
+  chat shows only elapsed seconds — the thinking box is removed.
+- **Fast stop:** Ctrl+C stops between stages.
+- **No template cage:** any database is composed from primitives, and
+  nothing counts as built unless verified in Excel.
+- **English-only installer** and a **complete bug monitor:** full
+  prompt/response, expected versus actual, keys redacted.
+- Automated tests (84,504) and full Windows CI are green; testing
+  v0.3 on real Excel is the next step.
+
+---
+
+# OMNIX v0.2 — Release Notes / یادداشت انتشار (previous release)
 
 > Released 2026-12-23 as **v0.2** (Lite and Offline installers), including
 > all overnight features consolidated for this release. Product version by

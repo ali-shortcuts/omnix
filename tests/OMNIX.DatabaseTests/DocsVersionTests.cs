@@ -121,9 +121,9 @@ internal static class DocsVersionTests
         string competitor = Read(root, "docs/COMPETITOR-RESEARCH.md");
         string trace = Read(root, "docs/REQUIREMENTS-TRACEABILITY.md");
 
-        check(readme.Contains("Release status: v0.2") &&
+        check(readme.Contains("Release status: v0.3") &&
               readme.Contains("exactly two numbers"),
-            "docs-version: README states v0.2 and the two-number rule");
+            "docs-version: README states v0.3 and the two-number rule");
         check(contributing.Contains("Version numbers are always two numbers") &&
               contributing.Contains("Never\n  add a third number segment"),
             "docs-version: CONTRIBUTING states the two-number rule without an example violation");

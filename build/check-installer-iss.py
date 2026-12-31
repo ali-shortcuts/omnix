@@ -11,7 +11,7 @@ This gate simulates the two ISCC stages that produced those failures:
    quoted value keeps its quote characters), #define/#ifndef/#ifdef,
    StringChange normalization into the *Text forms, {#...} emission,
    #include of runtime-policy.iss. Expanded for Lite/Offline x
-   release 0.2 / smoke 0.2-smoke, plus the quoted-caller regression
+   release 0.3 / smoke 0.3-smoke, plus the quoted-caller regression
    and the no-defines default, and the expanded [Setup]/[Code] lines
    are checked for stray quotes and exact expected values.
 
@@ -253,15 +253,15 @@ def expand(cli_defines, label):
 HASH = "0123456789abcdef" * 4
 SCENARIOS = [
     # label, cli defines, version, suffix, hash-in-code (None = not in Lite code path check)
-    ("lite-release", {"MyAppVersion": "0.2", "VstoSha256": HASH}, "0.2", "-Lite", HASH),
-    ("lite-smoke", {"MyAppVersion": "0.2-smoke", "VstoSha256": HASH}, "0.2-smoke", "-Lite", HASH),
-    ("offline-release", {"MyAppVersion": "0.2", "OfflineBundle": None}, "0.2", "-Offline", None),
-    ("offline-smoke", {"MyAppVersion": "0.2-smoke", "OfflineBundle": None}, "0.2-smoke", "-Offline", None),
-    ("default-no-defines", {}, "0.2", "-Lite", ""),
+    ("lite-release", {"MyAppVersion": "0.3", "VstoSha256": HASH}, "0.3", "-Lite", HASH),
+    ("lite-smoke", {"MyAppVersion": "0.3-smoke", "VstoSha256": HASH}, "0.3-smoke", "-Lite", HASH),
+    ("offline-release", {"MyAppVersion": "0.3", "OfflineBundle": None}, "0.3", "-Offline", None),
+    ("offline-smoke", {"MyAppVersion": "0.3-smoke", "OfflineBundle": None}, "0.3-smoke", "-Offline", None),
+    ("default-no-defines", {}, "0.3", "-Lite", ""),
     # Regression: a caller that quotes the /D values anyway. The quote
     # characters become part of the raw value; *Text must strip them.
-    ("lite-quoted-caller", {"MyAppVersion": "'0.2-smoke'", "VstoSha256": "'" + HASH + "'"},
-     "0.2-smoke", "-Lite", HASH),
+    ("lite-quoted-caller", {"MyAppVersion": "'0.3-smoke'", "VstoSha256": "'" + HASH + "'"},
+     "0.3-smoke", "-Lite", HASH),
 ]
 
 
@@ -292,7 +292,7 @@ def check_scenario(label, cli, version, suffix, hash_in_code):
         if hash_in_code is not None and ("'%s'" % hash_in_code) not in text:
             fail("[%s] pinned VSTO hash not emitted bare inside its Pascal "
                  "string (expected '%s')" % (label, hash_in_code))
-        if "OMNIX-Setup-%s-Offline.exe" % version in text and version not in ("0.2",):
+        if "OMNIX-Setup-%s-Offline.exe" % version in text and version not in ("0.3",):
             pass  # error messages name the Offline file; expected
     else:
         if "ExtractTemporaryFile('vstor_redist.exe')" not in text:
@@ -1344,7 +1344,7 @@ def check_uninstall_completeness():
             fail("uninstall completeness: %r appears %d time(s), need "
                  "declaration + call(s) >= %d"
                  % (needle, text.count(needle), minimum))
-    # Version is always exactly two numbers (v0.2, never v0.2.0), in the
+    # Version is always exactly two numbers (v0.3, never v0.3.0), in the
     # installer default and the build.bat caller alike.
     version_re = re.compile(r"^\d+\.\d+(-smoke)?$")
     for where, pattern in [
@@ -1357,7 +1357,7 @@ def check_uninstall_completeness():
                 encoding="utf-8", errors="replace")):
             if not version_re.match(value):
                 fail("%s: version %r is not exactly two numbers "
-                     "(v0.2 form, optional -smoke)" % (where, value))
+                     "(v0.3 form, optional -smoke)" % (where, value))
 
 
 def check_unused_custom_messages():
@@ -1458,7 +1458,7 @@ def main():
         for problem in FAILURES:
             print(" -", problem)
         return 1
-    print("OK: installer.iss ISPP expansion (Lite/Offline x 0.2/0.2-smoke, "
+    print("OK: installer.iss ISPP expansion (Lite/Offline x 0.3/0.3-smoke, "
           "quoted-caller, defaults) + Pascal Script signature/type shape "
           "+ Delphi-construct ban (raise/Exception/...; negative and "
           "positive controls) + prefixed constants ({code:}/{%ENV}/"
