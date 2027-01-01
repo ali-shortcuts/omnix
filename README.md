@@ -39,8 +39,8 @@ You ask in plain language. OMNIX reads the relevant Office context, plans the wo
 
 | Installer | Size | Best for |
 | --- | ---: | --- |
-| **[OMNIX-Setup-0.4-Lite.exe](https://github.com/ali-shortcuts/omnix/releases/tag/v0.4)** | **See release page** | Most users with internet access |
-| **[OMNIX-Setup-0.4-Offline.exe](https://github.com/ali-shortcuts/omnix/releases/tag/v0.4)** | **See release page** | Offline or USB installation; everything bundled |
+| **[OMNIX-Setup-0.4-Lite.exe](https://github.com/ali-shortcuts/omnix/releases/tag/v0.4)** | **4,801,368 bytes (~4.8 MB)** | Most users with internet access |
+| **[OMNIX-Setup-0.4-Offline.exe](https://github.com/ali-shortcuts/omnix/releases/tag/v0.4)** | **46,450,775 bytes (~46.5 MB)** | Offline or USB installation; everything bundled |
 | `SHA256SUMS.txt` | — | Verify both installers |
 
 ### Install in four steps
