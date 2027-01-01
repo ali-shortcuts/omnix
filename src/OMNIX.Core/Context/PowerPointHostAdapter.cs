@@ -91,20 +91,65 @@ namespace OMNIX.Core.Context
 
         public void RevealOperation(string toolName, ToolArguments args, OfficeExecutionStage stage)
         {
+            // Lane B: PowerPoint reveals journaled nothing
+            // (only Excel live_follow existed); the exact
+            // slide/paragraph/shape target is now recorded.
+            try
+            {
+                Logging.RuntimeDiagnosticJournal.Event(
+                    "live_follow", toolName,
+                    stage.ToString().ToLowerInvariant(),
+                    null, null,
+                    "outcome=attempted" +
+                    Logging.RuntimeDiagnosticJournal
+                        .RevealTargetDetailFromGetter(
+                            key => args.Token(key)));
+            }
+            catch { }
             if (toolName == ToolNames.ExecuteOfficeCapability)
             {
                 try
                 {
-                    string capability = args.Get("capability", "");
-                    var nested = args.Token("args") as Newtonsoft.Json.Linq.JObject;
+                    // Execution lowercases the id; reveal must too.
+                    string capability = args.Get("capability", "")
+                        .Trim().ToLowerInvariant();
+                    // Args may arrive as a stringified JSON object
+                    // (weak models); Token-as-JObject read that as
+                    // no target at all, so the slide never moved.
+                    var nested = args.Token("args")
+                        as Newtonsoft.Json.Linq.JObject;
+                    if (nested == null)
+                        nested = OMNIX.Core.AiGateway.Http
+                            .ProviderProtocol.ParseObjectBounded(
+                                args.Get("args", "{}"));
                     int slideIndex = 0;
-                    if (nested != null && nested["slide"] != null) HostGuards.TryParseIntArg(nested["slide"].ToString(), out slideIndex);
+                    if (nested != null && nested["slide"] != null)
+                        HostGuards.TryParseIntArg(
+                            nested["slide"].ToString(), out slideIndex);
+                    else if (nested != null &&
+                        capability == "slide.add" &&
+                        nested["index"] != null)
+                        // slide.add names its position "index", not
+                        // "slide": the new slide was never shown.
+                        HostGuards.TryParseIntArg(
+                            nested["index"].ToString(), out slideIndex);
                     ActivateCapabilityRibbonTab(capability);
-                    if (slideIndex > 0 && _app.ActiveWindow != null && CapabilityArgs.ActivePresentation(_app) != null &&
-                        slideIndex <= CapabilityArgs.ActivePresentation(_app).Slides.Count)
+                    var pres = CapabilityArgs.ActivePresentation(_app);
+                    if (slideIndex > 0 && _app.ActiveWindow != null &&
+                        pres != null &&
+                        slideIndex <= pres.Slides.Count)
+                    {
                         _app.ActiveWindow.View.GotoSlide(slideIndex);
+                        // Select the actual shape being worked on
+                        // (index, name, or first of shapes[]), not
+                        // just its slide: follow-along must land on
+                        // the object, like Excel's cell selection.
+                        SelectRevealShape(
+                            pres.Slides[slideIndex], nested);
+                    }
                 }
                 catch { }
+                return;
             }
             ActivateRelevantRibbonTab(toolName);
             try
@@ -150,6 +195,52 @@ namespace OMNIX.Core.Context
             {
                 Logging.Logger.Error("ui", "PowerPoint visible execution target reveal failed", ex);
             }
+        }
+
+        // Presentation only: select the capability's shape target
+        // (shape = one-based index or exact name; shapes[] = first
+        // entry) so the user sees the object being changed. Any
+        // miss leaves the slide shown and never throws.
+        private static void SelectRevealShape(Ppt.Slide slide,
+            Newtonsoft.Json.Linq.JObject nested)
+        {
+            try
+            {
+                if (slide == null || nested == null) return;
+                var token = nested["shape"];
+                if (token == null)
+                {
+                    var many = nested["shapes"]
+                        as Newtonsoft.Json.Linq.JArray;
+                    if (many != null && many.Count > 0)
+                        token = many[0];
+                }
+                if (token == null) return;
+                int shapeIndex;
+                if (HostGuards.TryParseIntArg(
+                        token.ToString(), out shapeIndex))
+                {
+                    if (shapeIndex >= 1 &&
+                        shapeIndex <= slide.Shapes.Count)
+                        slide.Shapes[shapeIndex].Select(
+                            Office.MsoTriState.msoFalse);
+                    return;
+                }
+                string name = token.ToString().Trim();
+                if (name.Length == 0) return;
+                int limit = Math.Min(slide.Shapes.Count, 2000);
+                for (int i = 1; i <= limit; i++)
+                {
+                    var shape = slide.Shapes[i];
+                    if (string.Equals(shape.Name, name,
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        shape.Select(Office.MsoTriState.msoFalse);
+                        return;
+                    }
+                }
+            }
+            catch { }
         }
 
         public bool TryActivateRibbonTab(string tabIdMso, out string error)

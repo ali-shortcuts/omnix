@@ -36,7 +36,7 @@ namespace OMNIX.Core.Context
             Add(x,HostType.Excel,"view.gridlines","View","Show or hide gridlines in active window.","visible=true|false");
             Add(x,HostType.Excel,"view.headings","View","Show or hide row/column headings.","visible=true|false");
             Add(x,HostType.Excel,"view.zoom","View","Set active Excel window zoom.","percent=10..400");
-            Add(x,HostType.Excel,"range.fill_down","Formula","Fill top row formulas/values down through range.","sheet,address");
+            Add(x,HostType.Excel,"range.fill_down","Formula","Fill top row formulas/values down through range (items batches several ranges of one sheet in one stage).","sheet,address,items=[{address}]");
             Add(x,HostType.Excel,"range.fill_right","Formula","Fill left column formulas/values right through range.","sheet,address");
             Add(x,HostType.Excel,"range.copy","Editing","Copy source range to destination range in workbook.","sheet,address,destinationSheet,destinationAddress");
             Add(x,HostType.Excel,"range.copy_values","Editing","Copy only values to destination range.","sheet,address,destinationSheet,destinationAddress");
@@ -50,8 +50,8 @@ namespace OMNIX.Core.Context
             Add(x,HostType.Excel,"validation.decimal","Data Validation","Validate decimals between min/max.","sheet,address,min=0,max=100,ignoreBlank=true");
             Add(x,HostType.Excel,"validation.date","Data Validation","Validate Excel dates between ISO min/max.","sheet,address,min=2000-01-01,max=2100-01-01,ignoreBlank=true");
             Add(x,HostType.Excel,"conditional.clear","Conditional Formatting","Remove conditional formatting rules.","sheet,address");
-            Add(x,HostType.Excel,"conditional.cell_value","Conditional Formatting","Add cell-value comparison formatting.","sheet,address,operator=greaterThan|lessThan|equal,minOrValue=0,fillColor=#FFF2CC");
-            Add(x,HostType.Excel,"conditional.formula","Conditional Formatting","Add formula-based conditional formatting.","sheet,address,formula,fillColor=#FFF2CC");
+            Add(x,HostType.Excel,"conditional.cell_value","Conditional Formatting","Add cell-value comparison formatting (items=[{sheet,address,operator,minOrValue,fillColor}] batches many sheets in one stage).","sheet,address,operator=greaterThan|lessThan|equal,minOrValue=0,fillColor=#FFF2CC OR items=[{sheet,address,operator,minOrValue,fillColor}]");
+            Add(x,HostType.Excel,"conditional.formula","Conditional Formatting","Add formula-based conditional formatting (items=[{sheet,address,formula,fillColor}] batches many sheets in one stage).","sheet,address,formula,fillColor=#FFF2CC OR items=[{sheet,address,formula,fillColor}]");
             Add(x,HostType.Excel,"table.resize","Table","Resize a named Excel table.","sheet,name,address");
             Add(x,HostType.Excel,"table.style","Table","Set named Excel table style.","sheet,name,style");
             Add(x,HostType.Excel,"table.totals","Table","Show or hide table totals row.","sheet,name,visible=true|false");
@@ -203,7 +203,29 @@ namespace OMNIX.Core.Context
                 case "view.gridlines": if(app.ActiveWindow==null) throw new InvalidOperationException("No Excel window is active."); { bool v=CapabilityArgs.B(a,"visible",true); app.ActiveWindow.DisplayGridlines=v; if(app.ActiveWindow.DisplayGridlines!=v) throw new InvalidOperationException("view.gridlines read-back verification failed."); } return true;
                 case "view.headings": if(app.ActiveWindow==null) throw new InvalidOperationException("No Excel window is active."); { bool v=CapabilityArgs.B(a,"visible",true); app.ActiveWindow.DisplayHeadings=v; if(app.ActiveWindow.DisplayHeadings!=v) throw new InvalidOperationException("view.headings read-back verification failed."); } return true;
                 case "view.zoom": if(app.ActiveWindow==null) throw new InvalidOperationException("No Excel window is active."); { int p=CapabilityArgs.I(a,"percent",100,10,400); app.ActiveWindow.Zoom=p; if(Convert.ToInt32(app.ActiveWindow.Zoom)!=p) throw new InvalidOperationException("view.zoom read-back verification failed."); } return true;
-                case "range.fill_down": range().FillDown(); return true;
+                case "range.fill_down": {
+                    // Batched compiled fill: items are the
+                    // contiguous computed-column runs of one
+                    // sheet; each fills exactly as a standalone
+                    // range.fill_down. Validate all ranges
+                    // before the first fill.
+                    var fillItems=a["items"] as JArray;
+                    if(fillItems==null){ range().FillDown(); return true; }
+                    if(fillItems.Count<1||fillItems.Count>32) throw new ArgumentException("range.fill_down items must contain 1-32 ranges.");
+                    var fillRanges=new System.Collections.Generic.List<Excel.Range>();
+                    long fillCells=0;
+                    foreach(var token in fillItems)
+                    {
+                        var item=token as JObject;
+                        string ad=item==null?"":CapabilityArgs.RangeAddress(item);
+                        var r=sheet().Range[ad];
+                        if(r.Areas.Count!=1) throw new ArgumentException("Use one contiguous range per fill item.");
+                        fillCells+=Convert.ToInt64(r.Cells.CountLarge);
+                        if(fillCells>10000) throw new ArgumentException("range.fill_down batch exceeds 10,000 cells.");
+                        fillRanges.Add(r);
+                    }
+                    foreach(var r in fillRanges) r.FillDown();
+                    return true; }
                 case "range.fill_right": range().FillRight(); return true;
                 case "range.copy": {
                     var src=range(); string ds=CapabilityArgs.S(a,"destinationSheet",sheet().Name).Trim(); string da=HostGuards.NormalizeNumericText(CapabilityArgs.S(a,"destinationAddress","").Trim());

@@ -20,7 +20,7 @@ namespace OMNIX.Core.Context
     /// it afterward can allocate millions of cells and freeze Office, so all bulk reads first resize
     /// to the configured context budget.
     /// </summary>
-    public sealed class ExcelHostAdapter : IHostAdapter, IChangeReverter, IRequestScopeIdentityHost, IIndexedHostAdapter, IVisibleOfficeExecutionHost, IOfficeCapabilityHost, IOfficeRibbonHost, IOfficeAccessHost, Agent.IPlanVerificationHost, Agent.IPlanTargetInspectionHost, IStructuralLayoutHost, IDocumentSearchProvider
+    public sealed class ExcelHostAdapter : IHostAdapter, IChangeReverter, IRequestScopeIdentityHost, IIndexedHostAdapter, IVisibleOfficeExecutionHost, ILiveFollowDisplay, IOfficeCapabilityHost, IOfficeRibbonHost, IOfficeAccessHost, Agent.IPlanVerificationHost, Agent.IPlanTargetInspectionHost, IStructuralLayoutHost, IDocumentSearchProvider
     {
         private const int DisplayMaxColumns = 8;
         private const int FormulaCellCap = 60;
@@ -104,118 +104,342 @@ namespace OMNIX.Core.Context
         // Worksheets[name] throws DISP_E_BADINDEX for a not-yet-created
         // sheet (stage 1 reveal runs before create_data_table creates it);
         // reveal must quietly skip, never log a COM error (Ali bug file
-        // 2026-12-21: reveal BADINDEX on db-lists).
+        // 2026-12-21: reveal BADINDEX on db-lists). Direct lookup
+        // first (one COM call, Excel matches sheet names
+        // case-insensitively — same diet ExcelCheck already
+        // uses): enumerating every worksheet and reading each
+        // Name cost sheet-count COM calls on EVERY reveal and
+        // apply-path lookup, ~10 per stage on a fuel build.
+        // Only the missing-sheet COMException becomes null;
+        // a chart sheet of that name is not a worksheet.
         internal static Excel.Worksheet FindWorksheet(Excel.Workbook wb, string name)
         {
             if (wb == null || string.IsNullOrWhiteSpace(name)) return null;
-            foreach (object item in wb.Worksheets)
-            {
-                var ws = item as Excel.Worksheet;
-                if (ws != null && string.Equals(ws.Name, name,
-                        StringComparison.OrdinalIgnoreCase)) return ws;
-            }
-            return null;
-        }
-
-        public void RevealOperation(string toolName, ToolArguments args, OfficeExecutionStage stage)
-        {
-            if (toolName == ToolNames.ExecuteOfficeCapability)
-            {
-                try
-                {
-                    var nested = args.Token("args") as Newtonsoft.Json.Linq.JObject;
-                    string capability = args.Get("capability", "");
-                    string sheetName = nested != null && nested["sheet"] != null ? nested["sheet"].ToString() : "";
-                    string address = nested != null && nested["address"] != null ? nested["address"].ToString() : "";
-                    ActivateCapabilityRibbonTab(capability);
-                    Excel.Workbook capabilityWorkbook=null; try{capabilityWorkbook=_app.ActiveWorkbook;}catch{}
-                    if (capabilityWorkbook != null && !string.IsNullOrWhiteSpace(sheetName) &&
-                        FollowAlongAllows(sheetName, address))
-                    {
-                        var ws = FindWorksheet(capabilityWorkbook, sheetName);
-                        if (ws != null)
-                        {
-                            if (HostGuards.IsUnqualifiedRangeAddress(address)) ShowRange(ws.Range[address]);
-                            else ActivateSheetVisible(ws);
-                        }
-                    }
-                }
-                catch { }
-                return;
-            }
-            ActivateRelevantRibbonTab(toolName);
-            var wb = _app.ActiveWorkbook;
-            if (wb == null) return;
-
             try
             {
-                if (toolName == ToolNames.ReadDocumentSection)
-                {
-                    string sheetName = args.Get("sheet", "");
-                    if (string.IsNullOrWhiteSpace(sheetName)) return;
-                    var ws = FindWorksheet(wb, sheetName);
-                    if (ws == null) return;
-                    int row = args.Integer("row", 1, 1, 1048576);
-                    int col = args.Integer("column", 1, 1, 16384);
-                    int rows = args.Integer("rows", 10, 1, 100);
-                    int cols = args.Integer("columns", 8, 1, 32);
-                    ShowRange(((Excel.Range)ws.Cells[row, col]).Resize[rows, cols]);
-                    return;
-                }
+                return wb.Worksheets[name] as Excel.Worksheet;
+            }
+            catch (System.Runtime.InteropServices.COMException)
+            {
+                return null;
+            }
+        }
 
-                if (toolName == ToolNames.WriteToCell || toolName == ToolNames.InsertFormula ||
-                    toolName == ToolNames.HighlightRange || toolName == ToolNames.FormatRange)
+        /// <summary>Live follow-along (Ali 2026-12-31): activate
+        /// the real sheet, select/scroll the real cell range,
+        /// switch the real ribbon tab for the tool, show
+        /// tool · sheet!cell · ribbon in Excel's status bar, and
+        /// journal every decision (shown/throttled/skipped/failed)
+        /// so the bug file proves where OMNIX actually was.
+        /// Presentation only: never throws into execution.</summary>
+        public void RevealOperation(string toolName, ToolArguments args, OfficeExecutionStage stage)
+        {
+            string ribbon = "";
+            string sheetShown = "";
+            string cellShown = "";
+            string outcome = "skipped";
+            _gatedSheet = null;
+            _gatedAddress = null;
+            // Lane B: intended target from the arguments, so a
+            // throttled/skipped/failed reveal still journals
+            // where OMNIX meant to go (was: empty cell + hash).
+            string intendedSheet = "";
+            string intendedCell = "";
+            try
+            {
+                // Shared extractor (journal): nested object or
+                // stringified args, case-insensitive keys,
+                // top-level destination-style keys and
+                // qualified Sheet!A1. The local copy missed
+                // stringified/top-level targets, so exactly
+                // those throttled reveals journaled nothing.
+                Logging.RuntimeDiagnosticJournal
+                    .RevealSheetCellFromGetter(
+                        key => args.Token(key),
+                        out intendedSheet, out intendedCell);
+                if (intendedCell.Length == 0 &&
+                    toolName == ToolNames.ReadDocumentSection)
+                    intendedCell = Tools.LiveFollow.AddressFor(
+                        args.Integer("row", 1, 1, 1048576),
+                        args.Integer("column", 1, 1, 16384),
+                        args.Integer("rows", 10, 1, 100),
+                        args.Integer("columns", 8, 1, 32));
+            }
+            catch { }
+            try
+            {
+                if (toolName == ToolNames.ExecuteOfficeCapability)
                 {
-                    string sheetName = args.Get("sheet", "");
-                    var ws = string.IsNullOrWhiteSpace(sheetName)
-                        ? _app.ActiveSheet as Excel.Worksheet
-                        : FindWorksheet(wb, sheetName);
-                    string address = args.Get("address", args.Get("range", ""));
-                    if (ws != null && HostGuards.IsUnqualifiedRangeAddress(address) &&
-                        FollowAlongAllows(ws.Name, address))
-                        ShowRange(ws.Range[address]);
-                    return;
-                }
-
-                if (toolName == ToolNames.CreateDataTable && stage != OfficeExecutionStage.Inspect)
-                {
-                    string sheetName = args.Get("sheet", "");
-                    if (string.IsNullOrWhiteSpace(sheetName)) return;
-                    var ws = FindWorksheet(wb, sheetName);
-                    if (ws == null) return;
-                    if (!FollowAlongAllows(sheetName, "A1")) return;
-                    ActivateSheetVisible(ws);
-                    Excel.Range target = null;
-                    try
+                    string capability = args.Get("capability", "");
+                    // Same extraction as the intended target
+                    // above; running it twice per capability
+                    // reveal re-parsed stringified args and
+                    // re-scanned every key for nothing.
+                    string sheetName = intendedSheet;
+                    string address = intendedCell;
+                    Excel.Workbook capabilityWorkbook = null;
+                    try { capabilityWorkbook = _app.ActiveWorkbook; } catch { }
+                    if (capabilityWorkbook != null &&
+                        !string.IsNullOrWhiteSpace(sheetName))
                     {
-                        if (ws.ListObjects.Count > 0) target = ws.ListObjects[1].Range;
-                    }
-                    catch { }
-                    if (target == null) target = ws.UsedRange;
-                    if (target != null) ShowRange(target);
-                    return;
-                }
-
-                if (toolName == ToolNames.CaptureChartAsImage)
-                {
-                    string chartName = args.Get("chart", "");
-                    var ws = _app.ActiveSheet as Excel.Worksheet;
-                    if (ws == null) return;
-                    foreach (Excel.ChartObject chart in (Excel.ChartObjects)ws.ChartObjects())
-                    {
-                        if (string.IsNullOrWhiteSpace(chartName) ||
-                            string.Equals(chart.Name, chartName, StringComparison.OrdinalIgnoreCase))
+                        if (!FollowAlongAllows(sheetName, address))
+                            outcome = "throttled";
+                        else
                         {
-                            chart.Activate();
-                            return;
+                            var ws = FindWorksheet(capabilityWorkbook, sheetName);
+                            if (ws != null)
+                            {
+                                if (HostGuards.IsUnqualifiedRangeAddress(address))
+                                {
+                                    ShowRange(ws.Range[address]);
+                                    cellShown = address;
+                                }
+                                else ActivateSheetVisible(ws);
+                                // Sheet-only activation must not
+                                // journal the unselected address
+                                // as the cell shown.
+                                sheetShown = ws.Name;
+                                outcome = "shown";
+                            }
                         }
                     }
+                    // Ribbon LAST: selecting a table/chart makes Excel
+                    // switch to its contextual tab, overriding ours.
+                    ribbon = ActivateCapabilityRibbonTab(capability,
+                        outcome == "throttled");
+                }
+                else
+                {
+                    var wb = _app.ActiveWorkbook;
+                    if (wb != null)
+                    {
+                        if (toolName == ToolNames.ReadDocumentSection)
+                        {
+                            string sheetName = args.Get("sheet", "");
+                            // Gate from arguments alone first: a
+                            // throttled duplicate must not pay
+                            // worksheet enumeration + Range COM.
+                            int row = args.Integer("row", 1, 1, 1048576);
+                            int col = args.Integer("column", 1, 1, 16384);
+                            int rows = args.Integer("rows", 10, 1, 100);
+                            int cols = args.Integer("columns", 8, 1, 32);
+                            string address = Tools.LiveFollow.AddressFor(
+                                row, col, rows, cols);
+                            if (string.IsNullOrWhiteSpace(sheetName))
+                            {
+                                // No named sheet: nothing to show.
+                            }
+                            else if (!FollowAlongAllows(sheetName,
+                                    address))
+                                outcome = "throttled";
+                            else
+                            {
+                                var ws = FindWorksheet(wb, sheetName);
+                                if (ws != null)
+                                {
+                                    var range = ((Excel.Range)
+                                        ws.Cells[row, col])
+                                        .Resize[rows, cols];
+                                    ShowRange(range);
+                                    sheetShown = ws.Name;
+                                    cellShown = address;
+                                    outcome = "shown";
+                                }
+                            }
+                        }
+                        else if (toolName == ToolNames.CreateDataTable &&
+                            stage != OfficeExecutionStage.Inspect)
+                        {
+                            string sheetName = args.Get("sheet", "");
+                            // Gate before worksheet enumeration:
+                            // throttled duplicates pay no COM.
+                            if (string.IsNullOrWhiteSpace(sheetName))
+                            {
+                            }
+                            else if (!FollowAlongAllows(sheetName, "A1"))
+                                outcome = "throttled";
+                            else
+                            {
+                                var ws = FindWorksheet(wb, sheetName);
+                                if (ws != null)
+                                {
+                                    ActivateSheetVisible(ws);
+                                    Excel.Range target = null;
+                                    try
+                                    {
+                                        if (ws.ListObjects.Count > 0)
+                                            target = ws.ListObjects[1].Range;
+                                    }
+                                    catch { }
+                                    if (target == null) target = ws.UsedRange;
+                                    if (target != null)
+                                    {
+                                        ShowRange(target);
+                                        cellShown =
+                                            target.Address[false, false];
+                                    }
+                                    sheetShown = ws.Name;
+                                    outcome = "shown";
+                                }
+                            }
+                        }
+                        else if (toolName == ToolNames.CaptureChartAsImage)
+                        {
+                            string chartName = args.Get("chart", "");
+                            var ws = _app.ActiveSheet as Excel.Worksheet;
+                            if (ws != null)
+                            {
+                                foreach (Excel.ChartObject chart in
+                                    (Excel.ChartObjects)ws.ChartObjects())
+                                {
+                                    if (string.IsNullOrWhiteSpace(chartName) ||
+                                        string.Equals(chart.Name, chartName,
+                                            StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        if (!FollowAlongAllows(
+                                                ws.Name, chart.Name))
+                                            outcome = "throttled";
+                                        else
+                                        {
+                                            chart.Activate();
+                                            sheetShown = ws.Name;
+                                            cellShown = chart.Name;
+                                            outcome = "shown";
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        else
+                        {
+                            // Every other tool carrying a real
+                            // sheet+address target (write/formula/
+                            // format/highlight and staged-build
+                            // stage calls merged by RevealCall):
+                            // show exactly that sheet and cell.
+                            string sheetName = args.Get("sheet", "");
+                            string address = args.Get("address",
+                                args.Get("range", ""));
+                            bool hasAddress = HostGuards
+                                .IsUnqualifiedRangeAddress(address);
+                            if (!string.IsNullOrWhiteSpace(sheetName))
+                            {
+                                // Gate from arguments alone: a
+                                // throttled duplicate pays no
+                                // worksheet enumeration (each
+                                // sheet name is a COM call).
+                                if (!FollowAlongAllows(sheetName,
+                                        hasAddress ? address : "A1"))
+                                    outcome = "throttled";
+                                else
+                                {
+                                    var ws = FindWorksheet(wb,
+                                        sheetName);
+                                    if (ws != null && hasAddress)
+                                    {
+                                        ShowRange(ws.Range[address]);
+                                        sheetShown = ws.Name;
+                                        cellShown = address;
+                                        outcome = "shown";
+                                    }
+                                    else if (ws != null)
+                                    {
+                                        ActivateSheetVisible(ws);
+                                        sheetShown = ws.Name;
+                                        outcome = "shown";
+                                    }
+                                }
+                            }
+                            else if (hasAddress)
+                            {
+                                var ws = _app.ActiveSheet
+                                    as Excel.Worksheet;
+                                if (ws != null)
+                                {
+                                    if (!FollowAlongAllows(ws.Name,
+                                            address))
+                                        outcome = "throttled";
+                                    else
+                                    {
+                                        ShowRange(ws.Range[address]);
+                                        sheetShown = ws.Name;
+                                        cellShown = address;
+                                        outcome = "shown";
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // Ribbon LAST (selection first): Excel's
+                    // contextual tab must not override the tool
+                    // being shown; capture for status/journal.
+                    ribbon = ActivateRelevantRibbonTab(toolName,
+                        outcome == "throttled");
                 }
             }
             catch (Exception ex)
             {
-                Logging.Logger.Error("ui", "Excel visible execution target reveal failed", ex);
+                outcome = "failed";
+                Logging.Logger.Error("ui",
+                    "Excel live follow-along reveal failed for " +
+                    toolName, ex);
             }
+            // Display on Excel itself + journal the exact decision.
+            if (outcome == "shown")
+            {
+                try
+                {
+                    string status = Tools.LiveFollow.StatusText(
+                        toolName, sheetShown, cellShown, ribbon);
+                    if (status.Length > 0) _app.StatusBar = status;
+                }
+                catch { }
+            }
+            ForgetGatedRevealIfNotShown(outcome);
+            try
+            {
+                Logging.RuntimeDiagnosticJournal.Event(
+                    "live_follow", toolName,
+                    stage.ToString().ToLowerInvariant(), null, null,
+                    Logging.RuntimeDiagnosticJournal
+                        .LiveFollowDetail(outcome, ribbon,
+                            sheetShown, cellShown,
+                            SheetHash(sheetShown.Length > 0
+                                ? sheetShown : intendedSheet),
+                            intendedSheet, intendedCell));
+            }
+            catch { }
+        }
+
+        // Single-entry cache: consecutive stages reveal the same
+        // sheet, and the hash ran per reveal (shown + throttled).
+        private string _sheetHashName;
+        private string _sheetHashValue;
+
+        private string SheetHash(string sheet)
+        {
+            if (string.IsNullOrEmpty(sheet)) return "";
+            if (sheet == _sheetHashName) return _sheetHashValue;
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            {
+                byte[] h = sha.ComputeHash(
+                    System.Text.Encoding.UTF8.GetBytes(sheet));
+                var sb = new StringBuilder();
+                for (int i = 0; i < 8; i++)
+                    sb.Append(h[i].ToString("x2",
+                        System.Globalization.CultureInfo.InvariantCulture));
+                _sheetHashName = sheet;
+                _sheetHashValue = sb.ToString();
+                return _sheetHashValue;
+            }
+        }
+
+        /// <summary>Request end: hand Excel's status bar back.</summary>
+        public void ClearLiveFollow()
+        {
+            try { _app.StatusBar = false; } catch { }
+            _followAlong.Reset();
         }
 
         public bool TryActivateRibbonTab(string tabIdMso, out string error)
@@ -234,7 +458,8 @@ namespace OMNIX.Core.Context
             catch (Exception ex) { error = ex.Message; return false; }
         }
 
-        private void ActivateCapabilityRibbonTab(string capability)
+        private string ActivateCapabilityRibbonTab(string capability,
+            bool dedupeIfSame = false)
         {
             // Exact tab from the governed map (wired control's tab), not a
             // prefix guess: e.g. Excel sort.range -> Data, Word
@@ -242,11 +467,20 @@ namespace OMNIX.Core.Context
             // Transitions.
             string tab = OfficeRibbonMap.TabIdMsoForCapability(
                 HostType.Excel, capability);
-            string ignored;
-            if (tab.Length > 0) TryActivateRibbonTab(tab, out ignored);
+            if (tab.Length == 0) return "";
+            // Throttled reveal showed nothing new; re-activating
+            // the same tab only fights a tab the user picked.
+            if (dedupeIfSame && tab == _lastRibbonTab) return tab;
+            string error;
+            if (TryActivateRibbonTab(tab, out error)) return tab;
+            Logging.Logger.Error("ui",
+                "Excel ribbon tab activation failed: " + tab +
+                " (" + error + ")", null);
+            return "";
         }
 
-        private void ActivateRelevantRibbonTab(string toolName)
+        private string ActivateRelevantRibbonTab(string toolName,
+            bool dedupeIfSame = false)
         {
             string tab = null;
             switch (toolName)
@@ -263,22 +497,55 @@ namespace OMNIX.Core.Context
                 case ToolNames.ReadSelection:
                 case ToolNames.CaptureCurrentViewAsImage: tab = "TabHome"; break;
             }
-            if (tab == null || _ribbonUi == null) return;
-            if (string.Equals(tab, _lastRibbonTab,
-                    StringComparison.Ordinal)) return;
+            if (tab == null || _ribbonUi == null) return "";
+            // Shown reveals never dedupe: _lastRibbonTab goes stale
+            // when the user or Excel (contextual tab) changes the
+            // visible tab, and selection may have switched it.
+            // A throttled reveal changed no selection, so the
+            // same tab needs no re-activation COM call.
+            if (dedupeIfSame && tab == _lastRibbonTab) return tab;
             try
             {
                 _ribbonUi.ActivateTabMso(tab);
                 _lastRibbonTab = tab;
+                return tab;
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Logging.Logger.Error("ui",
+                    "Excel ribbon tab activation failed: " + tab, ex);
+                return "";
+            }
         }
+
+        private string _gatedSheet;
+        private string _gatedAddress;
 
         private bool FollowAlongAllows(string sheet, string address)
         {
             long now = System.Diagnostics.Stopwatch.GetTimestamp() *
                 1000 / System.Diagnostics.Stopwatch.Frequency;
-            return _followAlong.ShouldReveal(sheet, address, now);
+            bool allowed =
+                _followAlong.ShouldReveal(sheet, address, now);
+            if (allowed)
+            {
+                _gatedSheet = sheet;
+                _gatedAddress = address;
+            }
+            return allowed;
+        }
+
+        // The gate recorded the target before COM ran; a
+        // skipped/failed reveal (sheet not created yet) must
+        // not suppress the retry for the duplicate window.
+        private void ForgetGatedRevealIfNotShown(string outcome)
+        {
+            if (_gatedSheet == null) return;
+            if (outcome != "shown")
+                _followAlong.Forget(_gatedSheet,
+                    _gatedAddress);
+            _gatedSheet = null;
+            _gatedAddress = null;
         }
 
         /// <summary>Activate a sheet so the user SEES it: follow-along
@@ -315,7 +582,9 @@ namespace OMNIX.Core.Context
                 // Goto scrolls the range into view; Select shows
                 // exactly what this stage is working on.
                 _app.Goto(range, true);
-                range.Select();
+                // Anchor cell only: selecting a huge future extent
+                // hides which cell is being worked on.
+                ((Excel.Range)range.Cells[1, 1]).Select();
             }
             catch
             {
@@ -1229,6 +1498,106 @@ namespace OMNIX.Core.Context
             ExcelChangeSnapshot.StampSheetContentHashes(_app, snapshot);
         }
 
+        /// <summary>Database-build batch mode (312s build): one
+        /// ScreenUpdating/EnableEvents/Calculation switch for the
+        /// WHOLE staged build instead of Excel repainting,
+        /// recalculating every SUMIFS chain and firing events
+        /// after every per-column stage. Follow-along still shows
+        /// each stage: RevealOperation toggles ScreenUpdating on
+        /// for the activation moment and back off (see
+        /// ActivateSheetVisible/ShowRange), so the user sees the
+        /// sheet/range being worked on without per-cell flicker.
+        /// Calculation goes manual; the executor calls
+        /// CalculateNow before functional verification and before
+        /// the final pass, so verified values are real. Dispose
+        /// restores the user's exact prior settings (a user who
+        /// had manual calculation keeps manual), in an order that
+        /// never leaves events off or the screen frozen, even on
+        /// Stop/failure. Nested begins are counted, not stacked.</summary>
+        private int _batchDepth;
+        private bool _batchUpdating = true;
+        private bool _batchEvents = true;
+        private Excel.XlCalculation _batchCalculation =
+            Excel.XlCalculation.xlCalculationAutomatic;
+
+        internal IDisposable BeginDatabaseBatch()
+        {
+            if (_batchDepth++ > 0)
+                return new DatabaseBatchScope(this);
+            try { _batchUpdating = _app.ScreenUpdating; } catch { }
+            try { _batchEvents = _app.EnableEvents; } catch { }
+            try { _batchCalculation = _app.Calculation; } catch { }
+            try { _app.ScreenUpdating = false; } catch { }
+            try { _app.EnableEvents = false; } catch { }
+            try
+            {
+                _app.Calculation =
+                    Excel.XlCalculation.xlCalculationManual;
+            }
+            catch { }
+            // Journaling must never throw past here: depth is
+            // already incremented and settings already switched,
+            // so an escaping exception would leak batch mode
+            // (screen frozen, events off) with no scope to
+            // dispose.
+            try
+            {
+                Logging.RuntimeDiagnosticJournal.Event(
+                    "database_apply", Tools.ToolNames.BuildDatabase,
+                    "batch_mode_on", null, null,
+                    "screenUpdating=false;enableEvents=false;" +
+                    "calculation=manual;priorCalculation=" +
+                    _batchCalculation);
+            }
+            catch { }
+            return new DatabaseBatchScope(this);
+        }
+
+        /// <summary>Recalculate now (batch mode is manual): called
+        /// before functional-stage verification and the final
+        /// pass so totals/summary values read back are computed,
+        /// not stale zeros.</summary>
+        internal void CalculateNow()
+        {
+            try { _app.Calculate(); } catch { }
+        }
+
+        private void EndDatabaseBatch()
+        {
+            if (--_batchDepth > 0) return;
+            _batchDepth = 0;
+            // Events first (a restore-triggered recalc must not
+            // run with events still suppressed), then calculation
+            // (restoring automatic recalculates once, with the
+            // finished workbook), screen last so the user sees
+            // the final state paint once.
+            try { _app.EnableEvents = _batchEvents; } catch { }
+            try { _app.Calculation = _batchCalculation; } catch { }
+            try { _app.ScreenUpdating = _batchUpdating; } catch { }
+            try
+            {
+                Logging.RuntimeDiagnosticJournal.Event(
+                    "database_apply", Tools.ToolNames.BuildDatabase,
+                    "batch_mode_off", null, null,
+                    "screenUpdating=" + _batchUpdating +
+                    ";enableEvents=" + _batchEvents +
+                    ";calculation=" + _batchCalculation);
+            }
+            catch { }
+        }
+
+        private sealed class DatabaseBatchScope : IDisposable
+        {
+            private ExcelHostAdapter _owner;
+            public DatabaseBatchScope(ExcelHostAdapter owner)
+            { _owner = owner; }
+            public void Dispose()
+            {
+                var owner = _owner; _owner = null;
+                if (owner != null) owner.EndDatabaseBatch();
+            }
+        }
+
         internal void RegisterPendingRange(JournalSnapshot snapshot,
             string argumentsJson)
         {
@@ -1490,6 +1859,14 @@ namespace OMNIX.Core.Context
         public static WritePreview Prepare(ExcelHostAdapter adapter, string toolName, string argumentsJson)
         {
             var args = ToolArguments.Parse(argumentsJson);
+            // Batched compiled stages: format_range ranges /
+            // insert_formula cells apply many single-range writes
+            // in one stage. Every item is validated exactly as a
+            // standalone write before confirmation.
+            var batchItems = BatchItems(toolName, args);
+            if (batchItems != null)
+                return PrepareBatch(adapter, toolName, args,
+                    batchItems, argumentsJson);
             string address = NormalizeAddress(args.Get("address", args.Get("range", "")));
             var ws = RequireWorksheet(adapter, toolName, args.Get("sheet", ""));
             Excel.Range target = ResolveAndValidateTarget(adapter, ws, toolName, address, args);
@@ -1548,10 +1925,16 @@ namespace OMNIX.Core.Context
             }
             else
             {
-                after = target.Address[false, false] + " (" + GetCellCount(target) + " cells) will be highlighted yellow.";
+                string highlightColor = args.Get("color",
+                    args.Get("fillColor",
+                        args.Get("backgroundColor", "")));
+                string colorEn = string.IsNullOrWhiteSpace(
+                        highlightColor)
+                    ? "yellow" : highlightColor.Trim();
+                after = target.Address[false, false] + " (" + GetCellCount(target) + " cells) will be highlighted " + colorEn + ".";
                 afterFa = target.Address[false, false] + " (" +
                     Localization.BidiText.LocalizeDigits(GetCellCount(target).ToString(), true) +
-                    " خانه) زرد برجسته خواهد شد.";
+                    " خانه) با رنگ " + colorEn + " برجسته خواهد شد.";
             }
 
             return new WritePreview
@@ -1612,6 +1995,12 @@ namespace OMNIX.Core.Context
         public static void ApplyWrite(ExcelHostAdapter adapter, string toolName, string argumentsJson)
         {
             var args = ToolArguments.Parse(argumentsJson);
+            var batchItems = BatchItems(toolName, args);
+            if (batchItems != null)
+            {
+                ApplyBatch(adapter, toolName, args, batchItems);
+                return;
+            }
             string address = NormalizeAddress(args.Get("address", args.Get("range", "")));
             var ws = RequireWorksheet(adapter, toolName, args.Get("sheet", ""));
             Excel.Range target = ResolveAndValidateTarget(adapter, ws, toolName, address, args);
@@ -1639,7 +2028,22 @@ namespace OMNIX.Core.Context
                         throw new InvalidOperationException("Excel did not accept this cell as a formula. Inspect the target cell before retrying.");
                     break;
                 case ToolNames.HighlightRange:
-                    target.Interior.Color = 0x3BEBFF;
+                    // Requested color (canonical #RRGGBB from
+                    // schema) or the default yellow; a named
+                    // color previously passed schema as an
+                    // ignored extra and highlighted yellow
+                    // whatever the model asked for.
+                    string highlightColor = args.Get("color",
+                        args.Get("fillColor",
+                            args.Get("backgroundColor", "")));
+                    target.Interior.Color =
+                        string.IsNullOrWhiteSpace(
+                            highlightColor)
+                            ? 0x3BEBFF
+                            : System.Drawing.ColorTranslator
+                                .ToOle(System.Drawing
+                                    .ColorTranslator.FromHtml(
+                                        highlightColor.Trim()));
                     break;
                 case ToolNames.FormatRange:
                     ApplyFormatting(target, args);
@@ -1648,6 +2052,242 @@ namespace OMNIX.Core.Context
                     throw new OmnixException(ErrorCode.CORE_ERROR, "Unknown Excel write tool: " + toolName, "", "");
             }
             Logging.Logger.Install("Excel write tool applied: " + toolName + " -> " + target.Address[false, false]);
+        }
+
+        /// <summary>Batched items for format_range (ranges) and
+        /// insert_formula/write_to_cell (cells), or null for a
+        /// standalone write. Bounded: a batch is one approved
+        /// mutation, so item count and total cells stay capped
+        /// exactly like the single-range path.</summary>
+        private static System.Collections.Generic.List<Newtonsoft.Json.Linq.JObject>
+            BatchItems(string toolName, ToolArguments args)
+        {
+            string key = toolName == ToolNames.FormatRange ? "ranges"
+                : toolName == ToolNames.InsertFormula ||
+                  toolName == ToolNames.WriteToCell ? "cells"
+                : null;
+            if (key == null) return null;
+            var array = args.Token(key) as Newtonsoft.Json.Linq.JArray;
+            if (array == null) return null;
+            if (array.Count < 1 || array.Count > 32)
+                throw new OmnixException(ErrorCode.CORE_ERROR,
+                    toolName + " " + key + " must contain 1-32 items.",
+                    toolName + " batch size=" + array.Count + ".",
+                    "Split the batch into smaller explicit writes.");
+            var items = new System.Collections.Generic.List<
+                Newtonsoft.Json.Linq.JObject>();
+            foreach (var token in array)
+            {
+                var item = token as Newtonsoft.Json.Linq.JObject;
+                if (item == null)
+                    throw new OmnixException(ErrorCode.CORE_ERROR,
+                        toolName + " " + key + " items must be objects.",
+                        toolName + " batch item is not an object.",
+                        "Use {address, ...} objects per item.");
+                items.Add(item);
+            }
+            return items;
+        }
+
+        private static WritePreview PrepareBatch(
+            ExcelHostAdapter adapter, string toolName,
+            ToolArguments args,
+            System.Collections.Generic.List<Newtonsoft.Json.Linq.JObject> items,
+            string argumentsJson)
+        {
+            // Items may name their own sheet (cycle13
+            // cross-sheet header design): each item is
+            // validated on ITS sheet, never silently
+            // retargeted to the top-level sheet. Items
+            // without a sheet keep the top-level sheet
+            // exactly as before.
+            string topSheet = args.Get("sheet", "");
+            var sheetCache = new System.Collections.Generic
+                .Dictionary<string, Excel.Worksheet>(
+                    System.StringComparer.OrdinalIgnoreCase);
+            System.Func<string, Excel.Worksheet> sheetFor =
+                name =>
+                {
+                    Excel.Worksheet found;
+                    if (!sheetCache.TryGetValue(name ?? "",
+                            out found))
+                    {
+                        found = RequireWorksheet(adapter,
+                            toolName, name);
+                        sheetCache[name ?? ""] = found;
+                    }
+                    return found;
+                };
+            var ws = sheetFor(topSheet);
+            long totalCells = 0;
+            string firstAddress = null;
+            string firstSheet = null;
+            var sheetsSeen = new System.Collections.Generic
+                .List<string>();
+            foreach (var item in items)
+            {
+                var itemArgs = ToolArguments.FromObject(item);
+                string itemSheet = itemArgs.Get("sheet",
+                    topSheet);
+                var itemWs = sheetFor(itemSheet);
+                string itemAddress = NormalizeAddress(
+                    itemArgs.Get("address", ""));
+                var target = ResolveAndValidateTarget(adapter,
+                    itemWs, toolName, itemAddress, itemArgs);
+                if (firstAddress == null)
+                {
+                    firstAddress = target.Address[false, false];
+                    firstSheet = itemWs.Name;
+                }
+                if (!sheetsSeen.Contains(itemWs.Name))
+                    sheetsSeen.Add(itemWs.Name);
+                totalCells += GetCellCount(target);
+                if (totalCells > MaxFormatCells)
+                    throw new OmnixException(ErrorCode.CORE_ERROR,
+                        toolName + " batch is too large for one " +
+                        "AI-approved mutation.",
+                        "Requested " + totalCells + " cells; limit=" +
+                        MaxFormatCells + ".",
+                        "Use a smaller batch and approve it separately.");
+            }
+            ws = sheetFor(firstSheet);
+            // Name every sheet in the confirmation summary:
+            // a cross-sheet batch must not hide later sheets
+            // behind the first target (validation.batch
+            // preview does the same).
+            string summary = items.Count + " batched " + toolName +
+                " item(s) on " + (sheetsSeen.Count > 1
+                    ? sheetsSeen.Count + " sheets (" +
+                      string.Join(", ", sheetsSeen) + ")"
+                    : "sheet " + ws.Name) + " (" + totalCells +
+                " cells, first " + firstSheet + "!" +
+                firstAddress + ")";
+            return new WritePreview
+            {
+                ToolName = toolName,
+                Title = "Excel — " + ws.Name + " — " + toolName,
+                SummaryEn = summary,
+                SummaryFa = summary,
+                DetailsEn = "Before: existing sheet content.\n" +
+                    "After — exact changes:\n" + summary,
+                DetailsFa = "قبل: محتوای موجود کاربرگ.\n" +
+                    "بعد — تغییرات دقیق:\n" + summary,
+                Before = "Sheet " + ws.Name,
+                After = summary,
+                ArgumentsJson = argumentsJson,
+                TargetLabel = Agent.Database.CellCitation
+                    .FormatSheetRange(ws.Name, firstAddress, false),
+                Citations = new System.Collections.Generic.List<
+                    Agent.Database.CellCitation>
+                {
+                    new Agent.Database.CellCitation
+                    {
+                        Sheet = ws.Name,
+                        Address = firstAddress,
+                        Label = toolName,
+                        Kind = Agent.Database.CitationKind
+                            .GeneralTarget
+                    }
+                },
+                // A multi-range batch cannot be captured by the
+                // single-range snapshot: mark truncated so Reject
+                // reports honestly instead of restoring one item
+                // and claiming success. Build rollback deletes
+                // the build's own sheets, which covers compiled
+                // batches exactly.
+                JournalSnapshot = new JournalSnapshot
+                {
+                    Kind = JournalRevertKind.ExcelRange,
+                    Sheet = ws.Name,
+                    Address = firstAddress,
+                    Truncated = true
+                }
+            };
+        }
+
+        private static void ApplyBatch(
+            ExcelHostAdapter adapter, string toolName,
+            ToolArguments args,
+            System.Collections.Generic.List<Newtonsoft.Json.Linq.JObject> items)
+        {
+            // Per-item sheet as in PrepareBatch (cycle13):
+            // a cross-sheet header chunk paints each item
+            // on its own sheet.
+            string topSheet = args.Get("sheet", "");
+            var sheetCache = new System.Collections.Generic
+                .Dictionary<string, Excel.Worksheet>(
+                    System.StringComparer.OrdinalIgnoreCase);
+            System.Func<string, Excel.Worksheet> sheetFor =
+                name =>
+                {
+                    Excel.Worksheet found;
+                    if (!sheetCache.TryGetValue(name ?? "",
+                            out found))
+                    {
+                        found = RequireWorksheet(adapter,
+                            toolName, name);
+                        sheetCache[name ?? ""] = found;
+                    }
+                    return found;
+                };
+            var ws = sheetFor(topSheet);
+            // Validate every item before the first write: a bad
+            // item late in the batch must not leave earlier items
+            // applied under a failed stage.
+            var targets = new System.Collections.Generic.List<
+                System.Tuple<Excel.Range, ToolArguments>>();
+            long totalCells = 0;
+            var sheetsSeen = new System.Collections.Generic
+                .HashSet<string>(
+                    System.StringComparer.OrdinalIgnoreCase);
+            foreach (var item in items)
+            {
+                var itemArgs = ToolArguments.FromObject(item);
+                var itemWs = sheetFor(itemArgs.Get("sheet",
+                    topSheet));
+                sheetsSeen.Add(itemWs.Name);
+                string itemAddress = NormalizeAddress(
+                    itemArgs.Get("address", ""));
+                var target = ResolveAndValidateTarget(adapter,
+                    itemWs, toolName, itemAddress, itemArgs);
+                totalCells += GetCellCount(target);
+                if (totalCells > MaxFormatCells)
+                    throw new OmnixException(ErrorCode.CORE_ERROR,
+                        toolName + " batch is too large for one " +
+                        "AI-approved mutation.",
+                        "Requested " + totalCells + " cells; limit=" +
+                        MaxFormatCells + ".",
+                        "Use a smaller batch and approve it separately.");
+                targets.Add(System.Tuple.Create(target, itemArgs));
+            }
+            foreach (var pair in targets)
+            {
+                var target = pair.Item1;
+                var itemArgs = pair.Item2;
+                if (toolName == ToolNames.FormatRange)
+                    ApplyFormatting(target, itemArgs);
+                else if (itemArgs.Token("formula") != null)
+                {
+                    ResetStaleTextFormat(target);
+                    target.Formula = OMNIX.Core.Security
+                        .OfficeWriteSafety.ValidateExcelFormula(
+                            itemArgs.Get("formula", ""));
+                    if (!Convert.ToBoolean(target.HasFormula))
+                        throw new InvalidOperationException(
+                            "Excel did not accept this cell as a " +
+                            "formula. Inspect the target cell " +
+                            "before retrying.");
+                }
+                else
+                    ApplyTypedCellValue(target,
+                        itemArgs.Token("value"));
+            }
+            Logging.Logger.Install("Excel write tool applied: " +
+                toolName + " batch x" + targets.Count + " -> " +
+                (sheetsSeen.Count > 1
+                    ? sheetsSeen.Count + " sheets (first " +
+                      ws.Name + ")"
+                    : ws.Name));
         }
 
         private static Excel.Worksheet RequireWorksheet(ExcelHostAdapter adapter, string toolName, string sheet)
@@ -1926,23 +2566,30 @@ namespace OMNIX.Core.Context
         {
             ValidateFormattingArgs(args);
 
+            // One Font object for the whole item: target.Font is a
+            // COM round trip, and a batched format stage applies
+            // up to 12 items × ~6 font properties per sheet.
+            Excel.Font font = null;
+            Func<Excel.Font> getFont = () =>
+                font ?? (font = target.Font);
+
             string fontName = args.Get("fontName", "");
-            if (!string.IsNullOrWhiteSpace(fontName)) target.Font.Name = fontName;
+            if (!string.IsNullOrWhiteSpace(fontName)) getFont().Name = fontName;
 
             string fontSize = args.Get("fontSize", "");
             if (!string.IsNullOrWhiteSpace(fontSize))
-                target.Font.Size = double.Parse(fontSize, System.Globalization.CultureInfo.InvariantCulture);
+                getFont().Size = double.Parse(fontSize, System.Globalization.CultureInfo.InvariantCulture);
 
             bool value;
-            if (bool.TryParse(args.Get("bold", ""), out value)) target.Font.Bold = value;
-            if (bool.TryParse(args.Get("italic", ""), out value)) target.Font.Italic = value;
+            if (bool.TryParse(args.Get("bold", ""), out value)) getFont().Bold = value;
+            if (bool.TryParse(args.Get("italic", ""), out value)) getFont().Italic = value;
             if (bool.TryParse(args.Get("underline", ""), out value))
-                target.Font.Underline = value ? Excel.XlUnderlineStyle.xlUnderlineStyleSingle : Excel.XlUnderlineStyle.xlUnderlineStyleNone;
+                getFont().Underline = value ? Excel.XlUnderlineStyle.xlUnderlineStyleSingle : Excel.XlUnderlineStyle.xlUnderlineStyleNone;
             if (bool.TryParse(args.Get("wrapText", ""), out value)) target.WrapText = value;
 
             string fontColor = args.Get("fontColor", "");
             if (!string.IsNullOrWhiteSpace(fontColor))
-                target.Font.Color = System.Drawing.ColorTranslator.ToOle(System.Drawing.ColorTranslator.FromHtml(fontColor));
+                getFont().Color = System.Drawing.ColorTranslator.ToOle(System.Drawing.ColorTranslator.FromHtml(fontColor));
             string fillColor = args.Get("fillColor", "");
             if (!string.IsNullOrWhiteSpace(fillColor))
                 target.Interior.Color = System.Drawing.ColorTranslator.ToOle(System.Drawing.ColorTranslator.FromHtml(fillColor));
@@ -1970,12 +2617,17 @@ namespace OMNIX.Core.Context
             else if (v == "bottom") target.VerticalAlignment = Excel.XlVAlign.xlVAlignBottom;
 
             string border = args.Get("border", "").Trim().ToLowerInvariant();
-            if (border == "none")
-                target.Borders.LineStyle = Excel.XlLineStyle.xlLineStyleNone;
-            else if (border == "thin")
+            if (border == "none" || border == "thin")
             {
-                target.Borders.LineStyle = Excel.XlLineStyle.xlContinuous;
-                target.Borders.Weight = Excel.XlBorderWeight.xlThin;
+                // One Borders object (was fetched per property).
+                var borders = target.Borders;
+                if (border == "none")
+                    borders.LineStyle = Excel.XlLineStyle.xlLineStyleNone;
+                else
+                {
+                    borders.LineStyle = Excel.XlLineStyle.xlContinuous;
+                    borders.Weight = Excel.XlBorderWeight.xlThin;
+                }
             }
 
             if (bool.TryParse(args.Get("autofitColumns", ""), out value) && value) target.Columns.AutoFit();

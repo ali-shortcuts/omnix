@@ -600,6 +600,445 @@ namespace OMNIX.Core.Logging
 
         /// <summary>Cosmetic PageSetup failure: exact property/stage/
         /// sheet/range/HRESULT/root cause, warning only; callers continue.</summary>
+        /// <summary>Exact reveal target detail for office_reveal /
+        /// database_stage events. Ali's v0.3 log carried only
+        /// ribbon=Home + an opaque hash, so where OMNIX actually
+        /// clicked was undiagnosable from the file. Sheet/address
+        /// are structure (already logged by page-setup
+        /// particles), never cell values; separators/newlines
+        /// are stripped so a sheet name cannot forge fields.</summary>
+        public static string RevealTargetDetail(
+            string sheet, string address)
+        {
+            string s = CleanDetailToken(sheet);
+            string a = CleanDetailToken(address);
+            if (s.Length == 0 && a.Length == 0) return "";
+            return (s.Length > 0 ? ";sheet=" + s : "") +
+                (a.Length > 0 ? ";address=" + a : "");
+        }
+
+        private static string CleanDetailToken(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return "";
+            var sb = new StringBuilder();
+            foreach (char c in value.Trim())
+            {
+                if (c == ';' || c == '=' || c == '\r' ||
+                    c == '\n' || c == '\t') continue;
+                sb.Append(c);
+                if (sb.Length >= 80) break;
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>Batched-stage journal detail: item count
+        /// AND every item's exact sheet!address. Count + the
+        /// first sheet alone (cycle9) left a failed item on
+        /// sheet 7 of a print/guard batch undiagnosable from
+        /// the database_stage particle — the full args ride
+        /// action_result, but its 16k head+tail cap cuts
+        /// middle items exactly when guard formulas are long.
+        /// Structure only, separator-stripped like
+        /// RevealTargetDetail (comma too: it is the target
+        /// list separator), bounded so the 900-char detail
+        /// cap keeps the tail fields; overflow is marked
+        /// +more, never silent.</summary>
+        public static string StageItemsDetail(JObject stageArgs)
+        {
+            try
+            {
+                var nested = stageArgs == null ? null
+                    : stageArgs["args"] as JObject;
+                // items (capability batches), ranges
+                // (format_range) and cells (insert_formula /
+                // write_to_cell) are the three batched-stage
+                // shapes; ranges/cells journaled no targets
+                // at all (cycle13), so a failed header item
+                // on sheet 7 was undiagnosable from the
+                // database_stage particle.
+                JArray items = null;
+                foreach (string arrayKey in new[]
+                    { "items", "ranges", "cells" })
+                {
+                    items = (nested == null ? null
+                            : nested[arrayKey] as JArray) ??
+                        (stageArgs == null ? null
+                            : stageArgs[arrayKey] as JArray);
+                    if (items != null) break;
+                }
+                if (items == null) return "";
+                string topSheet = nested == null ? null
+                    : (string)nested["sheet"];
+                if (string.IsNullOrEmpty(topSheet) &&
+                    stageArgs != null)
+                    topSheet = (string)stageArgs["sheet"];
+                var targets = new StringBuilder();
+                foreach (var token in items)
+                {
+                    var item = token as JObject;
+                    if (item == null) continue;
+                    string sheet = (string)item["sheet"];
+                    if (string.IsNullOrEmpty(sheet))
+                        sheet = topSheet;
+                    string address = (string)item["address"];
+                    if (string.IsNullOrEmpty(sheet) &&
+                        string.IsNullOrEmpty(address))
+                        continue;
+                    string target =
+                        CleanDetailToken(sheet)
+                            .Replace(",", "") +
+                        (string.IsNullOrEmpty(address) ? ""
+                            : "!" + CleanDetailToken(address)
+                                .Replace(",", ""));
+                    if (targets.Length > 0 &&
+                        targets.Length + target.Length + 1 > 600)
+                    {
+                        targets.Append(",+more");
+                        break;
+                    }
+                    if (targets.Length > 0) targets.Append(',');
+                    targets.Append(target);
+                }
+                return ";items=" + items.Count +
+                    (targets.Length == 0 ? ""
+                        : ";targets=" + targets.ToString());
+            }
+            catch { return ""; }
+        }
+
+        /// <summary>Exact reveal target from one tool call's
+        /// arguments (lane B): the top-level sheet/address read
+        /// missed every execute_office_capability call (target
+        /// nested under args, sometimes stringified JSON),
+        /// qualified Sheet!A1 addresses, destination/formulaCell
+        /// style keys, and every Word/PowerPoint target
+        /// (slide/paragraph/shape/index) — office_reveal fell
+        /// back to ribbon=Home + hash, Ali's v0.3 complaint.
+        /// Structure only, separator-stripped like
+        /// RevealTargetDetail; never cell/paragraph text.</summary>
+        public static string RevealTargetDetailFromArgs(
+            JObject args)
+        {
+            if (args == null) return "";
+            return RevealTargetDetailFromGetter(
+                key => RevealArgToken(args, key));
+        }
+
+        public static string RevealTargetDetailFromGetter(
+            Func<string, JToken> get)
+        {
+            if (get == null) return "";
+            try
+            {
+                Func<string, string> pick = RevealPicker(get);
+                var sb = new StringBuilder();
+                string capability = pick("capability");
+                if (capability.Length > 0)
+                    sb.Append(";capability=")
+                      .Append(CleanDetailToken(capability));
+                string sheet, address;
+                RevealSheetCell(pick, out sheet, out address);
+                sb.Append(RevealTargetDetail(sheet, address));
+                foreach (string key in new[]
+                    { "slide", "paragraph", "shape",
+                      "index", "story", "row", "column",
+                      "chart", "table" })
+                {
+                    string value = pick(key);
+                    if (value.Length > 0)
+                        sb.Append(';').Append(key).Append('=')
+                          .Append(CleanDetailToken(value));
+                }
+                return sb.ToString();
+            }
+            catch { return ""; }
+        }
+
+        /// <summary>Exact sheet/cell a tool call intends to
+        /// touch, from top-level or nested (object or
+        /// stringified) capability args, case-insensitive keys.
+        /// Shared by the journal detail and the Excel host's
+        /// intended-target journaling: the host's own copy
+        /// missed stringified args and every top-level
+        /// destination-style key, so a throttled reveal of
+        /// exactly those calls journaled no intended target.
+        /// A qualified Sheet!A1 qualifier wins over a separate
+        /// sheet argument (the address is the exact target;
+        /// pairing sheet X with a cell qualified to sheet Y
+        /// claimed a location OMNIX never went to), and
+        /// quoted sheet names unescape '' to '.</summary>
+        public static void RevealSheetCellFromGetter(
+            Func<string, JToken> get,
+            out string sheet, out string address)
+        {
+            sheet = "";
+            address = "";
+            if (get == null) return;
+            try
+            {
+                RevealSheetCell(RevealPicker(get),
+                    out sheet, out address);
+            }
+            catch { sheet = ""; address = ""; }
+        }
+
+        private static Func<string, string> RevealPicker(
+            Func<string, JToken> get)
+        {
+            JObject nested = null;
+            JToken nestedToken = null;
+            foreach (string wrapper in new[]
+                { "args", "tool_input", "input", "parameters",
+                  "kwargs", "toolArgs", "functionArgs",
+                  "arguments", "params", "payload" })
+            {
+                nestedToken = get(wrapper);
+                if (nestedToken != null) break;
+            }
+            if (nestedToken != null &&
+                nestedToken.Type == JTokenType.Object)
+                nested = (JObject)nestedToken;
+            else if (nestedToken != null &&
+                nestedToken.Type == JTokenType.String)
+            {
+                try
+                {
+                    nested = JObject.Parse(
+                        (string)nestedToken);
+                }
+                catch { nested = null; }
+            }
+            return key =>
+            {
+                string[] aliases = key == "sheet"
+                    ? new[] { "sheet", "sheetName", "worksheet" }
+                    : key == "address"
+                    ? new[] { "address", "cellAddress",
+                              "rangeAddress", "cell" }
+                    : new[] { key };
+                foreach (string alias in aliases)
+                {
+                    string top = RevealScalar(get(alias));
+                    if (top.Length > 0) return top;
+                    if (nested != null)
+                    {
+                        string inner = RevealScalar(
+                            RevealArgToken(nested, alias));
+                        if (inner.Length > 0) return inner;
+                    }
+                }
+                // Batched writes carry the target only inside
+                // the first item (format_range ranges,
+                // insert_formula/write_to_cell cells,
+                // validation.batch items): a model batched
+                // call journaled ribbon + hash with no cell,
+                // exactly Ali's v0.3 complaint, while compiled
+                // stages were covered by RevealAddress. The
+                // first item is where the batch starts; its
+                // sheet/address are structure, never values.
+                if (key == "sheet" || key == "address")
+                {
+                    foreach (string arrayKey in new[]
+                        { "cells", "ranges", "items" })
+                    {
+                        JToken arrayToken = get(arrayKey);
+                        if (arrayToken == null && nested != null)
+                            arrayToken = RevealArgToken(
+                                nested, arrayKey);
+                        var array = arrayToken as JArray;
+                        if (array == null) continue;
+                        foreach (JToken entry in array)
+                        {
+                            var item = entry as JObject;
+                            if (item == null) continue;
+                            foreach (string alias in aliases)
+                            {
+                                string value = RevealScalar(
+                                    RevealArgToken(item, alias));
+                                if (value.Length > 0)
+                                    return value;
+                            }
+                            break;
+                        }
+                    }
+                }
+                return "";
+            };
+        }
+
+        private static void RevealSheetCell(
+            Func<string, string> pick,
+            out string sheet, out string address)
+        {
+            sheet = pick("sheet");
+            address = "";
+            foreach (string key in new[]
+                { "address", "range" })
+            {
+                address = pick(key);
+                if (address.Length > 0) break;
+            }
+            if (address.Length == 0)
+            {
+                // Destination-style keys are only sometimes
+                // addresses: capability "target" is a script
+                // choice (latin/persian/arabic), validation
+                // "source" is a list of user values. Treating
+                // either as a cell journaled address=latin /
+                // the list text as the reveal target. Accept
+                // a fallback key only when the value is
+                // address-shaped.
+                foreach (string key in new[]
+                    { "destination", "formulaCell",
+                      "changingCell", "anchor", "source",
+                      "target" })
+                {
+                    string candidate = pick(key);
+                    if (IsRevealAddressLike(candidate))
+                    {
+                        address = candidate;
+                        break;
+                    }
+                }
+            }
+            // Sheet!A4:Sheet!I4: drop the repeated qualifier
+            // after the colon before splitting sheet/address.
+            int colonBang = address.IndexOf(":",
+                StringComparison.Ordinal);
+            if (colonBang > 0)
+            {
+                int secondBang = address.IndexOf('!',
+                    colonBang);
+                if (secondBang > colonBang)
+                    address = address.Substring(0,
+                        colonBang + 1) +
+                        address.Substring(secondBang + 1);
+            }
+            int bang = address.IndexOf('!');
+            if (bang > 0)
+            {
+                string qualifier =
+                    address.Substring(0, bang).Trim();
+                if (qualifier.Length >= 2 &&
+                    qualifier[0] == '\'' &&
+                    qualifier[qualifier.Length - 1] == '\'')
+                    qualifier = qualifier.Substring(1,
+                        qualifier.Length - 2)
+                        .Replace("''", "'");
+                // External-workbook qualifier [Book]Sheet:
+                // the sheet is what follows the bracket.
+                int bracket = qualifier.LastIndexOf(']');
+                if (bracket >= 0 &&
+                    bracket + 1 < qualifier.Length)
+                    qualifier =
+                        qualifier.Substring(bracket + 1);
+                if (qualifier.Length > 0) sheet = qualifier;
+                address = address.Substring(bang + 1);
+            }
+        }
+
+        // A1 / $A$1 / A1:F9 / A:F / 1:3, optionally
+        // Sheet!-qualified. Deliberately narrow: a named
+        // range in a fallback key is skipped rather than
+        // risk journaling a non-address value as a cell.
+        internal static bool IsRevealAddressLike(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return false;
+            string v = value.Trim();
+            int bang = v.LastIndexOf('!');
+            if (bang >= 0) v = v.Substring(bang + 1);
+            if (v.StartsWith("=", StringComparison.Ordinal))
+                v = v.Substring(1);
+            string[] parts = v.Split(':');
+            if (parts.Length < 1 || parts.Length > 2)
+                return false;
+            foreach (string part in parts)
+                if (!IsRevealCellPart(part)) return false;
+            return true;
+        }
+
+        private static bool IsRevealCellPart(string part)
+        {
+            if (string.IsNullOrEmpty(part)) return false;
+            int i = 0;
+            if (i < part.Length && part[i] == '$') i++;
+            int letters = 0;
+            while (i < part.Length &&
+                   ((part[i] >= 'A' && part[i] <= 'Z') ||
+                    (part[i] >= 'a' && part[i] <= 'z')))
+            { i++; letters++; }
+            if (letters > 3) return false;
+            if (i < part.Length && part[i] == '$') i++;
+            int digits = 0;
+            while (i < part.Length && part[i] >= '0' &&
+                   part[i] <= '9')
+            { i++; digits++; }
+            if (i != part.Length) return false;
+            // Cell (letters+digits), whole column (letters)
+            // or whole row (digits); never empty.
+            return letters + digits > 0 &&
+                !(letters == 0 && digits == 0);
+        }
+
+        private static JToken RevealArgToken(
+            JObject obj, string key)
+        {
+            if (obj == null) return null;
+            JToken exact = obj[key];
+            if (exact != null) return exact;
+            foreach (JProperty prop in obj.Properties())
+                if (string.Equals(prop.Name, key,
+                        StringComparison.OrdinalIgnoreCase))
+                    return prop.Value;
+            return null;
+        }
+
+        private static string RevealScalar(JToken token)
+        {
+            if (token == null ||
+                token.Type == JTokenType.Null ||
+                token.Type == JTokenType.Object ||
+                token.Type == JTokenType.Array)
+                return "";
+            return token.ToString().Trim();
+        }
+
+        /// <summary>Live-follow journal detail (lane B): exact
+        /// sheet/cell shown plus the intended target when the
+        /// reveal was throttled/skipped/failed. The old detail
+        /// carried only a sheet hash and, for anything not
+        /// shown, an empty cell — where OMNIX meant to go was
+        /// undiagnosable from the file Ali sends.</summary>
+        public static string LiveFollowDetail(string outcome,
+            string ribbonTab, string sheet, string address,
+            string sheetHash, string intendedSheet,
+            string intendedAddress)
+        {
+            var sb = new StringBuilder();
+            sb.Append("outcome=")
+              .Append(CleanDetailToken(outcome));
+            string ribbon = CleanDetailToken(ribbonTab);
+            if (ribbon.Length > 0)
+                sb.Append(";ribbon=").Append(ribbon);
+            string shownSheet = CleanDetailToken(sheet);
+            string shownCell = CleanDetailToken(address);
+            if (shownSheet.Length > 0)
+                sb.Append(";sheet=").Append(shownSheet);
+            if (shownCell.Length > 0)
+                sb.Append(";cell=").Append(shownCell);
+            string hash = CleanDetailToken(sheetHash);
+            if (hash.Length > 0)
+                sb.Append(";sheetHash=").Append(hash);
+            string wantSheet = CleanDetailToken(intendedSheet);
+            string wantCell = CleanDetailToken(intendedAddress);
+            if (wantSheet.Length > 0 &&
+                wantSheet != shownSheet)
+                sb.Append(";intendedSheet=").Append(wantSheet);
+            if (wantCell.Length > 0 && wantCell != shownCell)
+                sb.Append(";intendedCell=").Append(wantCell);
+            return sb.ToString();
+        }
+
         public static void PageSetupWarning(string tool, string stage,
             string sheet, string range, string property, string value,
             Exception exception)
@@ -968,31 +1407,14 @@ namespace OMNIX.Core.Logging
         }
 
         // Redact one rich field exactly like the main text:
-        // bound with secret headroom, export redaction, unsafe
-        // unicode removal, honest truncation.
+        // shared BugMonitor head+tail truncation + redaction, so
+        // journal, spool and mirror store identical text.
         private static string RedactRichField(string text,
             int maxChars, out bool truncated)
         {
-            long headroom = LogRedactor.KnownSecretHeadroom;
-            string window = text.Length <= maxChars + headroom
-                ? text
-                : text.Substring(0,
-                    (int)(maxChars + headroom));
-            string redacted = BugMonitor
-                .RemoveUnsafeUnicode(
-                    LogRedactor.RemoveChars(
-                        LogRedactor.RedactForExport(
-                            window), '\0'));
-            truncated = text.Length > maxChars ||
-                redacted.Length > maxChars;
-            string recorded = redacted.Length > maxChars
-                ? redacted.Substring(0, maxChars) : redacted;
-            if (recorded.Length > 0 &&
-                char.IsHighSurrogate(
-                    recorded[recorded.Length - 1]))
-                recorded = recorded.Substring(0,
-                    recorded.Length - 1);
-            return recorded;
+            truncated = false;
+            return BugMonitor.RedactRichText(
+                text, ref truncated, maxChars);
         }
 
         private static void WriteRichEventLocked(string eventName,
@@ -1043,32 +1465,13 @@ namespace OMNIX.Core.Logging
                         : "outcome");
                 string why = SafeTokenMeasured(rawWhy, 80,
                     out whyChars);
-                // Bound before redaction (headroom for a secret
-                // straddling the cut) and flag truncation from the
-                // ORIGINAL length: redaction shrinking a >max text
-                // under max used to claim the full text was kept.
-                long headroom = LogRedactor.KnownSecretHeadroom;
-                string window = text.Length <= maxChars + headroom
-                    ? text
-                    : text.Substring(0, (int)(maxChars + headroom));
-                // mon2207d26: mirror RedactRichText also
-                // drops bidi/lone-surrogate controls;
-                // journal kept them, so stored text and
-                // recordedChars disagreed (and the jsonl
-                // carried display-spoofing controls).
-                string redacted = BugMonitor
-                    .RemoveUnsafeUnicode(
-                        LogRedactor.RemoveChars(
-                            LogRedactor.RedactForExport(
-                                window), '\0'));
-                bool truncated = text.Length > maxChars ||
-                    redacted.Length > maxChars;
-                string recorded = redacted.Length > maxChars
-                    ? redacted.Substring(0, maxChars) : redacted;
-                if (recorded.Length > 0 &&
-                    char.IsHighSurrogate(recorded[recorded.Length - 1]))
-                    recorded = recorded.Substring(0,
-                        recorded.Length - 1);
+                // Shared head+tail truncation + redaction: the
+                // current user turn at a prompt's tail and a tool
+                // result's final error line survive the cap; the
+                // mirror re-redacts this stored text unchanged.
+                bool truncated = false;
+                string recorded = BugMonitor.RedactRichText(
+                    text, ref truncated, maxChars);
                 // mon2207d26: one summary string for
                 // journal and mirror (mirror summary
                 // lacked the truncated marker).
@@ -2255,7 +2658,15 @@ namespace OMNIX.Core.Logging
             "auditWarnings", "auditInfos",
             "dualDisagreements", "findingsPersisted",
             "findingsQueued", "skippedAreas",
-            "snapshotPersisted", "snapshotQueued"
+            "snapshotPersisted", "snapshotQueued",
+            // Lane B: reveal/live-follow target particles
+            // were detail-only, so the export could not
+            // surface where OMNIX actually went (sheet was
+            // promoted, cell/slide/paragraph were not).
+            "cell", "intendedSheet", "intendedCell",
+            "slide", "paragraph", "shape", "index",
+            "story", "row", "column", "chart", "table",
+            "ribbon", "sheetHash"
         };
 
         internal static bool IsNumericField(string field)

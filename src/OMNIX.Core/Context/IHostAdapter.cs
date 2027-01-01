@@ -68,6 +68,15 @@ namespace OMNIX.Core.Context
         string CapabilitySummary { get; }
     }
 
+    /// <summary>Live follow-along display owned by the host
+    /// (Excel status bar: tool · sheet!cell · ribbon while OMNIX
+    /// works). Cleared at request end so no stale OMNIX line
+    /// survives into the user's own work.</summary>
+    public interface ILiveFollowDisplay
+    {
+        void ClearLiveFollow();
+    }
+
     /// <summary>
     /// Real layout metrics for the no-vision structural check
     /// (VisualLoop.StructuralCheck): column widths/row heights/merged

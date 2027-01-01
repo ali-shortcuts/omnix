@@ -306,12 +306,26 @@ namespace OMNIX.Core.Logging
                     dropped += queuedDropped - merged;
                     byReason["shadow_queue_cap"] = queuedDropped;
                 }
-                while (events.Count > EffectiveMaxEvents)
+                // One-pass trim: session end drops the cap
+                // 50000 -> 5000, and RemoveAt(0) per victim
+                // was O(n^2) (~1.2B moves at 50k) on the
+                // caller's thread — EndBuildSession flushed
+                // the shadow synchronously, so finishing a
+                // big build hung the pane in the trim.
+                int excess = events.Count -
+                    EffectiveMaxEvents;
+                if (excess > 0)
                 {
-                    events.RemoveAt(0);
-                    dropped++;
+                    var kept = new List<JToken>();
+                    for (int i = excess; i < events.Count; i++)
+                        kept.Add(events[i]);
+                    events.RemoveAll();
+                    foreach (JToken ev in kept)
+                        events.Add(ev);
+                    dropped += excess;
                     byReason["shadow_event_cap"] =
-                        SafeInt(byReason["shadow_event_cap"], 0) + 1;
+                        SafeInt(byReason["shadow_event_cap"], 0) +
+                        excess;
                 }
                 doc["droppedEvents"] = dropped;
                 doc["corruptRecoveries"] = _corruptRecoveries;
@@ -387,7 +401,7 @@ namespace OMNIX.Core.Logging
                 ["schema"] = SchemaVersion,
                 ["kind"] = "omnix-shadow-monitor",
                 ["app"] = "OMNIX",
-                ["appVersion"] = "v0.3",
+                ["appVersion"] = "v0.4",
                 ["createdUtc"] = BugMonitor.FormatUtc(now),
                 ["updatedUtc"] = BugMonitor.FormatUtc(now),
                 ["privacy"] = "Shadow copy of the bug monitor. " +

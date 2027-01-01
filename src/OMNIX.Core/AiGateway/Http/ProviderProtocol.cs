@@ -37,6 +37,28 @@ namespace OMNIX.Core.AiGateway.Http
         public const string MalformedNativeToolArguments =
             "__MALFORMED_NATIVE_TOOL_ARGUMENTS__";
 
+        /// <summary>Canonical text-transport envelope, appended to
+        /// the system prompt whenever a turn runs WITHOUT native
+        /// functions (capability evidence, forced repair, or a
+        /// provider rejecting native schemas mid-turn). The base
+        /// prompt states both transports conditionally, but a weak
+        /// model cannot be trusted to notice the functions vanished
+        /// and switch formats by itself — it kept emitting native
+        /// function syntax / bare args as text. This tail notice is
+        /// the single unambiguous instruction for such a turn and
+        /// must stay byte-identical everywhere it is used.</summary>
+        public const string TextTransportNotice =
+            "\nTOOL TRANSPORT THIS TURN: no native functions are " +
+            "offered. To call a tool, reply with ONLY one fenced " +
+            "block and no prose:\n```omnix_tool\n" +
+            "{\"tool\":\"<tool name>\",\"args\":{...}}\n```\n" +
+            "Replace <tool name> and ... with real values; args " +
+            "is one JSON object, double-quoted keys/strings, no " +
+            "placeholders. Shorthand like name {a,b} elsewhere " +
+            "means that tool's args only: put it inside \"args\", " +
+            "never send it bare, and never use a dotted " +
+            "capability id as the tool name.";
+
         /// <summary>
         /// Parses one provider JSON object with a hard nesting cap. A plain
         /// JObject.Parse on a hostile/malformed endpoint body (megabytes of
@@ -3670,7 +3692,7 @@ namespace OMNIX.Core.AiGateway.Http
                 }
             }
             bool toolContext =
-                System.Text.RegularExpressions.Regex.IsMatch(text,
+                OMNIX.Core.Util.RegexGuard.IsMatch(text,
                     @"\b(tools?|functions?)\b",
                     System.Text.RegularExpressions.RegexOptions.IgnoreCase);
             if (!toolContext) return false;
@@ -3684,7 +3706,7 @@ namespace OMNIX.Core.AiGateway.Http
             // temperature" / "context length exceeded" in another
             // clause must not earn the resend.
             foreach (System.Text.RegularExpressions.Match match in
-                System.Text.RegularExpressions.Regex.Matches(text,
+                OMNIX.Core.Util.RegexGuard.MatchList(text,
                     @"\b(tools?|functions?)\b",
                     System.Text.RegularExpressions.RegexOptions.IgnoreCase))
             {
@@ -7756,7 +7778,7 @@ namespace OMNIX.Core.AiGateway.Http
             // 2 minutes", "wait 45 seconds"): the provider's
             // explicit instruction in message text.
             foreach (System.Text.RegularExpressions.Match proseMatch in
-                System.Text.RegularExpressions.Regex.Matches(text,
+                OMNIX.Core.Util.RegexGuard.MatchList(text,
                     @"\b(?:retry|try again|wait|come back)\b[^0-9]{0,24}?(\d+(?:\.\d+)?)\s*(ms|milliseconds?|seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\b",
                     System.Text.RegularExpressions.RegexOptions.IgnoreCase))
             {
@@ -9337,7 +9359,7 @@ namespace OMNIX.Core.AiGateway.Http
                     out date) &&
                 // asctime exact shape (day may be space-padded).
                 !DateTimeOffset.TryParseExact(
-                    System.Text.RegularExpressions.Regex.Replace(
+                    OMNIX.Core.Util.RegexGuard.Replace(
                         datePart, "\\s+", " "),
                     new[] { "ddd MMM d HH:mm:ss yyyy",
                             "ddd MMM dd HH:mm:ss yyyy" },

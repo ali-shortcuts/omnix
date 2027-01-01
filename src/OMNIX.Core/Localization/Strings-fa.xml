@@ -267,10 +267,13 @@
     <sys:String x:Key="S.Settings.SaveFailed">ذخیرهٔ تنظیمات ناموفق بود؛ دوباره کوشش کنید.</sys:String>
     <sys:String x:Key="S.Settings.ChangedElsewhere">تنظیمات در پنجرهٔ دیگری از آفیس تغییر کرد. صفحه تازه شد؛ لطفاً بررسی و دوباره ذخیره کنید.</sys:String>
     <sys:String x:Key="S.Chat.ImportTooLarge">فایل متنی خیلی بزرگ است؛ آن را به فایل‌های کوچک‌تر تقسیم کنید.</sys:String>
-    <sys:String x:Key="S.Chat.ImportTooLong">متن ترکیبی از ۶۵٬۵۳۶ نویسه بیشتر است؛ چیزی حذف نشد.</sys:String>
     <sys:String x:Key="S.Chat.ImportUnreadable">این فایل متنی خوانده نشد؛ از متن UTF-8 استفاده کنید.</sys:String>
-    <sys:String x:Key="S.Chat.MessageTooLong">پیام از ۶۵٬۵۳۶ نویسه بیشتر است؛ پیش‌نویس‌تان حفظ شد، آن را تقسیم کنید.</sys:String>
-    <sys:String x:Key="S.Chat.PasteTruncated">متن چسبانده‌شده بریده شد: {0} نویسهٔ بیشتر از سقف ۶۵٬۵۳۶ افزوده نشد.</sys:String>
+    <sys:String x:Key="S.Chat.MessageTooLong">پیام حتی به‌صورت پیوست هم خیلی بلند است؛ پیش‌نویس‌تان حفظ شد، آن را تقسیم کنید.</sys:String>
+    <sys:String x:Key="S.Chat.PasteTruncated">متن بلند به‌جای پر کردن کادر، به‌صورت فایل متنی پیوست شد؛ {0} نویسه داخل کادر نیامد.</sys:String>
+    <sys:String x:Key="S.Chat.AttachedTextFile">پرامپت بلند به‌صورت {0} پیوست شد ({1} نویسه). یک دستور کوتاه بنویسید یا فقط ارسال را بزنید.</sys:String>
+    <sys:String x:Key="S.Chat.AttachmentTooLarge">این متن از سقف پیوست ۱٬۰۰۰٬۰۰۰ نویسه بیشتر است؛ آن را تقسیم کنید، چیزی بریده نشد.</sys:String>
+    <sys:String x:Key="S.Chat.AttachmentFailed">ذخیرهٔ پرامپت بلند به‌صورت فایل متنی نشد؛ پیش‌نویس‌تان حفظ شد.</sys:String>
+    <sys:String x:Key="S.A11y.RemoveTextFile">حذف فایل متنی پیوست‌شده</sys:String>
     <sys:String x:Key="S.Chat.CopyFailed">کپی گفت‌وگو ناموفق بود؛ دوباره کوشش کنید.</sys:String>
     <sys:String x:Key="S.Chat.NoCaptureView">نمای قابل‌عکس‌برداری از Office در دسترس نیست.</sys:String>
     <sys:String x:Key="S.Chat.CaptureFailed">عکس‌برداری ناموفق بود</sys:String>
@@ -392,7 +395,6 @@
     <sys:String x:Key="S.Settings.ModelState.PaymentRequired">پرداخت/اعتبار لازم است</sys:String>
     <sys:String x:Key="S.Settings.ModelState.Cancelled">متوقف شد</sys:String>
     <sys:String x:Key="S.Preview.Badge">پیش‌نمایش</sys:String>
-    <sys:String x:Key="S.Preview.Note">پیش‌نمایش — OMNIX هنوز در حال رشد است و ممکن است تغییر کند.</sys:String>
     <sys:String x:Key="S.Chat.EmptyTitle">OMNIX چطور می‌تواند کمک کند؟</sys:String>
     <sys:String x:Key="S.Update.Menu">بررسی به‌روزرسانی</sys:String>
     <sys:String x:Key="S.Update.Badge">به‌روزرسانی {0}</sys:String>

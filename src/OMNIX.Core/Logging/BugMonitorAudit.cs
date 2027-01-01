@@ -53,8 +53,8 @@ namespace OMNIX.Core.Logging
 
         // Capability surface baselines (registry totals, v0.2):
         // a drop below these means a surface silently vanished.
-        public const int ExcelCapabilityBaseline = 161;
-        public const int WordCapabilityBaseline = 83;
+        public const int ExcelCapabilityBaseline = 163;
+        public const int WordCapabilityBaseline = 84;
         public const int PowerPointCapabilityBaseline = 79;
         // Skill slice budget (SkillSelector.DefaultMaxChars): packs
         // whose instructions exceed it are slice-truncated at load.
@@ -612,7 +612,7 @@ namespace OMNIX.Core.Logging
                 ["startedUtc"] = BugMonitor.FormatUtc(startedUtc),
                 ["durationMs"] = (long)((Stopwatch.GetTimestamp() -
                     startedTicks) * 1000.0 / Stopwatch.Frequency),
-                ["appVersion"] = "v0.3",
+                ["appVersion"] = "v0.4",
                 // Skipped areas mean the audit is incomplete, not
                 // passed: "pass" requires every area to have run.
                 ["overall"] = errors > 0 ? "fail"
@@ -2597,12 +2597,12 @@ namespace OMNIX.Core.Logging
         {
             try
             {
-                if (v != null && (v.Major != 0 || v.Minor != 2))
+                if (v != null && (v.Major != 0 || v.Minor != 4))
                     Add(findings, "warning", "version", "version.assembly_mismatch",
-                        "نسخهٔ داخلی برنامه با v0.3 یکی نیست؛ نصب ناقص یا مخلوط است.",
-                        "Internal assembly version does not match v0.3; install may be mixed.",
-                        Evidence("assemblyVersion", v.ToString(2), "expected", "0.3"),
-                        "نصاب v0.3 را دوباره اجرا کنید.", "Re-run the v0.3 installer.");
+                        "نسخهٔ داخلی برنامه با v0.4 یکی نیست؛ نصب ناقص یا مخلوط است.",
+                        "Internal assembly version does not match v0.4; install may be mixed.",
+                        Evidence("assemblyVersion", v.ToString(2), "expected", "0.4"),
+                        "نصاب v0.4 را دوباره اجرا کنید.", "Re-run the v0.4 installer.");
             }
             catch { }
         }
@@ -2741,8 +2741,8 @@ namespace OMNIX.Core.Logging
                         "ثبت تکراری را حذف کنید.", "Remove the duplicate registration.");
                 else
                     // Only the first registration counts toward the
-                    // baseline: duplicates must not satisfy it (161
-                    // copies of one id are one capability, not 161).
+                    // baseline: duplicates must not satisfy it (162
+                    // copies of one id are one capability, not 162).
                     counts[host] = (counts.ContainsKey(host) ? counts[host] : 0) + 1;
                 if (string.IsNullOrWhiteSpace(row[2]) || string.IsNullOrWhiteSpace(row[3]) ||
                     string.IsNullOrWhiteSpace(row[4]))

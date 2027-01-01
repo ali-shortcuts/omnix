@@ -1868,6 +1868,50 @@ namespace OMNIX.Core.Context
                                : Excel.XlSummaryColumn.xlSummaryOnLeft), id);
                     return true;
                 }
+                case "page.setup":
+                {
+                    // Whole print setup once, guarded per property
+                    // (database ds-print stage). FitToPagesTall
+                    // failing alone warns in the monitor and does
+                    // not fail the stage; other failures surface.
+                    var print = new JObject();
+                    if (ExcelCapabilityPlan.Has(a, "orientation"))
+                        print["orientation"] =
+                            ExcelCapabilityPlan.S(a, "orientation", "");
+                    if (ExcelCapabilityPlan.Has(a, "fitWide"))
+                        print["fitToPagesWide"] =
+                            ExcelCapabilityPlan.I(a, "fitWide", 1, 0, 10);
+                    if (ExcelCapabilityPlan.Has(a, "fitTall"))
+                        print["fitToPagesTall"] =
+                            ExcelCapabilityPlan.I(a, "fitTall", 0, 0, 100);
+                    // Fit needs both axes in the shared applier;
+                    // a lone axis keeps the other at its default.
+                    if (print["fitToPagesWide"] != null &&
+                        print["fitToPagesTall"] == null)
+                        print["fitToPagesTall"] = 0;
+                    if (print["fitToPagesTall"] != null &&
+                        print["fitToPagesWide"] == null)
+                        print["fitToPagesWide"] = 1;
+                    if (ExcelCapabilityPlan.Has(a, "repeatRows"))
+                        print["repeatRows"] =
+                            ExcelCapabilityPlan.S(a, "repeatRows", "");
+                    if (ExcelCapabilityPlan.Has(a, "footer"))
+                        print["footer"] =
+                            ExcelCapabilityPlan.S(a, "footer", "");
+                    if (ExcelCapabilityPlan.Has(a, "gridlines"))
+                        print["gridlines"] =
+                            ExcelCapabilityPlan.B(a, "gridlines", false);
+                    var failed = Tools.ExcelTableBuilder.ApplyPrintSetup(
+                        sheet(), print, null,
+                        "execute_office_capability", "page_setup");
+                    var hard = failed.FindAll(f =>
+                        f != "FitToPagesTall");
+                    if (hard.Count > 0)
+                        throw new InvalidOperationException(
+                            "page.setup failed for: " +
+                            string.Join(", ", hard.ToArray()));
+                    return true;
+                }
                 case "page.scale":
                 {
                     if (!CapabilityArgs.Has(a, "percent"))

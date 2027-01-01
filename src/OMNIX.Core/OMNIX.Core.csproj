@@ -152,6 +152,7 @@
     <Compile Include="Agent\Database\DatabaseTemplates.cs" />
     <Compile Include="Agent\Database\RecipeMemory.cs" />
     <Compile Include="Agent\Database\KnowledgePack.cs" />
+    <Compile Include="Agent\Database\CatalogueRecipes.cs" />
     <Compile Include="Agent\Database\LearningService.cs" />
     <Compile Include="Agent\Database\RecipeAdvisor.cs" />
     <Compile Include="Agent\Database\FormulaCatalog.cs" />
@@ -237,6 +238,7 @@
     <Compile Include="Settings\SettingsMerge.cs" />
     <Compile Include="Settings\DpapiSettingsProtector.cs" />
     <Compile Include="Storage\ChatStorage.cs" />
+    <Compile Include="Storage\LongPromptAttachment.cs" />
     <Compile Include="Storage\DocKeySanitizer.cs" />
     <Compile Include="Theming\ThemeManager.cs" />
     <Compile Include="Theming\ThemeRegistryValue.cs" />
@@ -261,7 +263,9 @@
     <Compile Include="Tools\VisualLoop.cs" />
     <Compile Include="Tools\DuplicateCallBreaker.cs" />
     <Compile Include="Ui\ChatBubble.cs" />
+    <Compile Include="Ui\ContextRefreshGate.cs" />
     <Compile Include="Ui\ExecutionSpeed.cs" />
+    <Compile Include="Ui\NeonBirdLayout.cs" />
     <Compile Include="Ui\FlatButton.cs" />
     <Compile Include="Ui\SettingsInput.cs" />
     <Compile Include="Ui\UpdateCheck.cs" />
@@ -295,6 +299,8 @@
     <Compile Include="Util\AppDataPaths.cs" />
     <Compile Include="Util\Utils.cs" />
     <Compile Include="Util\TextImport.cs" />
+    <Compile Include="Util\RegexGuard.cs" />
+    <Compile Include="Util\UiPump.cs" />
     <Compile Include="Reference\OfficeReference.cs" />
   </ItemGroup>
   <ItemGroup>

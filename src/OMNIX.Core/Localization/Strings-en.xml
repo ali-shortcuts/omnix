@@ -267,10 +267,13 @@
     <sys:String x:Key="S.Settings.SaveFailed">Could not save settings. Please try again.</sys:String>
     <sys:String x:Key="S.Settings.ChangedElsewhere">Settings were changed in another Office window. The page was refreshed — please review and save again.</sys:String>
     <sys:String x:Key="S.Chat.ImportTooLarge">Text file is too large. Split it into smaller files.</sys:String>
-    <sys:String x:Key="S.Chat.ImportTooLong">Combined text exceeds 65,536 characters. Nothing was removed.</sys:String>
     <sys:String x:Key="S.Chat.ImportUnreadable">Could not read this text file. Use UTF-8 text.</sys:String>
-    <sys:String x:Key="S.Chat.MessageTooLong">Message exceeds 65,536 characters. Your draft is preserved; split it.</sys:String>
-    <sys:String x:Key="S.Chat.PasteTruncated">Pasted text was cut at the 65,536-character limit; not added: {0}.</sys:String>
+    <sys:String x:Key="S.Chat.MessageTooLong">Message is too long even as an attachment. Your draft is preserved; split it.</sys:String>
+    <sys:String x:Key="S.Chat.PasteTruncated">Long text was attached as a text file instead of filling the composer (inline length not added: {0}).</sys:String>
+    <sys:String x:Key="S.Chat.AttachedTextFile">Long prompt attached as {0} (length: {1}). Write a short instruction, or just press Send.</sys:String>
+    <sys:String x:Key="S.Chat.AttachmentTooLarge">This text is over the 1,000,000-character attachment limit. Split it into smaller parts; nothing was truncated.</sys:String>
+    <sys:String x:Key="S.Chat.AttachmentFailed">Could not save the long prompt as a text file. Your draft was kept.</sys:String>
+    <sys:String x:Key="S.A11y.RemoveTextFile">Remove attached text file</sys:String>
     <sys:String x:Key="S.Chat.CopyFailed">Could not copy conversation. Please try again.</sys:String>
     <sys:String x:Key="S.Chat.NoCaptureView">No capturable Office view is available.</sys:String>
     <sys:String x:Key="S.Chat.CaptureFailed">Capture failed</sys:String>
@@ -392,7 +395,6 @@
     <sys:String x:Key="S.Settings.ModelState.PaymentRequired">Payment/credit required</sys:String>
     <sys:String x:Key="S.Settings.ModelState.Cancelled">Stopped</sys:String>
     <sys:String x:Key="S.Preview.Badge">Preview</sys:String>
-    <sys:String x:Key="S.Preview.Note">Preview — OMNIX is still growing, so this may change.</sys:String>
     <sys:String x:Key="S.Chat.EmptyTitle">How can OMNIX help?</sys:String>
     <sys:String x:Key="S.Update.Menu">Check for updates</sys:String>
     <sys:String x:Key="S.Update.Badge">Update {0}</sys:String>

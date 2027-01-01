@@ -1,19 +1,21 @@
 namespace OMNIX.Core.AiGateway
 {
     /// <summary>
-    /// Speed lane: shared repair-turn budget. Mutation repair (2)
-    /// and protocol repair (3) used to stack: one request could
-    /// burn 5 extra full provider rounds (each up to the round
-    /// bound) before deterministic rescue / honest failure — the
-    /// "165 s, no verified progress" shape. A repair turn is now
-    /// granted only while BOTH its per-kind cap and the shared
-    /// total allow it. Verification repair after a successful
-    /// write is deliberately NOT charged here: progress was made
-    /// and read-back proof matters more than one round.
+    /// Shared repair-turn budget, capped at 2 consecutive repair
+    /// rounds total (Ali v0.3 log: bare-JSON tool text looped 3
+    /// rounds of 20-90s with zero writes). Mutation/protocol/
+    /// stale-Ask repairs all draw from this one budget; after 2
+    /// the request fails fast with a visible reason (or the
+    /// deterministic rescue) instead of burning another full
+    /// provider round. Executed tool progress refills the budget
+    /// in the gateway, so a long multi-step task is not killed
+    /// by two early slips. Verification repair after a
+    /// successful write is deliberately NOT charged here:
+    /// progress was made and read-back proof matters more.
     /// </summary>
     public static class RepairTurnBudget
     {
-        public const int MaxTotalRepairTurns = 4;
+        public const int MaxTotalRepairTurns = 2;
 
         public static bool TrySpend(ref int kindTurns, int kindMax,
             ref int totalTurns)

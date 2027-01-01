@@ -179,7 +179,7 @@ namespace OMNIX.Core.Context
             x.Add(C(HostType.Excel,"worksheet.rename","Worksheet","Rename an existing worksheet.","sheet,newName"));
             x.Add(C(HostType.Excel,"worksheet.move","Worksheet","Move a worksheet to a one-based position.","sheet,index"));
             x.Add(C(HostType.Excel,"worksheet.visibility","Worksheet","Show, hide, or very-hide a worksheet.","sheet,state=visible|hidden|veryHidden"));
-            x.Add(C(HostType.Excel,"worksheet.tab_color","Worksheet","Set worksheet tab color.","sheet,color=#RRGGBB"));
+            x.Add(C(HostType.Excel,"worksheet.tab_color","Worksheet","Set worksheet tab color (items=[{sheet,color}] batches many sheets in one stage).","sheet,color=#RRGGBB OR items=[{sheet,color}]"));
             x.Add(C(HostType.Excel,"sheet.heading","Layout","Create a separate framed title in an EMPTY range above the data table. Refuses to overwrite content.","sheet,address,text"));
             x.Add(C(HostType.Excel,"range.clear_contents","Range","Clear values/formulas but keep formatting.","sheet,address"));
             x.Add(C(HostType.Excel,"range.clear_formats","Range","Clear formatting but keep values/formulas.","sheet,address"));
@@ -197,11 +197,12 @@ namespace OMNIX.Core.Context
             x.Add(C(HostType.Excel,"range.find_replace","Editing","Find/replace within a bounded range.","sheet,address,find,replace,matchCase=false"));
             x.Add(C(HostType.Excel,"range.remove_duplicates","Data","Remove duplicate rows using one-based column indices relative to the range.","sheet,address,columns=[1,2],hasHeader=true"));
             x.Add(C(HostType.Excel,"validation.list","Data Validation","Apply list validation to a range (ignoreBlank=false makes blank invalid).","sheet,address,source,ignoreBlank=true"));
+            x.Add(C(HostType.Excel,"validation.batch","Data Validation","Apply many typed validations (list/decimal/date/text_length/custom_formula items) across sheets in one stage; each item names its sheet and is validated and read back exactly as a standalone validation.","sheet,address,items=[{capability,sheet,address,...}]"));
             x.Add(C(HostType.Excel,"validation.clear","Data Validation","Remove data validation from a range.","sheet,address"));
             x.Add(C(HostType.Excel,"filter.apply","Filter","Apply AutoFilter criteria to one field of a range/table.","sheet,address,field(default 1),criteria"));
             x.Add(C(HostType.Excel,"filter.clear","Filter","Clear active worksheet filters.","sheet"));
             x.Add(C(HostType.Excel,"sort.range","Sort","Sort a rectangular range by a key column.","sheet,address,keyColumn(default 1),descending=false,hasHeader=true"));
-            x.Add(C(HostType.Excel,"window.freeze_panes","View","Freeze panes above/left of the target cell.","sheet,address"));
+            x.Add(C(HostType.Excel,"window.freeze_panes","View","Freeze panes above/left of the target cell (items=[{sheet,address}] batches many sheets in one stage).","sheet,address OR items=[{sheet,address}]"));
             x.Add(C(HostType.Excel,"window.unfreeze_panes","View","Remove frozen panes.","sheet"));
             x.Add(C(HostType.Excel,"name.define","Names","Create/update a workbook-level named range.","name,sheet,address"));
             x.Add(C(HostType.Excel,"name.delete","Names","Delete a workbook-level defined name.","name"));
@@ -546,9 +547,107 @@ namespace OMNIX.Core.Context
                 case "validation.list":
                     return "Apply drop-down list validation from: " +
                         OMNIX.Core.Security.OfficeWriteSafety.ValidateValidationListSource(CapabilityArgs.S(a, "source", ""));
+                case "validation.batch":
+                {
+                    var items = a["items"] as JArray;
+                    if (items == null || items.Count < 1 ||
+                        items.Count > 32)
+                        throw new ArgumentException(
+                            "validation.batch items must contain 1-32 validations.");
+                    var targets = new System.Collections.Generic.List<string>();
+                    foreach (var token in items)
+                    {
+                        var item = token as JObject;
+                        if (item == null)
+                            throw new ArgumentException(
+                                "validation.batch items must be objects.");
+                        string cap = CapabilityArgs.S(item, "capability", "")
+                            .Trim().ToLowerInvariant();
+                        if (cap == "validation.list")
+                            OMNIX.Core.Security.OfficeWriteSafety
+                                .ValidateValidationListSource(
+                                    CapabilityArgs.S(item, "source", ""));
+                        else if (cap == "validation.custom_formula")
+                            OMNIX.Core.Security.OfficeWriteSafety
+                                .ValidateConditionalFormula(
+                                    CapabilityArgs.S(item, "formula", ""));
+                        else if (cap != "validation.decimal" &&
+                                 cap != "validation.date" &&
+                                 cap != "validation.text_length")
+                            throw new ArgumentException(
+                                "validation.batch item capability " + cap +
+                                " is not a typed validation.");
+                        // Name the sheet too (cycle12): items
+                        // span sheets in one compiled stage,
+                        // and a preview naming only ranges hid
+                        // which sheets the confirmation covers.
+                        string itemSheet =
+                            CapabilityArgs.S(item, "sheet", "");
+                        if (string.IsNullOrWhiteSpace(itemSheet))
+                            itemSheet =
+                                CapabilityArgs.S(a, "sheet", "");
+                        targets.Add(cap + " " + itemSheet +
+                            "!" +
+                            CapabilityArgs.S(item, "address", ""));
+                    }
+                    return "Apply " + items.Count +
+                        " data validations in one batch: " +
+                        string.Join(", ", targets) + ".";
+                }
                 case "conditional.formula":
-                    return "Apply conditional formatting with formula: " +
-                        OMNIX.Core.Security.OfficeWriteSafety.ValidateConditionalFormula(CapabilityArgs.S(a, "formula", ""));
+                {
+                    var cfItems = a["items"] as JArray;
+                    if (cfItems == null)
+                        return "Apply conditional formatting with formula: " +
+                            OMNIX.Core.Security.OfficeWriteSafety.ValidateConditionalFormula(CapabilityArgs.S(a, "formula", ""));
+                    // Batched: validate every item formula before
+                    // confirmation and name every target sheet;
+                    // reading only the (absent) top-level formula
+                    // refused a valid batch / hid its targets.
+                    var cfTargets = new System.Collections.Generic.List<string>();
+                    foreach (var token in cfItems)
+                    {
+                        var item = token as JObject;
+                        if (item == null)
+                            throw new ArgumentException(
+                                "conditional.formula items must be objects.");
+                        cfTargets.Add(
+                            CapabilityArgs.S(item, "sheet", "") + "!" +
+                            CapabilityArgs.S(item, "address", "") + " " +
+                            OMNIX.Core.Security.OfficeWriteSafety.ValidateConditionalFormula(
+                                CapabilityArgs.S(item, "formula", "")));
+                    }
+                    return "Apply conditional formatting on " +
+                        cfItems.Count + " sheets: " +
+                        string.Join(", ", cfTargets) + ".";
+                }
+                case "conditional.cell_value":
+                {
+                    // Batched negative-balance guards (cycle10):
+                    // name every target sheet/range/operator
+                    // before confirmation; the top-level
+                    // sheet/address mirror only the first item.
+                    // Item arguments themselves are validated by
+                    // ValidateFeatureArgs in Prepare/Apply.
+                    var cvItems = a["items"] as JArray;
+                    if (cvItems == null) return null;
+                    var cvTargets = new System.Collections.Generic.List<string>();
+                    foreach (var token in cvItems)
+                    {
+                        var item = token as JObject;
+                        if (item == null)
+                            throw new ArgumentException(
+                                "conditional.cell_value items must be objects.");
+                        cvTargets.Add(
+                            CapabilityArgs.S(item, "sheet", "") + "!" +
+                            CapabilityArgs.S(item, "address", "") + " " +
+                            CapabilityArgs.S(item, "operator", "") + " " +
+                            CapabilityArgs.S(item, "minOrValue", ""));
+                    }
+                    return "Apply conditional formatting on " +
+                        cvItems.Count + " sheets: " +
+                        string.Join(", ", cvTargets) + ".";
+                }
                 case "range.find_replace":
                     OMNIX.Core.Security.OfficeWriteSafety.ValidateExcelFindReplace(
                         CapabilityArgs.S(a, "find", ""), CapabilityArgs.S(a, "replace", ""));
@@ -650,6 +749,14 @@ namespace OMNIX.Core.Context
 
     public static class ExcelCapabilityEngine
     {
+        // Pre-confirmation safety preview (validates string-carrying
+        // args, e.g. every validation.batch item source) without a
+        // live Excel application; Prepare uses the same path.
+        public static string SafetyPreviewDetail(string id, JObject a)
+        {
+            return CapabilityArgs.SafetyPreviewDetail(id, a);
+        }
+
         public static WritePreview Prepare(Excel.Application app,string json)
         {
             var root=CapabilityArgs.Obj(json); string id=CapabilityArgs.Capability(root); var a=CapabilityArgs.Args(root);
@@ -706,6 +813,54 @@ namespace OMNIX.Core.Context
                     throw new InvalidOperationException("The active workbook changed since preview; nothing was applied. Re-run the capability so the preview names the workbook it will change.");
             }
             ExcelCapabilityPlan.ValidateFeatureArgs(id,a);
+            // Sheet-batch items (cycle9): every item re-enters
+            // this same Apply path (feature-arg validation,
+            // pinned workbook, single-sheet apply + read-back),
+            // so batching changes stage overhead only, never
+            // semantics. Per-item best effort: one sheet's COM
+            // failure must not strand the remaining sheets the
+            // way a throw on item 3 of 10 would (separate
+            // cosmetic stages each warned and continued); the
+            // aggregate error names every failed sheet so the
+            // monitor/stage warning stays exact.
+            var sheetBatchItems = ExcelCapabilityPlan
+                .IsSheetBatchCapability(id)
+                ? a["items"] as JArray : null;
+            if (sheetBatchItems != null)
+            {
+                var batchFailures =
+                    new System.Collections.Generic.List<string>();
+                foreach (var token in sheetBatchItems)
+                {
+                    var itemArgs = (JObject)((JObject)token)
+                        .DeepClone();
+                    if (pinnedWorkbook.Length > 0)
+                        itemArgs["_pinnedWorkbook"] =
+                            pinnedWorkbook;
+                    try
+                    {
+                        Apply(app, new JObject
+                        {
+                            ["capability"] = id,
+                            ["args"] = itemArgs
+                        }.ToString(Newtonsoft.Json.Formatting.None));
+                    }
+                    catch (Exception ex)
+                    {
+                        batchFailures.Add(
+                            CapabilityArgs.S(itemArgs, "sheet", "?") +
+                            ": " + ex.Message);
+                    }
+                }
+                if (batchFailures.Count > 0)
+                    throw new InvalidOperationException(
+                        id + " batch failed for " +
+                        batchFailures.Count + "/" +
+                        sheetBatchItems.Count + " sheet(s): " +
+                        string.Join("; ", batchFailures) +
+                        ". The other sheets were applied.");
+                return;
+            }
             Excel.Worksheet ws=null;
             Func<Excel.Worksheet> sheet=()=> {
                 if(ws!=null) return ws; string n=CapabilityArgs.S(a,"sheet","").Trim();
@@ -793,6 +948,56 @@ namespace OMNIX.Core.Context
                     }
                     break; }
                 case "range.remove_duplicates": { var ar=a["columns"] as JArray; if(ar==null||ar.Count==0) throw new ArgumentException("columns is required."); var rr=range(); object[] cols=ar.Select(t=>{int c; if(!HostGuards.TryParseIntArg(t.ToString(),out c)||c<1||c>rr.Columns.Count) throw new ArgumentException("columns must be one-based indices inside the range."); return (object)c;}).ToArray(); rr.RemoveDuplicates(cols,CapabilityArgs.B(a,"hasHeader",true)?Excel.XlYesNoGuess.xlYes:Excel.XlYesNoGuess.xlNo); break; }
+                case "validation.batch": {
+                    // One compiled stage per sheet instead of one
+                    // per column: every item re-enters this same
+                    // Apply path (feature-arg validation, pinned
+                    // workbook, single-range apply + read-back),
+                    // so batching changes stage overhead only,
+                    // never validation semantics. Items were
+                    // validated up front by ValidateFeatureArgs,
+                    // so a bad item cannot strand earlier items.
+                    var batchItems=a["items"] as JArray;
+                    if(batchItems==null||batchItems.Count<1||batchItems.Count>32) throw new ArgumentException("validation.batch items must contain 1-32 validations.");
+                    // Per-item best effort (cycle12): items now
+                    // span sheets in one compiled stage, so a
+                    // COM failure on one sheet must neither
+                    // strand later sheets unattempted nor hide
+                    // behind a bare first-failure message. The
+                    // aggregate names every failed
+                    // sheet!address; replay converges
+                    // (ReplaceValidation), so StageRunner's
+                    // one retry re-applies safely.
+                    var validationFailures=new System.Collections.Generic.List<string>();
+                    foreach(var token in batchItems)
+                    {
+                        var item=token as JObject;
+                        if(item==null) throw new ArgumentException("validation.batch items must be objects.");
+                        string itemCapability=CapabilityArgs.S(item,"capability","").Trim().ToLowerInvariant();
+                        var itemArgs=(JObject)item.DeepClone();
+                        itemArgs.Remove("capability");
+                        if(string.IsNullOrWhiteSpace(CapabilityArgs.S(itemArgs,"sheet",""))) itemArgs["sheet"]=CapabilityArgs.S(a,"sheet","");
+                        if(pinnedWorkbook.Length>0) itemArgs["_pinnedWorkbook"]=pinnedWorkbook;
+                        try
+                        {
+                            Apply(app,new JObject{["capability"]=itemCapability,["args"]=itemArgs}.ToString(Newtonsoft.Json.Formatting.None));
+                        }
+                        catch(Exception ex)
+                        {
+                            validationFailures.Add(
+                                CapabilityArgs.S(itemArgs,"sheet","?")+"!"+
+                                CapabilityArgs.S(itemArgs,"address","?")+
+                                ": "+ex.Message);
+                        }
+                    }
+                    if(validationFailures.Count>0)
+                        throw new InvalidOperationException(
+                            "validation.batch failed for "+
+                            validationFailures.Count+"/"+
+                            batchItems.Count+" validation(s): "+
+                            string.Join("; ",validationFailures)+
+                            ". The other validations were applied.");
+                    break; }
                 case "validation.list": { var r=range(); string src=OMNIX.Core.Security.OfficeWriteSafety.ValidateValidationListSource(CapabilityArgs.S(a,"source","")); bool ignoreBlank=!CapabilityArgs.Has(a,"ignoreBlank")||CapabilityArgs.B(a,"ignoreBlank",true); OfficeCapabilityExcel.ReplaceValidation(r, () => { r.Validation.Add(Excel.XlDVType.xlValidateList,Excel.XlDVAlertStyle.xlValidAlertStop,Excel.XlFormatConditionOperator.xlBetween,src); r.Validation.IgnoreBlank=ignoreBlank; r.Validation.InCellDropdown=true; }); if((Excel.XlDVType)r.Validation.Type!=Excel.XlDVType.xlValidateList||r.Validation.IgnoreBlank!=ignoreBlank) throw new InvalidOperationException("validation.list read-back verification failed."); break; }
                 case "validation.clear": { var r=range(); r.Validation.Delete(); if((Excel.XlDVType)r.Validation.Type!=Excel.XlDVType.xlValidateInputOnly) throw new InvalidOperationException("validation.clear read-back verification failed."); break; }
                 case "filter.apply": { var r=range(); int field=CapabilityArgs.I(a,"field",1,1,r.Columns.Count); string criteria=CapabilityArgs.S(a,"criteria",""); if(criteria.Trim().Length==0) throw new ArgumentException("filter.apply requires a criteria."); r.AutoFilter(field,criteria); var s=sheet(); bool on=false; try{ on=s.AutoFilter!=null&&s.AutoFilter.Filters[field].On; }catch{ on=s.FilterMode; } if(!on) throw new InvalidOperationException("filter.apply read-back verification failed; the filter may not have applied."); break; }
@@ -942,7 +1147,26 @@ namespace OMNIX.Core.Context
                 case "chart.delete": { string n=CapabilityArgs.S(a,"name","").Trim(); if(n.Length==0) throw new ArgumentException("name is required."); Excel.ChartObject co=null; try{ co=(Excel.ChartObject)sheet().ChartObjects(n); }catch(System.Runtime.InteropServices.COMException){ throw new InvalidOperationException("Chart not found on this sheet: "+n); } co.Delete(); foreach(Excel.ChartObject existing in (Excel.ChartObjects)sheet().ChartObjects()) if(string.Equals(existing.Name,n,StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("chart.delete read-back verification failed."); break; }
                 case "chart.title": { string n=CapabilityArgs.S(a,"name","").Trim(); if(n.Length==0) throw new ArgumentException("name is required."); Excel.Chart ch=null; try{ ch=((Excel.ChartObject)sheet().ChartObjects(n)).Chart; }catch(System.Runtime.InteropServices.COMException){ throw new InvalidOperationException("Chart not found on this sheet: "+n); } string title=CapabilityArgs.S(a,"title",""); ch.HasTitle=true; ch.ChartTitle.Text=title; if(!string.Equals(ch.ChartTitle.Text,title,StringComparison.Ordinal)) throw new InvalidOperationException("chart.title read-back verification failed."); break; }
                 case "page.orientation": { if(!CapabilityArgs.Has(a,"orientation")) throw new ArgumentException("orientation is required (portrait or landscape)."); string o=CapabilityArgs.S(a,"orientation","portrait").Trim().ToLowerInvariant(); if(o!="portrait"&&o!="landscape") throw new ArgumentException("orientation must be portrait or landscape."); var setup=sheet().PageSetup; var expected=o=="landscape"?Excel.XlPageOrientation.xlLandscape:Excel.XlPageOrientation.xlPortrait; PageSetupGuard.Execute("execute_office_capability","page_setup",sheet().Name,"unknown",id,true,new[]{new PageSetupSpec("Orientation",PageSetupValue.Enum,expected,()=>setup.Orientation,v=>setup.Orientation=(Excel.XlPageOrientation)v)}); break; }
-                case "page.fit": { if(!CapabilityArgs.Has(a,"pagesWide")&&!CapabilityArgs.Has(a,"pagesTall")) throw new ArgumentException("set at least one of pagesWide, pagesTall."); var setup=sheet().PageSetup; var specs=new System.Collections.Generic.List<PageSetupSpec>{new PageSetupSpec("Zoom",PageSetupValue.Bool,false,()=>setup.Zoom,v=>setup.Zoom=v)}; if(CapabilityArgs.Has(a,"pagesWide")) specs.Add(new PageSetupSpec("FitToPagesWide",PageSetupValue.Int,CapabilityArgs.I(a,"pagesWide",1,1,100),()=>setup.FitToPagesWide,v=>setup.FitToPagesWide=Convert.ToInt32(v))); if(CapabilityArgs.Has(a,"pagesTall")) specs.Add(new PageSetupSpec("FitToPagesTall",PageSetupValue.Int,CapabilityArgs.I(a,"pagesTall",0,0,100),()=>setup.FitToPagesTall,v=>setup.FitToPagesTall=Convert.ToInt32(v))); PageSetupGuard.Execute("execute_office_capability","page_setup",sheet().Name,"unknown",id,true,specs); break; }
+                case "page.fit": {
+                    // Guarded fit: Wide/Tall first, Zoom=false
+                    // (FitToPage proxy; no PageSetup.FitToPage in
+                    // the PIA) last. A rejected FitToPagesTall
+                    // warns and keeps Wide+Zoom instead of rolling
+                    // the whole fit back (Ali's Excel).
+                    if (!CapabilityArgs.Has(a, "pagesWide") && !CapabilityArgs.Has(a, "pagesTall"))
+                        throw new ArgumentException("set at least one of pagesWide, pagesTall.");
+                    var setup = sheet().PageSetup;
+                    var specs = new System.Collections.Generic.List<PageSetupSpec>();
+                    if (CapabilityArgs.Has(a, "pagesWide")) specs.Add(new PageSetupSpec("FitToPagesWide", PageSetupValue.Int, CapabilityArgs.I(a, "pagesWide", 1, 1, 100), () => setup.FitToPagesWide, v => setup.FitToPagesWide = Convert.ToInt32(v)));
+                    if (CapabilityArgs.Has(a, "pagesTall")) specs.Add(new PageSetupSpec("FitToPagesTall", PageSetupValue.Int, CapabilityArgs.I(a, "pagesTall", 0, 0, 100), () => setup.FitToPagesTall, v => setup.FitToPagesTall = Convert.ToInt32(v)));
+                    specs.Add(new PageSetupSpec("Zoom", PageSetupValue.Bool, false, () => setup.Zoom, v => setup.Zoom = v));
+                    System.Collections.Generic.List<string> fitFailed;
+                    PageSetupGuard.ExecuteCosmeticBatched("execute_office_capability", "page_setup", sheet().Name, "unknown", specs, out fitFailed);
+                    var fitHard = fitFailed.FindAll(f => f != "FitToPagesTall");
+                    if (fitHard.Count > 0)
+                        throw new InvalidOperationException("page.fit failed for: " + string.Join(", ", fitHard.ToArray()));
+                    break;
+                }
                 case "print_area.set": { var setup=sheet().PageSetup; string address=ExcelCapabilityPlan.PrintAreaAddress(a); PageSetupGuard.Execute("execute_office_capability","page_setup",sheet().Name,address,id,true,new[]{new PageSetupSpec("PrintArea",PageSetupValue.Range,address,()=>setup.PrintArea,v=>setup.PrintArea=Convert.ToString(v))}); break; }
                 case "print_area.clear": { var setup=sheet().PageSetup; PageSetupGuard.Execute("execute_office_capability","page_setup",sheet().Name,"unknown",id,true,new[]{new PageSetupSpec("PrintArea",PageSetupValue.Range,"",()=>setup.PrintArea,v=>setup.PrintArea=Convert.ToString(v))}); break; }
                 default: if (OfficeCapabilityExtensions.TryApplyExcel(app,id,a)) break; throw new ArgumentException("Unsupported Excel capability: "+id);
