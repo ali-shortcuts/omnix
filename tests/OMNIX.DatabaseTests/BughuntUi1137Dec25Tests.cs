@@ -143,12 +143,12 @@ internal static class BughuntUi1137Dec25Tests
             synthModel.Predict("unseen words here"));
         check(synthModel.ContrastiveUpdates == 7 &&
               synthScores.Count == 3 &&
-              Near(synthScores["skill-a"], 160.60684928156834) &&
-              Near(synthScores["skill-b"], 874.7301747858023) &&
-              Near(synthScores["skill-c"], -624.7904234917374) &&
-              Near(synthRaw["skill-a"], 125.70061944054203) &&
-              Near(synthRaw["skill-b"], 80.30342464078417) &&
-              Near(synthRaw["skill-c"], -206.00404408132619) &&
+              Near(synthScores["skill-a"], 163.79168097217718) &&
+              Near(synthScores["skill-b"], 890.3072734493555) &&
+              Near(synthScores["skill-c"], -636.3524530941396) &&
+              Near(synthRaw["skill-a"], 127.99449725648978) &&
+              Near(synthRaw["skill-b"], 81.89584048608859) &&
+              Near(synthRaw["skill-c"], -209.89033774257837) &&
               synthModel.Predict("delta") == "skill-c" &&
               synthModel.Predict("unseen words here") == "skill-a",
             "ui1137dec25: perceptron golden scores unchanged");
@@ -181,17 +181,19 @@ internal static class BughuntUi1137Dec25Tests
                 System.Globalization.CultureInfo.InvariantCulture) +
             " firstTop=" + model.Predict(test[0].Text));
         // Re-baselined 2026-12-27 final integration: corpus
-        // 7,263 -> 19,557, split 5770/1493 -> 15606/3951,
-        // golden follows (correct 3606/3951 = 91.3%).
-        check(model.ContrastiveUpdates == 3860 &&
-              correct == 3606 && test.Count == 3951 &&
+        // 7,263 -> 21,021, split 5770/1493 -> 16760/4261.
+        // Re-baselined 2026-12-31: page.setup record makes
+        // 21,022, held-out stays 4261 (record trains), golden
+        // follows (correct 3924/4261 = 92.1%).
+        check(model.ContrastiveUpdates == 3857 &&
+              correct == 3924 && test.Count == 4261 &&
               model.Predict(test[0].Text) == "excel-formulas" &&
               firstScores.Count == 138 &&
-              Near(sortedSum, 68.44319170959483) &&
-              Near(firstScores.Values.Max(), 14451.18794419693),
+              Near(sortedSum, 65.15310390726668) &&
+              Near(firstScores.Values.Max(), 14772.42582267793),
             "ui1137dec25: perceptron corpus results unchanged");
         // Bound re-baselined 2026-12-27: train split grew
-        // 5,770 -> 15,606 rows (2.7x) with the 19,557 corpus.
+        // 5,770 -> 15,606 rows (2.7x) with the 21,021 corpus.
         // Measured train6: 5,715ms (full-suite run 2),
         // 12,613 / 14,122 / 25,084ms on this box under parallel
         // integration load -- wall time here is load-dominated,

@@ -58,6 +58,19 @@ internal static class Focus2DatabaseTests
             "focus2 currency: compose parses");
         if (spec == null) return;
         var payment = spec.Entity("payment");
+        // The compose sample is one افغانی row, so the دالر balance
+        // metric's expected value is exactly zero — and zero-filler
+        // summary metrics are dropped from the dashboard (v0.4 gap
+        // fix). Add a دالر sample row so both currency balances are
+        // real, nonzero dashboard rows.
+        if (payment.Rows.Count > 0)
+        {
+            var usdRow = (JObject)payment.Rows[0].DeepClone();
+            usdRow["currency"] = "دالر";
+            usdRow["amount_due"] = 100;
+            usdRow["paid"] = 40;
+            payment.Rows.Add(usdRow);
+        }
         Check(payment.Fields.Where(f => f.Total && f.IsNumeric)
                   .All(f => f.Label.Contains("افغانی/دالر")),
             "focus2 currency: payment headings name both currencies",
@@ -66,13 +79,13 @@ internal static class Focus2DatabaseTests
 
         // Amount columns: plain decimal, never the افغانی suffix that
         // would mislabel دالر rows.
-        var format = Stage(plan, "db-format-payment-amount_due");
+        var format = StageLookup.FormatItem(plan, spec, "payment", "amount_due");
         _eq(DesignSystem.DecimalFormat,
-            format != null ? (string)format.Args["numberFormat"] : null,
+            format != null ? (string)format["numberFormat"] : null,
             "focus2 currency: mixed amount column has no AFN suffix");
-        var balanceFormat = Stage(plan, "db-format-payment-balance");
+        var balanceFormat = StageLookup.FormatItem(plan, spec, "payment", "balance");
         _eq(DesignSystem.DecimalFormat,
-            balanceFormat != null ? (string)balanceFormat.Args["numberFormat"] : null,
+            balanceFormat != null ? (string)balanceFormat["numberFormat"] : null,
             "focus2 currency: mixed balance column has no AFN suffix");
 
         // Summary: one row per currency, each wearing its own format.
@@ -97,9 +110,13 @@ internal static class Focus2DatabaseTests
 
         // Totals rows on the payment sheet itself, per currency.
         var labels = plan.Stages
-            .Where(s => s.Tool == "write_to_cell" &&
-                        (string)s.Args["sheet"] == payment.Sheet)
-            .Select(s => (string)s.Args["value"]).ToList();
+            .Where(s => s.Id.StartsWith("ds-totals-") &&
+                        (string)s.Args["sheet"] == payment.Sheet &&
+                        s.Args["cells"] is JArray)
+            .SelectMany(s => ((JArray)s.Args["cells"])
+                .OfType<JObject>())
+            .Select(c => (string)c["value"])
+            .Where(v => v != null).ToList();
         Check(labels.Contains("مجموع افغانی") && labels.Contains("مجموع دالر"),
             "focus2 currency: totals rows per currency", string.Join(",", labels));
 
@@ -162,9 +179,7 @@ internal static class Focus2DatabaseTests
                   status.Choices.Contains("لغو"),
                 "focus2 purchase: primitive has حالت خرید برگشتی/لغو");
             var plan = DatabaseCompiler.Compile(spec);
-            var aggregate = Stage(plan, "db-aggregate-product-stock");
-            string formula = aggregate != null
-                ? (string)aggregate.Args["formula"] : "";
+            string formula = StageLookup.CellFormula(plan, "stock", "db-aggregate-") ?? "";
             Check(CountOccurrences(formula, "<>برگشتی") >= 2 &&
                   CountOccurrences(formula, "<>لغو") >= 2,
                 "focus2 purchase: stock excludes returned sale AND purchase",
@@ -271,8 +286,7 @@ internal static class Focus2DatabaseTests
             "focus2 wildcard: spec with * in item name parses");
         if (spec == null) return;
         var plan = DatabaseCompiler.Compile(spec);
-        var aggregate = Stage(plan, "db-aggregate-goods-stock");
-        string formula = aggregate != null ? (string)aggregate.Args["formula"] : "";
+        string formula = StageLookup.CellFormula(plan, "stock", "db-aggregate-") ?? "";
         Check(formula.Contains("SUMIFS(") && formula.Contains("SUBSTITUTE("),
             "focus2 wildcard: stock SUMIFS criteria escaped", formula);
         double expected;

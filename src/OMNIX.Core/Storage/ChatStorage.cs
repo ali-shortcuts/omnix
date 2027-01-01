@@ -32,6 +32,19 @@ namespace OMNIX.Core.Storage
         public List<ImageAttachment> Images { get; set; }
         public DateTime TimestampUtc { get; set; }
 
+        // Long prompt converted to a text file by OMNIX itself:
+        // history/bubble keep only this metadata plus the short
+        // summary in Text; the full prompt stays in the file under
+        // prompt-attachments and is reloaded for retry.
+        public string TextAttachmentFileName { get; set; }
+        public int TextAttachmentChars { get; set; }
+        public string TextAttachmentSha256 { get; set; }
+
+        public bool HasTextAttachment
+        {
+            get { return LongPromptAttachment.IsSafeFileName(TextAttachmentFileName); }
+        }
+
         public bool HasImages
         {
             get
@@ -1105,7 +1118,10 @@ namespace OMNIX.Core.Storage
                     // and a legacy/hand-edited file must not resurrect them
                     // (or an unbounded attachment list) into memory.
                     Images = CloneImageMetadata(turn.Images),
-                    TimestampUtc = turn.TimestampUtc
+                    TimestampUtc = turn.TimestampUtc,
+                    TextAttachmentFileName = SafeTextAttachmentName(turn),
+                    TextAttachmentChars = SafeTextAttachmentChars(turn),
+                    TextAttachmentSha256 = SafeTextAttachmentSha(turn)
                 });
                 remaining -= text != null ? text.Length : 0;
             }
@@ -1131,6 +1147,39 @@ namespace OMNIX.Core.Storage
                 .ToList();
         }
 
+        // A hand-edited history file must not resurrect a path or an
+        // unbounded claim: only a plain prompt-*.txt name, a capped
+        // count and a 64-hex digest survive persistence.
+        private static string SafeTextAttachmentName(ChatTurn turn)
+        {
+            return turn != null &&
+                   LongPromptAttachment.IsSafeFileName(turn.TextAttachmentFileName)
+                ? turn.TextAttachmentFileName : null;
+        }
+
+        private static int SafeTextAttachmentChars(ChatTurn turn)
+        {
+            if (SafeTextAttachmentName(turn) == null) return 0;
+            return Math.Max(0, Math.Min(
+                LongPromptAttachment.MaxAttachmentChars,
+                turn.TextAttachmentChars));
+        }
+
+        private static string SafeTextAttachmentSha(ChatTurn turn)
+        {
+            if (SafeTextAttachmentName(turn) == null ||
+                string.IsNullOrEmpty(turn.TextAttachmentSha256) ||
+                turn.TextAttachmentSha256.Length != 64)
+                return null;
+            foreach (char c in turn.TextAttachmentSha256)
+            {
+                bool hex = (c >= '0' && c <= '9') ||
+                           (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!hex) return null;
+            }
+            return turn.TextAttachmentSha256.ToLowerInvariant();
+        }
+
         private static ChatTurn CloneForPersistence(ChatTurn turn)
         {
             return new ChatTurn
@@ -1139,7 +1188,10 @@ namespace OMNIX.Core.Storage
                 Text = turn.Text,
                 TimestampUtc = turn.TimestampUtc,
                 // Retain descriptive metadata only. No image bytes persisted.
-                Images = CloneImageMetadata(turn.Images)
+                Images = CloneImageMetadata(turn.Images),
+                TextAttachmentFileName = SafeTextAttachmentName(turn),
+                TextAttachmentChars = SafeTextAttachmentChars(turn),
+                TextAttachmentSha256 = SafeTextAttachmentSha(turn)
             };
         }
 

@@ -15,6 +15,18 @@ namespace OMNIX.Core.Ui
     {
         public static Task RunAsync(Dispatcher dispatcher, Func<Task> operation)
         {
+            return RunAsync(dispatcher, operation,
+                DispatcherPriority.Normal);
+        }
+
+        /// <summary>Priority-aware post. Send uses Background
+        /// (below Input and Render): the click handler returns
+        /// immediately and queued clicks/painting run before the
+        /// request setup touches COM/disk, so pressing Send can
+        /// never look like a hang (Ali 2026-12-31).</summary>
+        public static Task RunAsync(Dispatcher dispatcher,
+            Func<Task> operation, DispatcherPriority priority)
+        {
             if (dispatcher == null) throw new ArgumentNullException("dispatcher");
             if (operation == null) throw new ArgumentNullException("operation");
             // Pane/Office teardown: queueing onto a shutting-down dispatcher
@@ -35,7 +47,7 @@ namespace OMNIX.Core.Ui
                         return task ?? Task.FromResult(0);
                     }
                     finally { SynchronizationContext.SetSynchronizationContext(previous); }
-                }).Task.Unwrap();
+                }, priority).Task.Unwrap();
             }
             catch (InvalidOperationException)
             {

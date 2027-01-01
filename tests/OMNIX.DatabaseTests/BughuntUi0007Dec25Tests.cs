@@ -284,7 +284,7 @@ internal static class BughuntUi0007Dec25Tests
               Has(package, "Set-Content -LiteralPath") &&
               !Has(package, "SilentlyContinue)"),
             "ui0007d25: package.ps1 literal paths, fail-closed PFX");
-        check(CountKeys(en) == 410 && CountKeys(fa) == 410,
-            "ui0007d25: fa/en key parity 410=410");
+        check(CountKeys(en) == 412 && CountKeys(fa) == 412,
+            "ui0007d25: fa/en key parity 412=412");
     }
 }

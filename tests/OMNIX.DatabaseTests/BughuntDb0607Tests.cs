@@ -82,13 +82,13 @@ internal static class BughuntDb0607Tests
         Check(!args.Contains("SEARCH(") &&
               args.Contains("TEXT(--SUBSTITUTE("),
             "bughunt-db0607: jalali validation digit-exact, no SEARCH wildcards");
-        var validation = plan.Stages.FirstOrDefault(
-            s => s.Id == "db-validate-docs-doc_date");
+        var validation = StageLookup.ValidationItem(plan, spec,
+            "docs", "doc_date");
         Check(validation != null &&
-              ((string)validation.Args["args"]["formula"]).Length <= 255,
+              ((string)validation["formula"]).Length <= 255,
             "bughunt-db0607: jalali validation formula within 255 cap",
             validation == null ? "no stage"
-                : (string)validation.Args["args"]["formula"]);
+                : (string)validation["formula"]);
         // Every column shape stays within the cap, widest included.
         Check(new[] { "A", "Z", "AA", "AZ", "BL", "AAA", "XFD" }
                 .All(col => FormulaCatalog

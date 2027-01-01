@@ -348,7 +348,7 @@ public static class LaneParticleBugHuntTests
               gateway.Contains("StripProtocolMarkup(fullResponse)"),
             "particle: gateway strips markup from final + non-streamed text");
         check(gateway.Contains("BuildSystemPrompt(null, null, agentMode)") &&
-              gateway.Contains("hostAdapter.ReadContext(), agentMode)"),
+              gateway.Contains("hostAdapter.ReadContext(), agentMode, databaseBuild, request.UserTurn"),
             "particle: prompt uses request-snapshot mode, not live settings");
         check(gateway.Contains("lastWriteVerified") &&
               gateway.Contains("could not be verified by a subsequent Office read"),

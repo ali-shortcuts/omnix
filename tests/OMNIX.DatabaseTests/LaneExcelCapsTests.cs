@@ -104,6 +104,7 @@ internal static class LaneExcelCapsTests
         { "view.formulas", "{\"sheet\":\"Data\",\"visible\":true}" },
         { "outline.show_levels", "{\"sheet\":\"Data\",\"rowLevel\":2}" },
         { "outline.summary_position", "{\"sheet\":\"Data\",\"summaryBelow\":true,\"summaryRight\":false}" },
+        { "page.setup", "{\"sheet\":\"Data\",\"orientation\":\"landscape\",\"fitWide\":1,\"fitTall\":0,\"repeatRows\":\"$4:$4\",\"gridlines\":false}" },
         { "page.scale", "{\"sheet\":\"Data\",\"percent\":85}" },
         { "page.header_footer_sides", "{\"sheet\":\"Data\",\"leftHeader\":\"OMNIX\",\"rightFooter\":\"OMNIX\"}" },
         { "page.order", "{\"sheet\":\"Data\",\"order\":\"overThenDown\"}" },
@@ -142,8 +143,8 @@ internal static class LaneExcelCapsTests
     private static void CatalogTests()
     {
         var catalog = ExcelCapabilityPlan.Catalog;
-        Check(catalog.Length == 69,
-            "excelcaps catalog: 69 new capabilities (Excel 92 -> 161)");
+        Check(catalog.Length == 70,
+            "excelcaps catalog: 70 new capabilities (Excel 92 -> 162)");
         Check(catalog.Select(e => e.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count() ==
               catalog.Length,
             "excelcaps catalog: ids unique");

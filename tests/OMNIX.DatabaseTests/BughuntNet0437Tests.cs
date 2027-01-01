@@ -304,9 +304,12 @@ public static class BughuntNet0437Tests
             "net0437: attempt clock starts after backoff wait");
         string client2 = Source("src", "OMNIX.Core", "AiGateway", "Http",
             "OpenAiCompatibleClient.cs");
+        // capRenamed/toolsDropped were renamed to
+        // flippedMaxTokens/usedTextFallback; same two
+        // composing one-time resend repairs.
         check(client2.Contains("bool hasName") &&
-              client2.Contains("capRenamed") &&
-              client2.Contains("toolsDropped") &&
+              client2.Contains("flippedMaxTokens") &&
+              client2.Contains("usedTextFallback") &&
               client2.Contains("sawChunk"),
             "net0437: accumulator prefix identity + composing resends wired");
 

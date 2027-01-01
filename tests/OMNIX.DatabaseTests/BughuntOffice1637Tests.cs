@@ -31,10 +31,9 @@ internal static class BughuntOffice1637Tests
         if (spec != null)
         {
             var plan = DatabaseCompiler.Compile(spec);
-            var totals = plan.Stages.FirstOrDefault(s =>
-                s.Id.StartsWith("ds-totals-") &&
-                ((string)s.Args["formula"] ?? "").Contains("SUMIFS"));
-            string formula = totals == null ? "" : (string)totals.Args["formula"];
+            string formula = StageLookup.CellFormula(plan, "total",
+                "ds-totals-") ?? "";
+            var totals = formula.Contains("SUMIFS") ? plan : null;
             check(totals != null && !formula.Contains("فروش") &&
                   formula.Contains("<>برگشتی"),
                 "bughunt1637: own-sheet totals SUMIFS has no sheet qualifier");

@@ -151,6 +151,13 @@ namespace OMNIX.Core.Ui
         private int _cancelQueuedSend;
         private bool _disposed;
         private bool _pendingContextRefresh;
+        // Selection-event refresh coalescing (see ContextRefreshGate):
+        // full ReadContext per click/arrow-key was a synchronous COM
+        // bill inside every Office selection event.
+        private readonly ContextRefreshGate _contextGate =
+            new ContextRefreshGate();
+        private System.Windows.Threading.DispatcherTimer
+            _contextTrailingTimer;
         private int _documentScopeVersion;
         private string _requestTraceId = "no-trace";
         private string _activeOperation = "request";
@@ -718,9 +725,77 @@ namespace OMNIX.Core.Ui
         // ------------------------------------------------------------------ lifecycle
 
         public void ShowAboutSection(string section) { if (View != null) View.ShowAboutSection(section); }
-        public void RefreshContextBar(bool initial = false)
+
+        private static long ContextNowMs()
+        {
+            return System.Diagnostics.Stopwatch.GetTimestamp() *
+                1000 / System.Diagnostics.Stopwatch.Frequency;
+        }
+
+        /// <summary>Selection-event entry point: leading run
+        /// immediately, bursts collapse to one trailing run at
+        /// Background priority (below Input/Render, so clicking
+        /// around the document never queues behind context COM).
+        /// Send/open/window-activation keep the immediate
+        /// <see cref="RefreshContextBar"/>; document-switch scope
+        /// safety also re-checks identity at every tool boundary,
+        /// so a ≤150 ms coalesced selection read cannot retarget
+        /// a request.</summary>
+        public void RefreshContextBarCoalesced()
         {
             if (_disposed) return;
+            long now = ContextNowMs();
+            if (_contextGate.Request(now) || View == null)
+            {
+                RefreshContextBar();
+                return;
+            }
+            try
+            {
+                if (_contextTrailingTimer == null)
+                {
+                    _contextTrailingTimer =
+                        new System.Windows.Threading.DispatcherTimer(
+                            System.Windows.Threading
+                                .DispatcherPriority.Background,
+                            View.Dispatcher);
+                    _contextTrailingTimer.Tick += (sender, args) =>
+                    {
+                        _contextTrailingTimer.Stop();
+                        if (_disposed) return;
+                        if (_contextGate.ConsumeTrailing(
+                                ContextNowMs()))
+                            RefreshContextBar();
+                        else if (_contextGate.TrailingPending)
+                        {
+                            // Fired early (re-armed): wait out the
+                            // rest of the window, still one run.
+                            _contextTrailingTimer.Interval =
+                                TimeSpan.FromMilliseconds(Math.Max(1,
+                                    _contextGate.TrailingDelayMs(
+                                        ContextNowMs())));
+                            _contextTrailingTimer.Start();
+                        }
+                    };
+                }
+                _contextTrailingTimer.Stop();
+                _contextTrailingTimer.Interval =
+                    TimeSpan.FromMilliseconds(Math.Max(1,
+                        _contextGate.TrailingDelayMs(now)));
+                _contextTrailingTimer.Start();
+            }
+            catch
+            {
+                // No usable dispatcher (teardown): the next
+                // selection/Send refresh reads fresh state anyway.
+            }
+        }
+
+        public void RefreshContextBar(bool initial = false,
+            bool forSend = false)
+        {
+            if (_disposed) return;
+            _contextGate.NoteImmediateRun(ContextNowMs());
             try
             {
                 var ctx = _adapter.ReadContext();
@@ -748,7 +823,12 @@ namespace OMNIX.Core.Ui
                 // Never retarget an in-flight request/history to a different Office document.
                 // Cancel the old request and defer the history switch until its async continuation
                 // has unwound. This also causes the ToolExecutor request-scope guard to fail closed.
-                if (_busy && docChanged)
+                // forSend: busy was raised BEFORE this read so the
+                // elapsed clock paints first, but no request is in
+                // flight yet — a document switch here is the send's
+                // own target switch, not a mid-request retarget to
+                // cancel. Fall through and switch history normally.
+                if (_busy && docChanged && !forSend)
                 {
                     _pendingContextRefresh = true;
                     CancelActiveRequest();
@@ -842,6 +922,13 @@ namespace OMNIX.Core.Ui
             if (_disposed) return;
             FlushPendingPersist();
             _disposed = true;
+            try
+            {
+                if (_contextTrailingTimer != null)
+                    _contextTrailingTimer.Stop();
+            }
+            catch { }
+            _contextTrailingTimer = null;
             Interlocked.Increment(ref _documentScopeVersion);
 
             // Cancel but do not dispose an in-flight CTS here. SendMessage owns the CTS lifetime
@@ -1098,40 +1185,105 @@ namespace OMNIX.Core.Ui
         /// caller can keep the user's draft instead of losing it.</summary>
         public bool SendMessage(string text, ImageAttachment image)
         {
+            return SendMessage(text, image, null);
+        }
+
+        /// <summary>Send with a long prompt OMNIX converted to a
+        /// text-file attachment: <paramref name="text"/> is only the
+        /// user's short instruction (may be empty); the attachment's
+        /// full content reaches the model in numbered parts.</summary>
+        public bool SendMessage(string text, ImageAttachment image,
+            LongPromptAttachment attachment)
+        {
             if (_disposed || _busy) return false;
-            if (string.IsNullOrWhiteSpace(text) && image == null) return false;
+            if (string.IsNullOrWhiteSpace(text) && image == null &&
+                attachment == null) return false;
             if (Interlocked.Exchange(ref _sendPending, 1) != 0) return false;
             Interlocked.Exchange(ref _cancelQueuedSend, 0);
-            SendMessageQueued(text, image);
+            SendMessageQueued(text, image, attachment);
             return true;
         }
 
-        private async void SendMessageQueued(string text, ImageAttachment image)
+        private async void SendMessageQueued(string text, ImageAttachment image,
+            LongPromptAttachment attachment)
         {
             try
             {
                 // Stop/pane-close pressed while this send was still queued:
                 // _cts did not exist yet, so honour the queued cancellation.
                 if (Volatile.Read(ref _cancelQueuedSend) != 0) return;
+                // Background priority (below Input/Render): Send
+                // returns immediately; the click paints and further
+                // clicks (tabs, Ctrl+C) run before request setup
+                // touches COM context reads or disk persistence.
+                // At Normal priority the whole setup outranked
+                // Input and the pane looked hung on Send.
                 await OfficeUi.RunAsync(View.Dispatcher, () =>
                     Volatile.Read(ref _cancelQueuedSend) != 0
                         ? Task.FromResult(0)
-                        : SendMessageCore(text, image));
+                        : SendMessageCore(text, image, attachment),
+                    System.Windows.Threading.DispatcherPriority.Background);
             }
             catch (Exception ex) { Logger.Error("ui", "Chat dispatcher failed", ex); }
             finally { Interlocked.Exchange(ref _sendPending, 0); }
         }
 
-        private async Task SendMessageCore(string text, ImageAttachment image)
+        private async Task SendMessageCore(string text, ImageAttachment image,
+            LongPromptAttachment attachment)
         {
             if (_disposed || _busy) return;
             text = (text ?? "").Trim();
-            if (text.Length == 0 && image == null) return;
+            if (text.Length == 0 && image == null && attachment == null) return;
 
-            // Re-read context immediately before binding the request. Office activation/selection
-            // events are best-effort; Send must not rely on an earlier event having already fired.
-            RefreshContextBar();
-            if (_disposed || _busy) return;
+            // Yield below Input first: the Send click, tab clicks
+            // and painting complete before any COM context read.
+            await UiPump.YieldAsync();
+            if (_disposed || _busy ||
+                Volatile.Read(ref _cancelQueuedSend) != 0) return;
+            // Busy (elapsed seconds) BEFORE the synchronous COM
+            // context read, with a paint yield in between: the
+            // read can take seconds on a heavy document, and
+            // running it before _busy left Send looking hung
+            // with no clock and clicks queueing behind COM
+            // (Ali v0.3). COM stays on this UI thread (affinity);
+            // what changes is the user sees the request start
+            // first, and Stop/tab clicks queued during the read
+            // run at the yield right after it.
+            _busy = true;
+            try
+            {
+                View.Chat.SetBusy(true);
+                await UiPump.YieldAsync();
+                if (_disposed ||
+                    Volatile.Read(ref _cancelQueuedSend) != 0)
+                {
+                    _busy = false;
+                    if (!_disposed) View.Chat.SetBusy(false);
+                    return;
+                }
+                // Re-read context immediately before binding the
+                // request: Office activation/selection events are
+                // best-effort; Send must not rely on an earlier
+                // event. forSend: the doc-switch branch must not
+                // cancel this not-yet-started request.
+                RefreshContextBar(forSend: true);
+                await UiPump.YieldAsync();
+                if (_disposed ||
+                    Volatile.Read(ref _cancelQueuedSend) != 0)
+                {
+                    _busy = false;
+                    if (!_disposed) View.Chat.SetBusy(false);
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                _busy = false;
+                Logger.Error("ui", "SendMessage context setup failed", ex);
+                try { if (!_disposed) View.Chat.SetBusy(false); } catch { }
+                try { if (!_disposed) View.Chat.ShowError(ErrorPresenter.Format(ex)); } catch { }
+                return;
+            }
             string requestDocKey = _docKey;
             int requestScopeVersion = Volatile.Read(ref _documentScopeVersion);
 
@@ -1156,25 +1308,48 @@ namespace OMNIX.Core.Ui
             System.Windows.Threading.DispatcherTimer heartbeat = null;
             try
             {
-                _busy = true;
+                // _busy/SetBusy(true) already raised before the
+                // COM context read above (elapsed paints first).
                 // Both queues: journal entries left by a request that ended
                 // via disposal/document-switch must not attach (accept/
                 // reject!) to the next request's bubble, possibly in
                 // another document.
                 lock (_citationGate) { _pendingCitations.Clear(); _pendingJournal.Clear(); _pendingResultFa = null; _pendingResultEn = null; }
-                View.Chat.SetBusy(true);
-
+                // Bubble/history show the short instruction plus a
+                // one-line attachment summary, never the whole long
+                // prompt (rendering it is what froze the pane).
+                string displayText = text;
+                if (attachment != null)
+                {
+                    string summary = "📎 " + attachment.FileName +
+                        " (" + attachment.CharCount.ToString(
+                            System.Globalization.CultureInfo.InvariantCulture) +
+                        " chars, " + attachment.PartCount.ToString(
+                            System.Globalization.CultureInfo.InvariantCulture) +
+                        " parts)";
+                    displayText = displayText.Length == 0
+                        ? summary : displayText + "\n" + summary;
+                }
                 userTurn = new ChatTurn
                 {
                     Role = ChatRole.User,
-                    Text = text,
-                    TimestampUtc = DateTime.UtcNow
+                    Text = displayText,
+                    TimestampUtc = DateTime.UtcNow,
+                    TextAttachmentFileName = attachment != null
+                        ? attachment.FileName : null,
+                    TextAttachmentChars = attachment != null
+                        ? attachment.CharCount : 0,
+                    TextAttachmentSha256 = attachment != null
+                        ? attachment.Sha256 : null
                 };
                 if (image != null && image.PngBytes != null && image.PngBytes.Length > 0)
                     userTurn.Images = new List<ImageAttachment> { image };
 
                 AddTurn(userTurn);
                 View.Chat.AppendTurn(userTurn);
+                // Let the user bubble + elapsed seconds paint
+                // before disk persistence blocks the UI thread.
+                await UiPump.YieldAsync();
                 Persist(requestDocKey);
 
                 assistantTurn = new ChatTurn
@@ -1185,6 +1360,9 @@ namespace OMNIX.Core.Ui
                 };
                 bubble = View.Chat.AppendTurn(assistantTurn);
                 bubble.AppendText("…");
+                // Busy state + bubbles paint before checkpoint load
+                // and prompt building block this thread again.
+                await UiPump.YieldAsync();
 
                 if (_cts != null)
                 {
@@ -1278,7 +1456,10 @@ namespace OMNIX.Core.Ui
             try
             {
                 var checkpointKey = requestDocKey + "|execution-plan";
-                var checkpoints = _historyStore.Load(checkpointKey);
+                // Pure file/DPAPI work: off the UI thread (its
+                // mutex wait froze Send behind other hosts).
+                var checkpoints = await Task.Run(
+                    () => _historyStore.Load(checkpointKey));
                 _toolExecutor.Execution.PreviousCheckpoint = checkpoints.Count == 0 ? null : checkpoints[checkpoints.Count - 1].Text;
                 _toolExecutor.Execution.SaveCheckpoint = checkpointText => _historyStore.Save(checkpointKey,
                     new List<ChatTurn> { new ChatTurn { Role = ChatRole.Assistant, Text = checkpointText, TimestampUtc = DateTime.UtcNow } });
@@ -1287,12 +1468,56 @@ namespace OMNIX.Core.Ui
                 // silently re-sends the other app's context.
                 string handoffText = _pendingHandoffText;
                 _pendingHandoffText = null;
+                // The model gets the attachment in full (numbered
+                // parts); the stored turn keeps only the summary.
+                ChatTurn modelTurn = userTurn;
+                if (attachment != null)
+                {
+                    // Split/concat of up to 1M chars off the UI
+                    // thread; pure text work, no COM affinity.
+                    string rendered = await Task.Run(
+                        () => attachment.RenderForModel(text));
+                    ct.ThrowIfCancellationRequested();
+                    modelTurn = new ChatTurn
+                    {
+                        Role = ChatRole.User,
+                        Text = rendered,
+                        Images = userTurn.Images,
+                        TimestampUtc = userTurn.TimestampUtc,
+                        TextAttachmentFileName = attachment.FileName,
+                        TextAttachmentChars = attachment.CharCount,
+                        TextAttachmentSha256 = attachment.Sha256
+                    };
+                }
+                // Reuse the context RefreshContextBar read at
+                // Send (full COM: selection, previews, named
+                // ranges, charts) instead of reading it a
+                // second time for the prompt — Send paid two
+                // full context reads before the provider call,
+                // and the snapshot is what the user saw when
+                // pressing Send. Only when it still names this
+                // request's document: a transient-empty or
+                // failed refresh leaves _lastContext stale, and
+                // a stale other-document context must never
+                // reach the prompt, so fall back to a fresh
+                // read then.
+                var promptContext = _lastContext;
+                if (promptContext == null ||
+                    (string.IsNullOrWhiteSpace(
+                         promptContext.DocumentName) &&
+                     string.IsNullOrWhiteSpace(
+                         promptContext.DocumentPath)) ||
+                    !string.Equals(
+                        StableDocumentKey(promptContext),
+                        requestDocKey,
+                        StringComparison.OrdinalIgnoreCase))
+                    promptContext = _adapter.ReadContext();
                 var request = new ChatRequest
                 {
-                    SystemPrompt = AiGateway.AiGateway.BuildSystemPrompt(_adapter, _adapter.ReadContext()),
+                    SystemPrompt = AiGateway.AiGateway.BuildSystemPrompt(_adapter, promptContext),
                     History = historySnapshot
                         .Take(Math.Max(0, historySnapshot.Count - 1)).ToList(),
-                    UserTurn = userTurn,
+                    UserTurn = modelTurn,
                     PinnedSkillId = PinnedSkillId,
                     CrossAppHandoffText = handoffText
                 };
@@ -1442,6 +1667,14 @@ Localization.Strings.T("S.Chat.Interrupted");
                 // the composer for every outcome and host/mode.
                 if (terminalPhase == null) terminalPhase = "failed";
                 try { _toolExecutor.ReportRequestPhase(terminalPhase, "request_end"); } catch { }
+                // Hand the host status bar back (live follow-along
+                // display must not outlive the request).
+                try
+                {
+                    var liveFollow = _adapter as ILiveFollowDisplay;
+                    if (liveFollow != null) liveFollow.ClearLiveFollow();
+                }
+                catch { }
                 if (!_disposed)
                 {
                     View.Chat.SetBusy(false);
@@ -1456,7 +1689,10 @@ Localization.Strings.T("S.Chat.Interrupted");
 
         public void StopStreaming()
         {
-            if (!_busy && Volatile.Read(ref _sendPending) != 0)
+            // Also while busy-in-setup (context COM read / bubble
+            // setup, before _cts exists): the flag is re-checked
+            // after the read's yield, so Stop there still stops.
+            if (Volatile.Read(ref _sendPending) != 0)
                 Interlocked.Exchange(ref _cancelQueuedSend, 1);
             CancelActiveRequest();
         }
@@ -1659,7 +1895,14 @@ Localization.Strings.T("S.Chat.Interrupted");
             }
         }
 
-        public void RetryLast()
+        public async void RetryLast()
+        {
+            try { await RetryLastAsync(); }
+            catch (Exception ex)
+            { Logger.Error("ui", "Retry failed", ex); }
+        }
+
+        private async Task RetryLastAsync()
         {
             if (_disposed || _busy || Volatile.Read(ref _sendPending) != 0) return;
             var snapshot = TurnsSnapshot();
@@ -1672,10 +1915,40 @@ Localization.Strings.T("S.Chat.Interrupted");
 
             var resend = snapshot[idx];
             ImageAttachment img = resend.HasImages ? resend.Images.FirstOrDefault(i => i != null && i.PngBytes != null && i.PngBytes.Length > 0) : null;
-            if (string.IsNullOrWhiteSpace(resend.Text) && img == null) return;
+            // Long prompt: reload the exact file (SHA-verified) so a
+            // retry after restart resends the whole prompt, not just
+            // its one-line summary. A missing/changed file falls back
+            // to the summary text instead of failing silently.
+            // Read + SHA-verify off the UI thread (up to 1M
+            // chars froze Retry); re-validate the world after.
+            LongPromptAttachment att = resend.HasTextAttachment
+                ? await LongPromptAttachment.TryLoadAsync(
+                    resend.TextAttachmentFileName,
+                    resend.TextAttachmentSha256)
+                : null;
+            if (_disposed || _busy ||
+                Volatile.Read(ref _sendPending) != 0) return;
+            var current = TurnsSnapshot();
+            int currentIdx = current.FindLastIndex(t => t != null &&
+                t.Role == ChatRole.User);
+            if (currentIdx < 0 ||
+                !ReferenceEquals(current[currentIdx], resend))
+                return; // chat changed while the file loaded
+            snapshot = current;
+            idx = currentIdx;
+            string instruction = resend.Text ?? "";
+            if (att != null)
+            {
+                int summaryAt = instruction.IndexOf(
+                    "📎 " + att.FileName, StringComparison.Ordinal);
+                if (summaryAt >= 0)
+                    instruction = instruction.Substring(0, summaryAt).Trim();
+            }
+            if (string.IsNullOrWhiteSpace(instruction) && img == null &&
+                att == null) return;
             ReplaceTurns(snapshot.Take(idx).ToList());
             View.Chat.ReloadMessages(TurnsSnapshot());
-            SendMessage(resend.Text, img);
+            SendMessage(instruction, img, att);
         }
 
         public void AttachImageFromDocument()

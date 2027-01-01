@@ -197,21 +197,21 @@ public static class Bughunt1907DbTests
         var plan = DatabaseCompiler.Compile(spec);
         Func<string, CompiledStage> stage = id =>
             plan.Stages.FirstOrDefault(s => s.Id == id);
-        var amountValidation = stage("db-validate-sales-amount");
+        var amountValidation = StageLookup.ValidationItem(plan, spec, "sales", "amount");
         check(amountValidation != null &&
-              (string)amountValidation.Args["capability"] == "validation.decimal" &&
-              (bool)amountValidation.Args["args"]["ignoreBlank"] == false,
+              (string)amountValidation["capability"] == "validation.decimal" &&
+              (bool)amountValidation["ignoreBlank"] == false,
             "1907db validation: required money gets decimal validation, blank refused");
-        var customerValidation = stage("db-validate-sales-customer");
+        var customerValidation = StageLookup.ValidationItem(plan, spec, "sales", "customer");
         check(customerValidation != null &&
-              (string)customerValidation.Args["capability"] == "validation.text_length" &&
-              (bool)customerValidation.Args["args"]["ignoreBlank"] == false,
+              (string)customerValidation["capability"] == "validation.text_length" &&
+              (bool)customerValidation["ignoreBlank"] == false,
             "1907db validation: required text gets text-length validation");
-        check(stage("db-validate-sales-when") != null &&
-              (string)stage("db-validate-sales-when").Args["capability"] == "validation.date" &&
-              stage("db-validate-sales-jalali") != null &&
-              ((string)stage("db-validate-sales-jalali").Args["args"]["formula"]).Contains("TEXT(") &&
-              stage("db-validate-sales-phone") != null,
+        check(StageLookup.ValidationItem(plan, spec, "sales", "when") != null &&
+              (string)StageLookup.ValidationItem(plan, spec, "sales", "when")["capability"] == "validation.date" &&
+              StageLookup.ValidationItem(plan, spec, "sales", "jalali") != null &&
+              ((string)StageLookup.ValidationItem(plan, spec, "sales", "jalali")["formula"]).Contains("TEXT(") &&
+              StageLookup.ValidationItem(plan, spec, "sales", "phone") != null,
             "1907db validation: date/jalali/phone columns validated");
         var summary = stage("db-summary");
         string summaryJson = summary.Args.ToString();

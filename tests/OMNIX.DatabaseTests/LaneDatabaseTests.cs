@@ -190,12 +190,16 @@ internal static class LaneDatabaseTests
         Check(!sumifCancelled.Contains("<>لغو"),
             "lane cancelled: explicit لغو sumif is not self-excluding",
             sumifCancelled);
-        var totals = plan.Stages.FirstOrDefault(s => s.Id.StartsWith("ds-totals-") &&
-            ((string)s.Args["formula"] ?? "").Contains("SUM"));
-        Check(totals != null &&
-              ((string)totals.Args["formula"]).Contains("<>حذف‌شده"),
+        string totalsFormula = plan.Stages
+            .Where(s => s.Id.StartsWith("ds-totals-") &&
+                s.Args["cells"] is JArray)
+            .SelectMany(s => ((JArray)s.Args["cells"])
+                .OfType<JObject>())
+            .Select(c => (string)c["formula"] ?? "")
+            .FirstOrDefault(f => f.Contains("SUM")) ?? "";
+        Check(totalsFormula.Contains("<>حذف‌شده"),
             "lane cancelled: totals row excludes both status fields",
-            totals == null ? "no totals stage" : (string)totals.Args["formula"]);
+            totalsFormula == "" ? "no totals stage" : totalsFormula);
     }
 
     private static void AggregateAndAutoFrom()
@@ -220,9 +224,8 @@ internal static class LaneDatabaseTests
         if (spec != null)
         {
             var plan = DatabaseCompiler.Compile(spec);
-            var agg = plan.Stages.FirstOrDefault(s =>
-                s.Id == "db-aggregate-goods-stock");
-            string formula = agg == null ? "" : (string)agg.Args["formula"];
+            string formula = StageLookup.CellFormula(plan, "stock",
+                "db-aggregate-") ?? "";
             Check(formula.Contains("<>لغو") && formula.Contains("<>برگشتی"),
                 "lane aggregate: exclusion derived when values omitted", formula);
             double value;

@@ -8,7 +8,7 @@ using OMNIX.Core.Logging;
 using OMNIX.Core.Security;
 using OMNIX.Core.Tools;
 
-// Monitor gaps lane: audit baselines 161/83/79, byTool/byCapability/
+// Monitor gaps lane: audit baselines 163/84/79, byTool/byCapability/
 // bySkill/byMode/byHost summaries, structured capability/skill/mode
 // fields, ambiguous outcomes never success, skill inventory/truncation,
 // formula category, export particles, dropped/dedupe counts.
@@ -55,13 +55,13 @@ internal static class MonitorGapsTests
 
     private static void Baselines(Action<bool, string> check)
     {
-        check(BugMonitorAudit.ExcelCapabilityBaseline == 161 &&
-              BugMonitorAudit.WordCapabilityBaseline == 83 &&
+        check(BugMonitorAudit.ExcelCapabilityBaseline == 163 &&
+              BugMonitorAudit.WordCapabilityBaseline == 84 &&
               BugMonitorAudit.PowerPointCapabilityBaseline == 79,
-            "gaps: audit baselines 161/83/79");
+            "gaps: audit baselines 163/84/79");
         var exact = new List<string[]>();
-        exact.AddRange(Caps("Excel", 161));
-        exact.AddRange(Caps("Word", 83));
+        exact.AddRange(Caps("Excel", 163));
+        exact.AddRange(Caps("Word", 84));
         exact.AddRange(Caps("PowerPoint", 79));
         var findings = new List<JObject>();
         BugMonitorAudit.AuditCapabilities(exact, findings);
@@ -69,26 +69,26 @@ internal static class MonitorGapsTests
         foreach (JObject f in findings)
             if ((string)f["checkId"] == "capability.surface_shrunk")
                 shrunk = true;
-        check(!shrunk, "gaps: exact 161/83/79 surface not shrunk");
+        check(!shrunk, "gaps: exact 163/84/79 surface not shrunk");
         JObject counts = BugMonitorAudit.CapabilityCounts(exact);
-        check((int)counts["Excel"] == 161 && (int)counts["Word"] == 83 &&
-              (int)counts["PowerPoint"] == 79 && (int)counts["total"] == 323,
-            "gaps: capability counts 323 = 161/83/79");
+        check((int)counts["Excel"] == 163 && (int)counts["Word"] == 84 &&
+              (int)counts["PowerPoint"] == 79 && (int)counts["total"] == 326,
+            "gaps: capability counts 326 = 163/84/79");
 
         var shortRows = new List<string[]>();
-        shortRows.AddRange(Caps("Excel", 160));
-        shortRows.AddRange(Caps("Word", 83));
+        shortRows.AddRange(Caps("Excel", 162));
+        shortRows.AddRange(Caps("Word", 84));
         shortRows.AddRange(Caps("PowerPoint", 79));
         var shortFindings = new List<JObject>();
         BugMonitorAudit.AuditCapabilities(shortRows, shortFindings);
         bool baselineEvidence = false;
         foreach (JObject f in shortFindings)
             if ((string)f["checkId"] == "capability.surface_shrunk" &&
-                (int)f["evidence"]["baseline"] == 161 &&
-                (int)f["evidence"]["count"] == 160)
+                (int)f["evidence"]["baseline"] == 163 &&
+                (int)f["evidence"]["count"] == 162)
                 baselineEvidence = true;
         check(baselineEvidence,
-            "gaps: 160 Excel capabilities shrunk vs baseline 161");
+            "gaps: 162 Excel capabilities shrunk vs baseline 163");
     }
 
     private static void Classification(Action<bool, string> check)
@@ -274,13 +274,13 @@ internal static class MonitorGapsTests
 
             // Full audit report carries baselines/counts/inventory.
             var exact = new List<string[]>();
-            exact.AddRange(Caps("Excel", 161));
-            exact.AddRange(Caps("Word", 83));
+            exact.AddRange(Caps("Excel", 163));
+            exact.AddRange(Caps("Word", 84));
             exact.AddRange(Caps("PowerPoint", 79));
             JObject audit = BugMonitorAudit.Audit(null, null, null, exact,
                 null, new List<SkillPack> { Pack("excel-database", 300) });
-            check((int)audit["capabilityBaselines"]["Excel"] == 161 &&
-                  (int)audit["capabilityCounts"]["total"] == 323 &&
+            check((int)audit["capabilityBaselines"]["Excel"] == 163 &&
+                  (int)audit["capabilityCounts"]["total"] == 326 &&
                   (int)audit["skillInventory"]["count"] == 1,
                 "gaps: audit report baselines/counts/skill inventory");
         }

@@ -226,8 +226,8 @@ internal static class ModeSelectorTests
             "mode: selector never locked/disabled (Ali)");
 
         // --- context strip: compact lower status line only ---
-        int composerRow = chatXaml.IndexOf("<Border Grid.Row=\"3\"", StringComparison.Ordinal);
-        int contextRow = chatXaml.IndexOf("x:Name=\"ContextBar\" Grid.Row=\"4\"",
+        int composerRow = chatXaml.IndexOf("<Border Grid.Row=\"4\"", StringComparison.Ordinal);
+        int contextRow = chatXaml.IndexOf("x:Name=\"ContextBar\" Grid.Row=\"5\"",
             StringComparison.Ordinal);
         check(composerRow >= 0 && contextRow > composerRow,
             "context: strip is the lower status line under the composer");

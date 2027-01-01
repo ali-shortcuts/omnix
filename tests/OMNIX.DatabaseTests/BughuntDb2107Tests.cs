@@ -121,37 +121,32 @@ internal static class BughuntDb2107Tests
             "db2107 jalali/cap spec parses (2.5 trillion sample)");
         if (spec == null) return;
         var plan = DatabaseCompiler.Compile(spec);
-        Func<string, JObject> args = id =>
-        {
-            var st = plan.Stages.FirstOrDefault(s => s.Id == id);
-            return st == null ? null : st.Args["args"] as JObject;
-        };
-        var dateVal = plan.Stages.FirstOrDefault(
-            s => s.Id == "db-validate-sales-date");
+        Func<string, JObject> args = field =>
+            StageLookup.ValidationItem(plan, spec, "sales", field);
+        var dateVal = args("date");
         Check(dateVal != null &&
-              (string)dateVal.Args["capability"] ==
+              (string)dateVal["capability"] ==
                   "validation.custom_formula" &&
-              !(bool)args("db-validate-sales-date")["ignoreBlank"] &&
-              ((string)args("db-validate-sales-date")["formula"])
+              !(bool)args("date")["ignoreBlank"] &&
+              ((string)args("date")["formula"])
                   .Contains("MOD("),
             "db2107 jalali: required custom validation, ignoreBlank=false");
-        var dueVal = plan.Stages.FirstOrDefault(
-            s => s.Id == "db-validate-sales-due");
+        var dueVal = args("due");
         Check(dueVal != null &&
-              (string)dueVal.Args["capability"] ==
+              (string)dueVal["capability"] ==
                   "validation.custom_formula" &&
-              (bool)args("db-validate-sales-due")["ignoreBlank"],
+              (bool)args("due")["ignoreBlank"],
             "db2107 jalali: optional custom validation too");
-        Check(args("db-validate-sales-date") != null &&
-              ((string)args("db-validate-sales-date")["errorMessage"])
+        Check(args("date") != null &&
+              ((string)args("date")["errorMessage"])
                   .Contains("1403/07/15") &&
               !plan.Stages.Any(s => s.Id.EndsWith("-alert")),
             "db2107 jalali: alert text rides validation stage");
-        Check((string)args("db-validate-sales-amount")["max"] ==
+        Check((string)args("amount")["max"] ==
                   "999999999999999" &&
-              (string)args("db-validate-sales-amount")["min"] ==
+              (string)args("amount")["min"] ==
                   "-999999999999999" &&
-              args("db-validate-sales-amount")["address"] != null,
+              args("amount")["address"] != null,
             "db2107 cap: validation bounds match 15-digit sample cap");
     }
 
@@ -332,7 +327,9 @@ internal static class BughuntDb2107Tests
         Check(spec.Entity("sales").Field("imei").Type == "lookup",
             "db2107 imei: sale imei is a lookup to phones");
         var plan = DatabaseCompiler.Compile(spec);
-        Check(plan.Stages.Any(s => s.Id == "db-uniq-phones-imei"),
+        Check(plan.Stages.Any(s => s.Id == "db-uniq-phones-imei" ||
+                  (s.Id.StartsWith("db-uniq-batch-") &&
+                   s.Args.ToString().Contains(phones.Sheet))),
             "db2107 imei: duplicate highlight stage exists");
         var val = plan.Stages.FirstOrDefault(
             s => s.Id == "db-uniqval-phones-imei");

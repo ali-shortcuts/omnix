@@ -193,7 +193,7 @@ namespace OMNIX.Word
                 IntPtr key = ActiveWindowKey();
                 WorkspaceController controller;
                 if (key != IntPtr.Zero && _controllers.TryGetValue(key, out controller))
-                    controller.RefreshContextBar();
+                    controller.RefreshContextBarCoalesced();
             }
             catch { }
         }

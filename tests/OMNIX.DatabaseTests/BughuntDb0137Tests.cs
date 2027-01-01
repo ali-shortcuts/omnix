@@ -288,12 +288,12 @@ internal static class BughuntDb0137Tests
         var grocery = Load("grocery");
         if (grocery == null) return;
         var plan = DatabaseCompiler.Compile(grocery);
-        var stage = plan.Stages.FirstOrDefault(
-            s => s.Id == "db-validate-sales-date");
+        var stage = StageLookup.ValidationItem(plan, grocery,
+            "sales", "date");
         Check(stage != null, "bughunt-db0137: jalali validation stage exists",
             string.Join(",", plan.Stages.Select(s => s.Id)));
         if (stage == null) return;
-        string args = stage.Args.ToString();
+        string args = stage.ToString();
         // Digit-exact TEXT round-trip (db0337) supersedes the LEN
         // shape pin; year floor stays, upper bound is the droppable
         // term when the 255-char validation cap requires it.

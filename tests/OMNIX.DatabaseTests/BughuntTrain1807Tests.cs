@@ -12,8 +12,8 @@ internal static class BughuntTrain1807Tests
         Action<object, object, string> eq)
     {
         // Count honesty: validation must not drop any bundled record.
-        eq(19557, KnowledgeCorpus.Count,
-            "bh1807: corpus still loads 19557 valid records");
+        eq(21022, KnowledgeCorpus.Count,
+            "bh1807: corpus still loads 21022 valid records");
 
         // Punctuation attached to an exact function name used to match
         // nothing ("SUMIFS," -> 0 matches although the record exists).

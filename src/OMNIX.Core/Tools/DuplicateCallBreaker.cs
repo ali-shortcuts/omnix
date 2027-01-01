@@ -160,29 +160,103 @@ namespace OMNIX.Core.Tools
             try
             {
                 var parsed = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseTokenBounded(args.Length == 0 ? "{}" : args);
-                args = Canonical(parsed);
+                args = Canonical(parsed, true);
             }
             catch { /* malformed args: raw text is the fingerprint */ }
+            // Fingerprints are retained in breaker history: a
+            // huge malformed args blob must not pin megabytes
+            // per entry. Length + head still distinguishes
+            // respellings at any realistic size (args past the
+            // gateway cap never execute anyway).
+            if (args.Length > 64 * 1024)
+                args = args.Substring(0, 64 * 1024) +
+                    "\nlen=" + args.Length;
             return (toolName ?? "").Trim().ToLowerInvariant() + "\n" + args;
         }
 
-        private static string Canonical(JToken token)
+        private static string Canonical(JToken token,
+            bool topLevel = false, string topKey = null)
         {
             var obj = token as JObject;
             if (obj != null)
                 return "{" + string.Join(",", obj.Properties()
-                    .OrderBy(p => p.Name, StringComparer.Ordinal)
+                    // A top-level JSON null is "omitted" to the
+                    // executor/schema, so adding "note":null must
+                    // not respell the same write past duplicate
+                    // protection. Nested nulls are data and stay.
+                    .Where(p => !topLevel ||
+                        p.Value.Type != JTokenType.Null)
+                    // Top-level argument names are case-insensitive
+                    // at the executor ({"Sheet":..} == {"sheet":..}),
+                    // so respelling case must not evade duplicate
+                    // protection. Nested keys (spec entity names)
+                    // stay case-sensitive: they are data.
+                    .OrderBy(p => topLevel
+                            ? p.Name.Trim().ToLowerInvariant()
+                            : p.Name,
+                        StringComparer.Ordinal)
                     // Property names must be JSON-escaped: unescaped,
                     // {"x\":1,\"y":2} canonicalized to the same
                     // fingerprint as {"x":1,"y":2} and a distinct call
                     // was warn-blocked as a duplicate.
-                    .Select(p => Newtonsoft.Json.JsonConvert.ToString(p.Name) +
-                                 ":" + Canonical(p.Value))
+                    .Select(p => Newtonsoft.Json.JsonConvert.ToString(
+                                     topLevel
+                                         ? p.Name.Trim()
+                                             .ToLowerInvariant()
+                                         : p.Name) +
+                                 ":" + Canonical(p.Value, false,
+                                     topLevel
+                                         ? p.Name.Trim()
+                                             .ToLowerInvariant()
+                                         : null))
                     .ToArray()) + "}";
+            // Top-level target respellings are the same write:
+            // Excel sheet names are case-insensitive and
+            // A1/$a$1/B2:A1 name the same range, so respelling
+            // the target must not evade successful-write
+            // duplicate protection. Value strings stay exact
+            // ("5" text is not the number 5).
+            if (topKey != null &&
+                token.Type == JTokenType.String)
+            {
+                string text = ((string)token).Trim();
+                if (topKey == "sheet")
+                    return Newtonsoft.Json.JsonConvert.ToString(
+                        text.ToLowerInvariant());
+                if (topKey == "address" || topKey == "range" ||
+                    topKey == "cell")
+                {
+                    int row, column, rows, columns;
+                    string sheet;
+                    // Whole-column/row forms (B:B, 2:5) are NOT
+                    // the bounded B1:B100/ A2:AF5 range for a
+                    // write, however the read parser bounds them;
+                    // only cell/cell ranges canonicalize by coords.
+                    string bare = text;
+                    int bang = bare.LastIndexOf('!');
+                    if (bang >= 0) bare = bare.Substring(bang + 1);
+                    bool cellForm = bare.Split(':')
+                        .All(part => part.Any(char.IsLetter) &&
+                                     part.Any(char.IsDigit));
+                    if (cellForm &&
+                        ToolCallParser.TryParseA1Range(text,
+                            out row, out column, out rows,
+                            out columns, out sheet))
+                        return Newtonsoft.Json.JsonConvert
+                            .ToString("R" + row + "C" + column +
+                                "+" + rows + "x" + columns +
+                                (sheet == null ? "" :
+                                    "@" + sheet.Trim()
+                                        .ToLowerInvariant()));
+                    return Newtonsoft.Json.JsonConvert.ToString(
+                        text.Replace("$", "")
+                            .ToUpperInvariant());
+                }
+            }
             var arr = token as JArray;
             if (arr != null)
                 return "[" + string.Join(",",
-                    arr.Select(Canonical).ToArray()) + "]";
+                    arr.Select(item => Canonical(item)).ToArray()) + "]";
             // Numeric canonical form: {"value":1} vs {"value":1.0}
             // (or 100 vs 1e2) is the same write and must not evade
             // successful-write duplicate protection by respelling.

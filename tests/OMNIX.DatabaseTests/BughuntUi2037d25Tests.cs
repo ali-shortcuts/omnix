@@ -196,7 +196,7 @@ internal static class BughuntUi2037d25Tests
             new[] { "x:Key=\"" }, StringSplitOptions.None).Length - 1;
         int enKeys = enXml.Split(
             new[] { "x:Key=\"" }, StringSplitOptions.None).Length - 1;
-        check(faKeys == 410 && enKeys == 410,
-            "ui2037d25: fa/en key parity 410=410");
+        check(faKeys == 412 && enKeys == 412,
+            "ui2037d25: fa/en key parity 412=412");
     }
 }

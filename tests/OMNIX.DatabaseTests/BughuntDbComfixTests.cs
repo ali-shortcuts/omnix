@@ -65,17 +65,23 @@ internal static class BughuntDbComfixTests
         if (spec != null)
         {
             var plan = DatabaseCompiler.Compile(spec);
-            var seedBalance = plan.Stages.FirstOrDefault(s => s.Id == "db-seed-students-balance");
-            var seedId = plan.Stages.FirstOrDefault(s => s.Id == "db-seed-students-id");
-            Check(seedBalance != null && seedBalance.Tool == "insert_formula" &&
-                  ((string)seedBalance.Args["formula"]).Contains("COUNT("),
+            var seedStage = plan.Stages.FirstOrDefault(s =>
+                s.Id.StartsWith("db-seed-students-"));
+            string seedBalance = StageLookup.CellFormula(plan,
+                "balance", "db-seed-");
+            string seedId = StageLookup.CellFormula(plan, "id",
+                "db-seed-");
+            Check(seedStage != null &&
+                  seedStage.Tool == "insert_formula" &&
+                  seedBalance != null &&
+                  seedBalance.Contains("COUNT("),
                 "bughunt-db: empty entity seeds balance formula before fill-down",
-                seedBalance == null ? "no seed stage" : (string)seedBalance.Args["formula"]);
-            Check(seedId != null &&
-                  ((string)seedId.Args["formula"]).Contains("ROW()"),
+                seedBalance ?? "no seed stage");
+            Check(seedId != null && seedId.Contains("ROW()"),
                 "bughunt-db: empty entity seeds id formula");
-            int seedIndex = plan.Stages.IndexOf(seedBalance);
-            int fillIndex = plan.Stages.FindIndex(s => s.Id == "db-fill-students-balance");
+            int seedIndex = plan.Stages.IndexOf(seedStage);
+            int fillIndex = plan.Stages.FindIndex(s =>
+                s.Id.StartsWith("db-fill-students-"));
             Check(seedIndex >= 0 && fillIndex > seedIndex,
                 "bughunt-db: seed stage runs before its fill-down stage");
         }
@@ -116,13 +122,14 @@ internal static class BughuntDbComfixTests
                 if (entity.Rows.Count != 0) continue;
                 foreach (var field in entity.Fields)
                     if (field.IsComputed && !field.IsAggregate &&
-                        !plan.Stages.Any(s => s.Id == "db-seed-" + entity.Key + "-" + field.Key ||
-                            // NormalizeStageIds may shorten long ids; the
-                            // seed must exist under some id for this cell.
-                            (s.Tool == "insert_formula" &&
-                             (string)s.Args["sheet"] == entity.Sheet &&
-                             (string)s.Args["address"] ==
-                                 DatabaseCompiler.ColumnLetter(entity.FieldIndex(field.Key) + 1) + "5")))
+                        !plan.Stages.Any(s =>
+                            s.Tool == "insert_formula" &&
+                            (string)s.Args["sheet"] == entity.Sheet &&
+                            s.Args["cells"] is JArray &&
+                            ((JArray)s.Args["cells"])
+                                .OfType<JObject>()
+                                .Any(c => (string)c["address"] ==
+                                    DatabaseCompiler.ColumnLetter(entity.FieldIndex(field.Key) + 1) + "5")))
                         missing.Add(entity.Key + "." + field.Key);
             }
             Check(missing.Count == 0,

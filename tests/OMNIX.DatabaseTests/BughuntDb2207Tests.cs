@@ -118,15 +118,15 @@ internal static class BughuntDb2207Tests
         if (spec != null)
         {
             var plan = DatabaseCompiler.Compile(spec);
-            var val = plan.Stages.FirstOrDefault(
-                s => s.Id == "db-validate-sales-date");
-            var args = val == null ? null : val.Args["args"] as JObject;
+            var args = StageLookup.ValidationItem(plan, spec,
+                "sales", "date");
             Check(args != null &&
                   (string)args["alertStyle"] == "warning" &&
                   ((string)args["formula"]).Length <= 255 &&
                   ((string)args["errorMessage"]).Contains("رقم فارسی"),
                 "db2207 jalali: warning alert, Persian digits accepted");
-            Check(plan.Stages.Any(s => s.Id == "db-jalali-sales-date" &&
+            Check(plan.Stages.Any(s => (s.Id == "db-jalali-sales-date" ||
+                      s.Id.StartsWith("db-jalali-batch-")) &&
                       (string)s.Args["capability"] ==
                           "conditional.formula"),
                 "db2207 jalali: invalid-highlight stage emitted");
@@ -254,7 +254,11 @@ internal static class BughuntDb2207Tests
         // Totals postcondition expected value resolves the helper:
         // sample sale qty 2 of a دانه product, not 0.
         var totals = plan.Stages.Where(s =>
-            s.Id.Contains("ds-totals") && s.Id.Contains("qty")).ToList();
+            s.Id.Contains("ds-totals") &&
+            s.Args["cells"] is JArray &&
+            ((JArray)s.Args["cells"]).OfType<JObject>()
+                .Any(c => (string)c["field"] == "qty" &&
+                    c["formula"] != null)).ToList();
         Check(totals.Any(s => s.Checks != null &&
                   s.Checks.ToString().Contains("\"value\": 2")),
             "db2207 unit: per-unit expected total resolves lookup");
@@ -285,9 +289,10 @@ internal static class BughuntDb2207Tests
             "db2207 imei: price snapshot matches device, not model");
         var plan = DatabaseCompiler.Compile(spec);
         var salesUniq = plan.Stages.FirstOrDefault(
-            s => s.Id == "db-uniq-sales-imei");
+            s => s.Id == "db-uniq-sales-imei" ||
+                 s.Id.StartsWith("db-uniq-batch-"));
         string formula = salesUniq == null ? ""
-            : (string)(salesUniq.Args["args"] as JObject)["formula"];
+            : salesUniq.Args.ToString();
         Check((formula.Contains("COUNTIFS(") || formula.Contains("SUMPRODUCT(")) &&
               formula.Contains("برگشتی") && formula.Contains("لغو"),
             "db2207 imei: active-duplicate sale highlight, returns exempt");
@@ -681,9 +686,7 @@ internal static class BughuntDb2207Tests
             "bughunt-db2207: cash book parses");
         if (spec == null) return;
         var plan = DatabaseCompiler.Compile(spec);
-        var agg = plan.Stages.FirstOrDefault(
-            s => s.Id == "db-aggregate-cash_book-balance");
-        string formula = agg == null ? "" : (string)agg.Args["formula"];
+        string formula = StageLookup.CellFormula(plan, "balance", "db-aggregate-") ?? "";
         Check(formula.Contains("ISNUMBER($B5)") &&
               formula.Contains("ISLOGICAL($B5)"),
             "bughunt-db2207: numeric/bool key takes exact SUMPRODUCT twin",

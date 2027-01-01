@@ -239,12 +239,105 @@ namespace OMNIX.Core.Tools
                                 rowPlan.SubtitleFontColor);
                             subtitle.HorizontalAlignment = AlignmentOf(rowPlan.SubtitleAlignment);
                             subtitle.VerticalAlignment = Excel.XlVAlign.xlVAlignCenter;
+                            subtitle.WrapText = true;
                             if (font == "Tahoma" || font == "Calibri")
                                 subtitle.Font.Name = font;
                             ((Excel.Range)created.Rows[rowPlan.SubtitleRowNumber]).RowHeight =
                                 rowPlan.SubtitleRowHeightPt;
                         });
                     }
+                }
+                // Top navigation tabs (row 3): one HYPERLINK tab
+                // per workbook sheet, written as ONE formula array.
+                // Formula hyperlinks accept targets that do not
+                // exist yet (later sheets of this build), unlike
+                // Hyperlinks.Add. Frozen with rows 1-4, so sections
+                // open from the top of the workbook, not only from
+                // the sheet tabs at the bottom.
+                if (rowPlan.NavSheets != null &&
+                    rowPlan.NavSheets.Count > 1)
+                {
+                    var navRange = ((Excel.Range)created.Cells[
+                        Agent.Database.DesignSystem.SpacerRow, 1])
+                        .Resize[1, rowPlan.NavSheets.Count];
+                    var navFormulas = new object[1, rowPlan.NavSheets.Count];
+                    for (int i = 0; i < rowPlan.NavSheets.Count; i++)
+                    {
+                        string target = rowPlan.NavSheets[i];
+                        navFormulas[0, i] = "=HYPERLINK(\"#'" +
+                            target.Replace("'", "''") +
+                            "'!A1\",\"" +
+                            target.Replace("\"", "\"\"") + "\")";
+                    }
+                    // The tab FORMULAS are content, not cosmetics:
+                    // Ali's sections must open from the top, so a
+                    // rejected write or a read-back mismatch fails
+                    // the sheet (rolled back by the caller) instead
+                    // of warning-and-continuing with no tab row —
+                    // TryCosmetic had no postcondition at all.
+                    // Only the styling below stays cosmetic.
+                    navRange.Formula = navFormulas;
+                    object storedNav = navRange.Formula;
+                    for (int i = 0; i < rowPlan.NavSheets.Count; i++)
+                    {
+                        string stored = Convert.ToString(
+                            ExcelCellBatch.MatrixCell(storedNav, 0, i,
+                                1, rowPlan.NavSheets.Count),
+                            CultureInfo.InvariantCulture) ?? "";
+                        string target = rowPlan.NavSheets[i]
+                            .Replace("'", "''");
+                        if (stored.IndexOf("HYPERLINK",
+                                StringComparison.OrdinalIgnoreCase) < 0 ||
+                            stored.IndexOf(target,
+                                StringComparison.OrdinalIgnoreCase) < 0)
+                            throw new InvalidOperationException(
+                                "Navigation tab verification failed for sheet '" +
+                                rowPlan.NavSheets[i] + "'.");
+                    }
+                    TryCosmetic(created, navRange, "NavTabsStyle", () =>
+                    {
+                        navRange.Font.Size =
+                            Agent.Database.DesignSystem.BodyFontSize;
+                        navRange.Font.Bold = true;
+                        navRange.Font.Color =
+                            Agent.Database.DesignSystem.OleColor(
+                                Agent.Database.DesignSystem.Accent);
+                        string navFont = design != null
+                            ? (string)design["font"] : null;
+                        if (navFont == "Tahoma" || navFont == "Calibri")
+                            navRange.Font.Name = navFont;
+                        navRange.Interior.Color =
+                            Agent.Database.DesignSystem.OleColor(
+                                Agent.Database.DesignSystem.AccentTint);
+                        navRange.HorizontalAlignment =
+                            Excel.XlHAlign.xlHAlignCenter;
+                        navRange.VerticalAlignment =
+                            Excel.XlVAlign.xlVAlignCenter;
+                        navRange.ShrinkToFit = true;
+                        navRange.Borders.LineStyle =
+                            Excel.XlLineStyle.xlContinuous;
+                        navRange.Borders.Weight =
+                            Excel.XlBorderWeight.xlThin;
+                        ((Excel.Range)created.Rows[
+                            Agent.Database.DesignSystem.SpacerRow])
+                            .RowHeight = rowPlan.NavRowHeightPt;
+                        int current = rowPlan.NavSheets.FindIndex(
+                            n => string.Equals(n,
+                                rowPlan.NavCurrentSheet,
+                                StringComparison.OrdinalIgnoreCase));
+                        if (current >= 0)
+                        {
+                            var cell = (Excel.Range)created.Cells[
+                                Agent.Database.DesignSystem.SpacerRow,
+                                current + 1];
+                            cell.Interior.Color =
+                                Agent.Database.DesignSystem.OleColor(
+                                    Agent.Database.DesignSystem.Accent);
+                            cell.Font.Color =
+                                Agent.Database.DesignSystem.OleColor(
+                                    Agent.Database.DesignSystem.AccentInk);
+                        }
+                    });
                 }
                 int dataRowCount = Math.Max(1, rows.Count);
                 var area = ((Excel.Range)created.Cells[headerRow, 1]).Resize[dataRowCount + 1, headers.Count];
@@ -281,17 +374,26 @@ namespace OMNIX.Core.Tools
                     header.VerticalAlignment = Excel.XlVAlign.xlVAlignCenter;
                     area.VerticalAlignment = Excel.XlVAlign.xlVAlignCenter;
                 });
-                TryCosmetic(created, area, "ColumnsAutoFit",
-                    () => area.Columns.AutoFit());
-                for (int c = 1; c <= headers.Count; c++)
+                // Design widths are exact: AutoFit + per-column
+                // clamp reads were pure COM cost that ApplyDesign
+                // then overwrote column by column anyway.
+                bool designWidths = design != null &&
+                    design["columns"] is JArray &&
+                    ((JArray)design["columns"]).Count > 0;
+                if (!designWidths)
                 {
-                    int captured = c;
-                    TryCosmetic(created, area, "ColumnWidthClamp", () =>
+                    TryCosmetic(created, area, "ColumnsAutoFit",
+                        () => area.Columns.AutoFit());
+                    for (int c = 1; c <= headers.Count; c++)
                     {
-                        var column = (Excel.Range)created.Columns[captured];
-                        if (Convert.ToDouble(column.ColumnWidth) > 36d) column.ColumnWidth = 36d;
-                        else if (Convert.ToDouble(column.ColumnWidth) < 10d) column.ColumnWidth = 10d;
-                    });
+                        int captured = c;
+                        TryCosmetic(created, area, "ColumnWidthClamp", () =>
+                        {
+                            var column = (Excel.Range)created.Columns[captured];
+                            if (Convert.ToDouble(column.ColumnWidth) > 36d) column.ColumnWidth = 36d;
+                            else if (Convert.ToDouble(column.ColumnWidth) < 10d) column.ColumnWidth = 10d;
+                        });
+                    }
                 }
                 TryCosmetic(created, header, "HeaderRowAutoFit",
                     () => header.EntireRow.AutoFit());
@@ -506,14 +608,42 @@ namespace OMNIX.Core.Tools
                         Math.Max(4d, Math.Min(30d, capturedSpacerHeight)));
             }
 
+            // Compiled builds defer print setup to ONE ds-print
+            // stage per sheet at the end (page.setup capability);
+            // a direct create_data_table still applies it here.
+            if (design["deferPrint"] != null &&
+                design["deferPrint"].Type == JTokenType.Boolean &&
+                (bool)design["deferPrint"])
+                return;
             var print = design["print"] as JObject;
             if (print == null) return;
+            ApplyPrintSetup(sheet, print, area,
+                "build_database", "create_sheet_print_setup");
+        }
+
+        /// <summary>Print setup ONCE per sheet, batched and
+        /// guarded: orientation, A4, fit wide/tall, repeat rows,
+        /// footer, gridlines. Order matters: FitToPagesWide and
+        /// FitToPagesTall are set BEFORE Zoom=false (the PIA has
+        /// no PageSetup.FitToPage; Zoom=false is its proxy), and
+        /// every property is isolated — a rejected FitToPagesTall
+        /// (Ali's Excel) warns and rolls back only itself, never
+        /// orientation/fit-wide, and never aborts the build.
+        /// Returns the exact failed property names.</summary>
+        public static List<string> ApplyPrintSetup(
+            Excel.Worksheet sheet, JObject print, Excel.Range area,
+            string tool, string stage)
+        {
+            var failed = new List<string>();
+            if (sheet == null || print == null) return failed;
             Excel.PageSetup setup;
             try { setup = sheet.PageSetup; }
             catch (Exception ex)
             {
-                PageSetupWarn(sheet, area, "PageSetup", "get", ex);
-                return;
+                if (area != null)
+                    PageSetupWarn(sheet, area, "PageSetup", "get", ex);
+                failed.Add("PageSetup");
+                return failed;
             }
             // Cosmetic print setup ONCE per sheet, batched: each
             // property isolated (a rejected FitToPagesTall warns
@@ -546,9 +676,6 @@ namespace OMNIX.Core.Tools
                 fitTall >= 0 && fitTall <= 100)
             {
                 printSpecs.Add(new Logging.PageSetupSpec(
-                    "Zoom", Logging.PageSetupValue.Bool, false,
-                    () => setup.Zoom, v => setup.Zoom = v));
-                printSpecs.Add(new Logging.PageSetupSpec(
                     "FitToPagesWide", Logging.PageSetupValue.Int, fitWide,
                     () => setup.FitToPagesWide,
                     v => setup.FitToPagesWide = Convert.ToInt32(v)));
@@ -556,6 +683,11 @@ namespace OMNIX.Core.Tools
                     "FitToPagesTall", Logging.PageSetupValue.Int, fitTall,
                     () => setup.FitToPagesTall,
                     v => setup.FitToPagesTall = Convert.ToInt32(v)));
+                // Zoom=false last: enables fit-to-page (FitToPage
+                // proxy) only after both axes are set.
+                printSpecs.Add(new Logging.PageSetupSpec(
+                    "Zoom", Logging.PageSetupValue.Bool, false,
+                    () => setup.Zoom, v => setup.Zoom = v));
             }
             string repeatRows = (string)print["repeatRows"];
             if (repeatRows != null &&
@@ -582,10 +714,12 @@ namespace OMNIX.Core.Tools
                     v => setup.PrintGridlines = Convert.ToBoolean(v)));
             string sheetName = "unknown", range = "unknown";
             try { sheetName = sheet.Name; } catch { }
-            try { range = area.Address; } catch { }
+            try { if (area != null) range = area.Address; } catch { }
+            List<string> failedProperties;
             Logging.PageSetupGuard.ExecuteCosmeticBatched(
-                "build_database", "create_sheet_print_setup",
-                sheetName, range, printSpecs);
+                tool, stage, sheetName, range, printSpecs,
+                out failedProperties);
+            return failedProperties;
         }
 
         private static bool IsSafeFooter(string footer)

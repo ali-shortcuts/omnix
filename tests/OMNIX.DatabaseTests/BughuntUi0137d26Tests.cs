@@ -49,7 +49,7 @@ using OMNIX.Core.Agent;
 //     Settings|menu only (About/Learn collapsed), no
 //     OMNIX label in the header, dark background black,
 //     activity header only "Waiting for model", no
-//     "Still waiting" text, fa/en keys 410.
+//     "Still waiting" text, fa/en keys 412.
 internal static class BughuntUi0137d26Tests
 {
     private static string RepoRoot()
@@ -134,7 +134,7 @@ internal static class BughuntUi0137d26Tests
         int heldOut = 0;
         foreach (var e in examples)
             if (TrainingModes.IsHeldOutText(e.Text)) heldOut++;
-        check(examples.Count == 19557 && heldOut == 3951,
+        check(examples.Count == 21022 && heldOut == 4261,
             "ui0137d26: corpus/split unchanged (got " +
             examples.Count + "/" + heldOut + ")");
 
@@ -203,9 +203,9 @@ internal static class BughuntUi0137d26Tests
             StringSplitOptions.None).Length - 1;
         int enKeys = enXml.Split(new[] { "x:Key=\"" },
             StringSplitOptions.None).Length - 1;
-        check(faKeys == 410 && enKeys == 410 &&
+        check(faKeys == 412 && enKeys == 412 &&
               faXml.Contains("x:Key=\"S.Tab.Chat\">گفت‌وگو<") &&
               enXml.Contains("x:Key=\"S.Tab.Chat\">Chat<"),
-            "ui0137d26 pin: fa/en keys 410, tab words localized");
+            "ui0137d26 pin: fa/en keys 412, tab words localized");
     }
 }

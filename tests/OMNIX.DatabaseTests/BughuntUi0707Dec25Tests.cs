@@ -27,7 +27,7 @@ using OMNIX.Core.Storage;
 //     '+' as a version part ("0.2+hotfix1" > "0.2"), so the
 //     downgrade gate could block a same-version repair.
 //     (Inno Pascal: source-assert + installer-iss gate.)
-// Disproven-healthy: fa/en key + placeholder parity (410/410,
+// Disproven-healthy: fa/en key + placeholder parity (412/412,
 // no placeholder mismatch, only OMNIX identical by design);
 // AppDataPaths.Combine part-escape (every caller passes a
 // constant part); ActivityLabels prefix tokens are boundary-

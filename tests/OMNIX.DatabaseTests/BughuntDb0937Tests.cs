@@ -47,7 +47,7 @@ internal static class BughuntDb0937Tests
         if (spec == null) return;
         var plan = DatabaseCompiler.Compile(spec);
         var unique = plan.Stages.Where(
-            s => s.Id.Contains("ds-unique")).ToList();
+            s => s.Id.Contains("ds-unique") || s.Id.Contains("db-uniq")).ToList();
         Check(unique.Count > 0,
             "bughunt-db0937: unique guard stage exists");
         string args = string.Join(" ", unique.Select(

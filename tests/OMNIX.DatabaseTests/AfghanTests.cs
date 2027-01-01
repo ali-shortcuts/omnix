@@ -386,9 +386,9 @@ internal static class AfghanTests
         {
             var plan = DatabaseCompiler.Compile(comma);
             Check(plan.Sheets.Contains("Lists"), "audit comma choice uses lists sheet");
-            var validate = plan.Stages.FirstOrDefault(s => s.Id == "db-validate-s-k");
+            var validate = StageLookup.ValidationItem(plan, comma, "s", "k");
             Check(validate != null &&
-                  validate.Args.ToString().Contains("Lists"),
+                  validate.ToString().Contains("Lists"),
                 "audit comma choice validation points at lists");
         }
 

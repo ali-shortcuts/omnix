@@ -28,7 +28,7 @@ using OMNIX.Core.Localization;
 //     port or backslash validated and stored the
 //     credential into the embedded corpus; swapped
 //     prompt_fa/prompt_en (no Arabic script in fa,
-//     no Latin in en -- 0/19557 embedded records)
+//     no Latin in en -- 0/21022 embedded records)
 //     poisoned the cross-lingual training pair.
 //  5. Installer manifest save: 4096 long lines (or
 //     one huge line) exceed the loader's 1 MB cap,
@@ -222,7 +222,7 @@ internal static class BughuntUi1737d25Tests
             new[] { "x:Key=\"" }, StringSplitOptions.None).Length - 1;
         int enKeys = enXml.Split(
             new[] { "x:Key=\"" }, StringSplitOptions.None).Length - 1;
-        check(faKeys == 410 && enKeys == 410,
-            "ui1737d25: fa/en key parity 410=410");
+        check(faKeys == 412 && enKeys == 412,
+            "ui1737d25: fa/en key parity 412=412");
     }
 }

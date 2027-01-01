@@ -251,15 +251,20 @@ internal static class BughuntDb0337Tests
         {
             var plan = DatabaseCompiler.Compile(school);
             string validation = null;
-            foreach (var stage in plan.Stages)
+            foreach (var stage in plan.Stages.Where(s =>
+                         s.Id.StartsWith("db-validate-")))
             {
                 var capArgs = stage.Args["args"] as Newtonsoft.Json.Linq.JObject;
-                string formula = capArgs == null ? null
-                    : (string)capArgs["formula"];
-                if (formula != null &&
-                    stage.Id.StartsWith("db-validate-") &&
-                    formula.Contains("TEXT(--SUBSTITUTE("))
-                    validation = formula;
+                var items = capArgs == null ? null
+                    : capArgs["items"] as Newtonsoft.Json.Linq.JArray;
+                if (items == null) continue;
+                foreach (var item in items.OfType<Newtonsoft.Json.Linq.JObject>())
+                {
+                    string formula = (string)item["formula"];
+                    if (formula != null &&
+                        formula.Contains("TEXT(--SUBSTITUTE("))
+                        validation = formula;
+                }
             }
             // e211 compact rule: TEXT round-trip is digit-exact
             // (14e2/+7/space forms never reformat to themselves)
@@ -285,8 +290,8 @@ internal static class BughuntDb0337Tests
                     "bughunt-db0337: pharmacy " + entityKey + " unit+batch required");
             }
             var plan = DatabaseCompiler.Compile(pharmacy);
-            Check(plan.Stages.Any(s => s.Id.Contains("ds-required") &&
-                                       s.Id.Contains("batch")),
+            Check(StageLookup.RequiredHighlightCovers(plan, pharmacy,
+                      "medicines", "batch"),
                 "bughunt-db0337: blank batch highlights in started row");
         }
         var grocery = Load("grocery");

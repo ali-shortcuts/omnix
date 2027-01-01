@@ -165,9 +165,8 @@ internal static class BughuntDb1107Tests
             spec.Entity("goods").Field("stock")
                 .AggregateTerms[0].ExcludeValues = new[] { excluded };
         var plan = DatabaseCompiler.Compile(spec);
-        var stage = plan.Stages.FirstOrDefault(
-            s => s.Id == "db-aggregate-goods-stock");
-        return stage != null ? (string)stage.Args["formula"] : "";
+        return StageLookup.CellFormula(plan, "stock",
+            "db-aggregate-") ?? "";
     }
 
     private static void GoldSampleConsistency()
@@ -315,9 +314,9 @@ internal static class BughuntDb1107Tests
         Check(spec != null, "db1107 second-status spec parses",
             string.Join("; ", errors));
         if (spec == null) return;
-        var stage = DatabaseCompiler.Compile(spec).Stages
-            .FirstOrDefault(s => s.Id == "db-aggregate-goods-stock");
-        string formula = stage != null ? (string)stage.Args["formula"] : "";
+        string formula = StageLookup.CellFormula(
+            DatabaseCompiler.Compile(spec), "stock",
+            "db-aggregate-") ?? "";
         Check(formula.Contains("<>\"لغو\"") &&
               formula.Contains("<>\"حذف‌شده\""),
             "db1107 stock: لغو and حذف‌شده both excluded", formula);

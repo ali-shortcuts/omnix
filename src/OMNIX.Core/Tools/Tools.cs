@@ -85,7 +85,37 @@ namespace OMNIX.Core.Tools
         public static string Normalize(string name)
         {
             if (string.IsNullOrWhiteSpace(name)) return "";
-            string value = name.Trim();
+            // Trailing call punctuation / zero-width joiners are
+            // respellings of the same name ("write_to_cell()",
+            // "write_to_cell."), never a different tool.
+            string value = name.Trim()
+                .Replace("\u200b", "").Replace("\ufeff", "")
+                .Replace("\u200c", "").Replace("\u200d", "")
+                .TrimEnd('(', ')', '.', ';', ':', ' ')
+                .Trim()
+                // "`write_to_cell`" / "\"write_to_cell\"" quoted
+                // in the name field is the same name wearing
+                // markdown/JSON quoting, never a different tool.
+                .Trim('`', '"', '\'', '\u201C', '\u201D',
+                    '\u2018', '\u2019')
+                .Trim();
+            // Fullwidth ASCII name (ｗｒｉｔｅ＿ｔｏ＿ｃｅｌｌ)
+            // is the same tool respelled; the envelope was
+            // stripped as protocol while the name never
+            // matched the whitelist: silent empty answer.
+            var foldedName = new StringBuilder(value.Length);
+            foreach (char ch in value)
+                foldedName.Append(
+                    ch >= '\uFF01' && ch <= '\uFF5E'
+                        ? (char)(ch - 0xFEE0)
+                        : ch == '\u3000' ? ' ' : ch);
+            value = foldedName.ToString().Trim();
+            // Llama python_tag form names the call
+            // write_to_cell.call(...): the .call suffix is
+            // invocation syntax, not part of the tool name.
+            if (value.EndsWith(".call",
+                    StringComparison.OrdinalIgnoreCase))
+                value = value.Substring(0, value.Length - 5);
             string canonical = Canonical(value);
             if (canonical != null) return canonical;
 
@@ -104,7 +134,45 @@ namespace OMNIX.Core.Tools
             canonical = Canonical(value.Replace('-', '_'))
                 ?? Canonical(SnakeCase(value))
                 ?? Alias(value);
-            return canonical ?? value;
+            if (canonical != null) return canonical;
+            // Respelled separators / suffix (write__to__cell,
+            // write.to.cell, write_to_cell_tool): same name
+            // wearing doubled or dotted separators, landing
+            // only on an already-whitelisted stem.
+            string collapsed = System.Text.RegularExpressions
+                .Regex.Replace(value.Replace('.', '_')
+                    .Replace('-', '_'), "_+", "_")
+                .Trim('_');
+            canonical = Canonical(collapsed)
+                ?? Canonical(SnakeCase(collapsed))
+                ?? Alias(collapsed);
+            if (canonical != null) return canonical;
+            if (collapsed.EndsWith("_tool",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                string stem = collapsed.Substring(0,
+                    collapsed.Length - 5);
+                canonical = Canonical(stem)
+                    ?? Canonical(SnakeCase(stem)) ?? Alias(stem);
+                if (canonical != null) return canonical;
+            }
+            // Version-suffixed respelling (write_to_cell_v2):
+            // lands only when the stem is whitelisted.
+            var versioned = System.Text.RegularExpressions
+                .Regex.Match(value,
+                    @"^(.+?)[_-]v[0-9]+$",
+                    System.Text.RegularExpressions
+                        .RegexOptions.IgnoreCase);
+            if (versioned.Success)
+            {
+                string stem = versioned.Groups[1].Value;
+                canonical = Canonical(stem)
+                    ?? Canonical(stem.Replace('-', '_'))
+                    ?? Canonical(SnakeCase(stem))
+                    ?? Alias(stem);
+                if (canonical != null) return canonical;
+            }
+            return value;
         }
 
         // Models without native tool calling often rename tools in
@@ -146,6 +214,17 @@ namespace OMNIX.Core.Tools
                 case "read_map": case "document_map":
                     return ReadDocumentMap;
                 case "read_section": case "document_section":
+                    return ReadDocumentSection;
+                // The name weak models invent for a bounded Excel
+                // read (Ali v0.3 log: bare {"tool":"read_range",
+                // "args":{"sheet":"گزارش","address":"B1:B16"}} was
+                // rejected as not-whitelisted and looped 3 rounds).
+                // It is exactly read_document_section; the parser
+                // converts address -> row/column/rows/columns.
+                case "read_range": case "get_range":
+                case "read_cells": case "read_cell":
+                case "range_read": case "get_cell":
+                case "get_cells":
                     return ReadDocumentSection;
                 case "load_skills": case "get_skill":
                     return LoadSkill;
@@ -1204,7 +1283,7 @@ namespace OMNIX.Core.Tools
                 "header.even_page", "footer.even_page",
                 "page.odd_even_headers", "page.first_page_different",
                 "page.size", "page.margins", "page.orientation",
-                "page.scale", "page.fit", "page.columns",
+                "page.scale", "page.fit", "page.setup", "page.columns",
                 "style.modify", "range.insert_rows",
                 "range.insert_columns", "outline.ungroup_rows",
                 "outline.ungroup_columns", "worksheet.move",
@@ -2350,9 +2429,11 @@ namespace OMNIX.Core.Tools
         // retry budget: a weak model that burned its 3 spec attempts
         // must not block the code build that rescues the request.
         public bool DeterministicRescue { get; set; }
-        // Parser salvaged a structurally truncated (missing closers
-        // only) READ call. Never set for writes: a half-specified
-        // write is repaired by a bounded model turn, never executed.
+        // Parser salvaged a structurally truncated call. A
+        // truncated READ may execute; a truncated write/plan
+        // is flagged so the gateway rejects it into the
+        // bounded repair turn and never executes it
+        // half-specified (named-tag and JSON envelopes alike).
         public bool SalvagedTruncated { get; set; }
     }
 
@@ -2618,6 +2699,60 @@ namespace OMNIX.Core.Tools
             return false;
         }
 
+        /// <summary>Database-context request: a strict build
+        /// request, OR a follow-up mutation on the database built
+        /// earlier in this conversation (fix the dashboard zeros,
+        /// add a column, correct a formula). Ali v0.3 log: those
+        /// follow-ups ran with databaseBuild=False, so they lost
+        /// the database prompt section, the no-drop monitor build
+        /// session and rescue eligibility. This flag only widens
+        /// context/prompt/rescue-eligibility: TryResolveBuild
+        /// still re-checks the strict build intent, so a fix
+        /// request can never be hijacked into a template rebuild.
+        /// Questions and read-only/negative turns stay false.</summary>
+        public static bool IsDatabaseContextRequest(
+            string currentText,
+            IEnumerable<string> recentUserTexts)
+        {
+            if (IsDatabaseBuildRequest(currentText, recentUserTexts))
+                return true;
+            if (string.IsNullOrWhiteSpace(currentText) ||
+                recentUserTexts == null)
+                return false;
+            string text = Norm(currentText);
+            if (HasAny(text, "نساز", "چیزی نساز", "do not build",
+                    "don't build", "هیچ تغییری نده", "فقط بررسی کن",
+                    "فقط بخوان", "read only", "review only",
+                    "چیست", "چطور", "چگونه", "چرا", "what is",
+                    "how do", "how to", "why "))
+                return false;
+            bool artifact = HasAny(text,
+                "دیتابیس", "database", "داشبورد", "dashboard",
+                "گزارش", "شیت", "sheet", "جدول", "table",
+                "ستون", "column", "ردیف", "row", "فرمول",
+                "formula", "اجناس", "مشتریان", "فروش", "مصارف",
+                "فهرست‌ها", "فهرست ها", "موجودی", "باقی‌مانده",
+                "باقی مانده", "قرض", "مجموع", "total");
+            bool change = HasAny(text,
+                "اصلاح", "درست کن", "تغییر", "اضافه", "حذف",
+                "پاک کن", "به‌روز", "به روز", "تکمیل", "مرتب",
+                "fix", "change", "add", "remove", "delete",
+                "update", "correct", "complete");
+            if (!artifact || !change) return false;
+            var recent = recentUserTexts
+                .Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
+            for (int i = recent.Count - 1, scanned = 0;
+                 i >= 0 && scanned < 6; i--, scanned++)
+            {
+                string prior = Norm(recent[i]);
+                if (HasAny(prior, "دیتابیس", "database") ||
+                    Agent.Database.AfghanIntent.Detect(recent[i])
+                        .IsKnownDomain)
+                    return true;
+            }
+            return false;
+        }
+
         /// <summary>Resolve the code build for a database request.
         /// Deterministic-first (rescue=false) still yields to the model
         /// for custom-detail / over-long requests so their columns are
@@ -2786,14 +2921,35 @@ namespace OMNIX.Core.Tools
             "ستون", "فیلد", "عنوانش",
             "تغییر بده", "اضافه کن به", "بدون نمونه", "نمونه نداشته",
             "فقط", "نامش", "column", "field",
-            "custom", "modify", "change the" };
+            "custom", "modify", "change the",
+            // Compose from primitives, not template bypass: an
+            // extra section / inclusion the template does not
+            // know must reach the model spec (rescue still builds
+            // the template if the model fails).
+            "بخش", "علاوه", "همراه با", "در کنار", "اضافه بر",
+            "شامل", "نیز داشته", "هم داشته",
+            "additional", "extra section", "also include",
+            "including", "plus a", "with a section" };
 
         public static bool HasCustomDetail(string text)
         {
             if (string.IsNullOrEmpty(text)) return false;
             string lower = text.Replace('ي', 'ی').Replace('ك', 'ک')
                 .ToLowerInvariant();
-            return CustomDetailMarkers.Any(c => lower.Contains(c));
+            if (CustomDetailMarkers.Any(c => lower.Contains(c)))
+                return true;
+            // A colon list, quoted names, or explicit numbers
+            // (capacity/year/counts) are detail a fixed template
+            // would silently drop.
+            if (lower.IndexOf(':') >= 0 ||
+                lower.IndexOf('：') >= 0 ||
+                lower.IndexOf('«') >= 0)
+                return true;
+            foreach (char c in lower)
+                if ((c >= '0' && c <= '9') ||
+                    (c >= '۰' && c <= '۹'))
+                    return true;
+            return false;
         }
 
         private static readonly HashSet<string> GenericBuildWords =
@@ -3066,14 +3222,14 @@ namespace OMNIX.Core.Tools
 
             // Sum / average of an explicit range into an explicit cell:
             // "write the sum of A1:A10 in A11" / «مجموع A1:A10 را در A11 بنویس»
-            var m = System.Text.RegularExpressions.Regex.Match(t,
+            var m = OMNIX.Core.Util.RegexGuard.Match(t,
                 @"(?:sum|total|مجموع|جمع)\s+(?:of\s+)?(" + Range + @")\s+" +
                 @"(?:را\s+)?(?:in|into|to|در|داخل)\s+(?:cell\s+|سلول\s+)?(" +
                 Cell + @")", rx);
             string fn = "SUM";
             if (!m.Success)
             {
-                m = System.Text.RegularExpressions.Regex.Match(t,
+                m = OMNIX.Core.Util.RegexGuard.Match(t,
                     @"(?:average|mean|میانگین|اوسط)\s+(?:of\s+)?(" + Range +
                     @")\s+(?:را\s+)?(?:in|into|to|در|داخل)\s+" +
                     @"(?:cell\s+|سلول\s+)?(" + Cell + @")", rx);
@@ -3100,14 +3256,14 @@ namespace OMNIX.Core.Tools
             // Write a quoted literal (or =formula) into an explicit cell.
             string value = null, address = null;
             bool numericLiteral = false;
-            m = System.Text.RegularExpressions.Regex.Match(t,
+            m = OMNIX.Core.Util.RegexGuard.Match(t,
                 @"(?:write|put|enter|type)\s+" + Quoted +
                 @"\s+(?:in|into|to)\s+(?:cell\s+)?(" + Cell + @")", rx);
             if (m.Success)
             { value = OriginalSlice(original, m.Groups[1]); address = m.Groups[2].Value; }
             if (value == null)
             {
-                m = System.Text.RegularExpressions.Regex.Match(t,
+                m = OMNIX.Core.Util.RegexGuard.Match(t,
                     @"در\s+(?:سلول\s+)?(" + Cell + @")\s+" + Quoted +
                     @"\s+بنویس", rx);
                 if (m.Success)
@@ -3115,7 +3271,7 @@ namespace OMNIX.Core.Tools
             }
             if (value == null)
             {
-                m = System.Text.RegularExpressions.Regex.Match(t,
+                m = OMNIX.Core.Util.RegexGuard.Match(t,
                     @"در\s+(?:سلول\s+)?(" + Cell + @")\s+بنویس\s*:?\s*" +
                     Quoted, rx);
                 if (m.Success)
@@ -3124,7 +3280,7 @@ namespace OMNIX.Core.Tools
             if (value == null)
             {
                 // Bare number: "write 42 in B2" / «در B2 بنویس 42»
-                m = System.Text.RegularExpressions.Regex.Match(t,
+                m = OMNIX.Core.Util.RegexGuard.Match(t,
                     @"(?:write|put|enter)\s+(-?[0-9]+(?:\.[0-9]+)?)\s+" +
                     @"(?:in|into|to)\s+(?:cell\s+)?(" + Cell + @")", rx);
                 if (m.Success)
@@ -3157,7 +3313,7 @@ namespace OMNIX.Core.Tools
                         System.Globalization.NumberStyles.Float,
                         System.Globalization.CultureInfo.InvariantCulture,
                         out number) &&
-                    System.Text.RegularExpressions.Regex.IsMatch(value,
+                    OMNIX.Core.Util.RegexGuard.IsMatch(value,
                         @"^-?[0-9]+(\.[0-9]+)?$")
                         ? (JToken)new JValue(number)
                         : new JValue(value);
@@ -3183,11 +3339,11 @@ namespace OMNIX.Core.Tools
             for (int i = 0; i < formats.Length; i++)
             {
                 string words = string.Join("|", formats[i]);
-                m = System.Text.RegularExpressions.Regex.Match(t,
+                m = OMNIX.Core.Util.RegexGuard.Match(t,
                     @"(?:" + words + @")\s+(?:range\s+)?(" + Range + @")",
                     rx);
                 if (!m.Success)
-                    m = System.Text.RegularExpressions.Regex.Match(t,
+                    m = OMNIX.Core.Util.RegexGuard.Match(t,
                         @"(" + Range + @")\s+(?:را\s+)?(?:" + words +
                         @")(?:\s+کن)?", rx);
                 if (!m.Success) continue;
@@ -3218,15 +3374,15 @@ namespace OMNIX.Core.Tools
             string original, int currentSlide)
         {
             var rx = System.Text.RegularExpressions.RegexOptions.IgnoreCase;
-            var m = System.Text.RegularExpressions.Regex.Match(t,
+            var m = OMNIX.Core.Util.RegexGuard.Match(t,
                 @"(?:add|insert|create|make)\s+(?:a\s+)?(?:new\s+)?slide\s+" +
                 @"(?:titled|with\s+(?:the\s+)?title)\s+" + Quoted, rx);
             if (!m.Success)
-                m = System.Text.RegularExpressions.Regex.Match(t,
+                m = OMNIX.Core.Util.RegexGuard.Match(t,
                     @"(?:یک\s+)?اسلاید\s+(?:جدید\s+)?(?:اضافه کن|بساز|ایجاد کن)" +
                     @"\s+با\s+عنوان\s+" + Quoted, rx);
             if (!m.Success)
-                m = System.Text.RegularExpressions.Regex.Match(t,
+                m = OMNIX.Core.Util.RegexGuard.Match(t,
                     @"(?:یک\s+)?اسلاید\s+با\s+عنوان\s+" + Quoted +
                     @"\s+(?:اضافه کن|بساز|ایجاد کن)", rx);
             if (m.Success)
@@ -3243,11 +3399,11 @@ namespace OMNIX.Core.Tools
                     "New slide \"" + title + "\"",
                     "اسلاید جدید «" + title + "»");
             }
-            m = System.Text.RegularExpressions.Regex.Match(t,
+            m = OMNIX.Core.Util.RegexGuard.Match(t,
                 @"(?:add\s+)?speaker\s+notes?\s+(?:to|for)\s+slide\s+" +
                 @"([0-9]{1,4})\s*:\s*" + Quoted, rx);
             if (!m.Success)
-                m = System.Text.RegularExpressions.Regex.Match(t,
+                m = OMNIX.Core.Util.RegexGuard.Match(t,
                     @"یادداشت\s+سخنران\s+اسلاید\s+([0-9]{1,4})\s*:\s*" +
                     Quoted, rx);
             if (m.Success)
@@ -3677,6 +3833,15 @@ namespace OMNIX.Core.Tools
 
         private ToolArguments(JObject obj) { _obj = obj ?? new JObject(); }
 
+        /// <summary>Batched write items (format_range ranges,
+        /// insert_formula cells) arrive as nested objects inside
+        /// the already-parsed arguments; wrap one without a JSON
+        /// round-trip that could re-type its values.</summary>
+        public static ToolArguments FromObject(JObject obj)
+        {
+            return new ToolArguments(obj);
+        }
+
         public static ToolArguments Parse(string json)
         {
             try
@@ -3687,7 +3852,13 @@ namespace OMNIX.Core.Tools
                 // token that write paths reject / lookups mangle.
                 using (var reader = new Newtonsoft.Json.JsonTextReader(
                     new System.IO.StringReader(json))
-                    { DateParseHandling = Newtonsoft.Json.DateParseHandling.None })
+                    {
+                        DateParseHandling = Newtonsoft.Json.DateParseHandling.None,
+                        // Same depth cap as every model-JSON path;
+                        // do not rely on the library default.
+                        MaxDepth = OMNIX.Core.AiGateway.Http
+                            .ProviderProtocol.MaxJsonDepth
+                    })
                     return new ToolArguments(JObject.Load(reader));
             }
             catch
@@ -3744,8 +3915,714 @@ namespace OMNIX.Core.Tools
         private const string XmlMarker = "<tool_call>";
         private const string NativeMarker = "<|tool_call_start|>";
         private const string NativeEndMarker = "<|tool_call_end|>";
+        // Same cap the gateway enforces before execution: args
+        // past it never execute, so the parser replaces them with
+        // a bounded sentinel (tool name kept for the repair turn)
+        // instead of copying a multi-megabyte blob through
+        // normalize/validate/fingerprint/journal.
+        internal const int MaxArgumentsChars = 64 * 1024;
+        internal const string ArgsTooLargeSentinel =
+            "__ARGS_TOO_LARGE__";
 
         public static ToolCall Parse(string reply)
+        {
+            return NormalizeCall(ParseCore(reply));
+        }
+
+        private static ToolCall CapArguments(ToolCall call)
+        {
+            if (call != null && call.ArgumentsJson != null &&
+                call.ArgumentsJson.Length > MaxArgumentsChars)
+                call.ArgumentsJson = ArgsTooLargeSentinel;
+            return call;
+        }
+
+        /// <summary>Canonicalize a parsed/native call exactly once
+        /// before validation/execution: alias names land on the
+        /// whitelisted tool (read_range -> read_document_section)
+        /// and an Excel address/range argument is converted to the
+        /// section tool's row/column/rows/columns coordinates, so
+        /// the call the model meant executes instead of looping in
+        /// repair. Idempotent; unknown tools pass through for the
+        /// gateway whitelist rejection.</summary>
+        public static ToolCall NormalizeCall(ToolCall call)
+        {
+            // Far past the execution cap, canonicalization cannot
+            // shrink args back under it (stringified unwrap is at
+            // most ~2x); do not parse the blob at all.
+            if (call != null && call.ArgumentsJson != null &&
+                call.ArgumentsJson.Length > 4 * MaxArgumentsChars)
+                call.ArgumentsJson = ArgsTooLargeSentinel;
+            return CapArguments(NormalizeCallCore(call));
+        }
+
+        private static ToolCall NormalizeCallCore(ToolCall call)
+        {
+            if (call == null || string.IsNullOrEmpty(call.Name))
+                return call;
+            call.Name = ToolNames.Normalize(call.Name);
+            // Native bare NaN/Infinity (and overflow numbers
+            // like 1e999): keep args verbatim so schema
+            // validation rejects them; canonicalizing would
+            // quote them into literal strings.
+            if (ContainsBareNonFinite(call.ArgumentsJson) ||
+                ContainsOverflowNumber(call.ArgumentsJson))
+                return call;
+            if (!ToolNames.IsWhitelisted(call.Name)) return call;
+            JObject args = TryParseObject(call.ArgumentsJson ?? "");
+            if (args == null)
+            {
+                // Native args JSON-encoded one layer too deep
+                // ("{\"sheet\":...}" / "[\"S\",\"A1\",5]" as a
+                // string): unwrap bounded layers like the text
+                // protocol, then judge the inner document.
+                string unwrapped =
+                    UnwrapArgsString(call.ArgumentsJson ?? "");
+                if (unwrapped != (call.ArgumentsJson ?? ""))
+                {
+                    args = TryParseObject(unwrapped);
+                    if (args != null)
+                        call.ArgumentsJson = unwrapped;
+                }
+            }
+            if (args == null)
+            {
+                // Native positional args array ([2,"notes"]):
+                // map by required schema order when exact.
+                try
+                {
+                    var token = OMNIX.Core.AiGateway.Http
+                        .ProviderProtocol.ParseTokenBounded(
+                            UnwrapArgsString(
+                                call.ArgumentsJson ?? ""));
+                    JObject mapped;
+                    if (token is JArray &&
+                        ToolSchemas.TryMapPositional(call.Name,
+                            (JArray)token, out mapped))
+                    {
+                        call.ArgumentsJson =
+                            mapped.ToString(Formatting.None);
+                        args = mapped;
+                    }
+                }
+                catch { /* malformed: repair path judges it */ }
+            }
+            if (args == null)
+            {
+                // Native args with trailing ";" / prose, a
+                // one-object array wrapper, or a bare address
+                // string for a section read: all exact-intent
+                // shapes that previously reached schema
+                // validation unparseable and burned repair (the
+                // gateway local repair only ran after the
+                // parallel-choice schema check had already
+                // skipped the call). Only a COMPLETE balanced
+                // object is extracted; truncated args stay
+                // malformed for the bounded repair turn.
+                string rawArgs = (call.ArgumentsJson ?? "").Trim()
+                    .TrimStart('\uFEFF', '\u200B');
+                int r, c, rs, cs;
+                string addrSheet;
+                if (call.Name == ToolNames.ReadDocumentSection &&
+                    TryParseA1Range(rawArgs, out r, out c,
+                        out rs, out cs, out addrSheet))
+                {
+                    args = new JObject { ["address"] = rawArgs };
+                }
+                else
+                {
+                    try
+                    {
+                        var token = OMNIX.Core.AiGateway.Http
+                            .ProviderProtocol.ParseTokenBounded(
+                                RepairJson(rawArgs));
+                        if (token is JArray &&
+                            ((JArray)token).Count == 1 &&
+                            ((JArray)token)[0] is JObject)
+                            args = (JObject)((JArray)token)[0];
+                    }
+                    catch { /* fall through to extraction */ }
+                    if (args == null)
+                    {
+                        string balanced =
+                            FirstBalancedObject(rawArgs);
+                        if (balanced != null)
+                            args = TryParseObject(balanced) ??
+                                TryParseObject(
+                                    RepairJson(balanced));
+                    }
+                }
+                if (args == null) return call;
+                call.ArgumentsJson =
+                    args.ToString(Formatting.None);
+            }
+            // Sole-wrapper args ({"args":{...}} / {"value":{...}}
+            // nested one layer too deep): unwrap ONLY when the
+            // outer shape fails schema validation and the inner
+            // passes, so a legitimate sole "value" argument is
+            // never reinterpreted.
+            for (int layer = 0; layer < 2; layer++)
+            {
+                if (args.Count != 1) break;
+                JProperty sole = null;
+                foreach (var prop in args.Properties())
+                    sole = prop;
+                if (sole == null || !(sole.Value is JObject) ||
+                    !new[]{"args","arguments","parameters",
+                            "input","params","value","kwargs",
+                            "payload","data","body","request",
+                            "function_args","tool_arguments"}
+                        .Contains(sole.Name,
+                            StringComparer.OrdinalIgnoreCase))
+                    break;
+                string outerError, innerError;
+                if (ToolSchemas.ValidateArguments(call.Name,
+                        args.ToString(Formatting.None),
+                        out outerError))
+                    break;
+                var inner = (JObject)sole.Value;
+                if (!ToolSchemas.ValidateArguments(call.Name,
+                        inner.ToString(Formatting.None),
+                        out innerError))
+                    break;
+                args = inner;
+                call.ArgumentsJson =
+                    args.ToString(Formatting.None);
+            }
+            // Generic weak-model canonicalization for every tool:
+            // whitespace-padded keys (" sheet ") are the same key
+            // the executor/schema look up, and a stringified
+            // object/array prop (steps:"[{...}]", changes:"{...}")
+            // is the same value JSON-encoded one layer too deep.
+            // Both burned bounded repair rounds on a call whose
+            // intent was exact. Idempotent; literal string props
+            // (value/text/query) are never touched.
+            bool canonicalized =
+                ToolSchemas.CanonicalizeArguments(call.Name, args);
+            if (call.Name != ToolNames.ReadDocumentSection)
+            {
+                if (canonicalized)
+                    call.ArgumentsJson =
+                        args.ToString(Formatting.None);
+                return call;
+            }
+            // Argument keys are case-insensitive at the executor
+            // (ToolArguments.Token), so {"Sheet":..,"Address":..}
+            // must canonicalize here too; exact-case lookup left
+            // the address unconverted and the read silently fell
+            // back to A1 defaults on the wrong range.
+            string address = FirstStringCI(args, "address",
+                "range", "cell");
+            if (address == null)
+            {
+                if (canonicalized)
+                    call.ArgumentsJson =
+                        args.ToString(Formatting.None);
+                return call;
+            }
+            // Conflicting address aliases (address A1 beside
+            // range B2) are ambiguous: converting one and
+            // dropping the other silently read the wrong
+            // range. Keep both; schema rejects the conflict.
+            foreach (string aliasKey in new[]
+                     { "range", "cell", "target", "location" })
+            {
+                string aliasValue =
+                    FirstStringCI(args, aliasKey);
+                if (aliasValue != null &&
+                    !string.Equals(aliasValue.Trim(),
+                        address.Trim(),
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    if (canonicalized)
+                        call.ArgumentsJson =
+                            args.ToString(Formatting.None);
+                    return call;
+                }
+            }
+            int row, column, rows, columns;
+            string sheetFromAddress;
+            if (!TryParseA1Range(address, out row, out column,
+                    out rows, out columns, out sheetFromAddress))
+            {
+                if (canonicalized)
+                    call.ArgumentsJson =
+                        args.ToString(Formatting.None);
+                return call;
+            }
+            // Sheet prop and address prefix naming DIFFERENT
+            // sheets is ambiguous: converting and dropping
+            // the address silently read the prop sheet.
+            // Keep both; schema validation rejects it into
+            // bounded repair.
+            string sheetProp = FirstStringCI(args, "sheet");
+            if (sheetFromAddress != null &&
+                !string.IsNullOrWhiteSpace(sheetProp) &&
+                !string.Equals(sheetProp.Trim(),
+                    sheetFromAddress,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                if (canonicalized)
+                    call.ArgumentsJson =
+                        args.ToString(Formatting.None);
+                return call;
+            }
+            // A null/blank sheet is "omitted" to the executor, so
+            // it must not block the sheet named in the address.
+            if (string.IsNullOrWhiteSpace(sheetProp) &&
+                sheetFromAddress != null)
+            {
+                RemoveCI(args, "sheet");
+                args["sheet"] = sheetFromAddress;
+            }
+            // Canonicalize capitalized known keys to the exact
+            // lowercase shape every downstream reader expects.
+            foreach (string key in new[]
+                     { "sheet", "row", "column", "rows", "columns" })
+            {
+                if (args[key] != null) continue;
+                var token = TokenCI(args, key);
+                if (token == null ||
+                    token.Type == JTokenType.Null) continue;
+                var clone = token.DeepClone();
+                RemoveCI(args, key);
+                args[key] = clone;
+            }
+            // Explicit coordinates win over the address form, but
+            // an explicit JSON null is omitted, not a coordinate.
+            if (!HasNonNullCI(args, "row")) args["row"] = row;
+            if (!HasNonNullCI(args, "column"))
+                args["column"] = column;
+            if (!HasNonNullCI(args, "rows")) args["rows"] = rows;
+            if (!HasNonNullCI(args, "columns"))
+                args["columns"] = columns;
+            RemoveCI(args, "address", "range", "cell");
+            call.ArgumentsJson = args.ToString(Formatting.None);
+            return call;
+        }
+
+        // Zero-width/BOM inside a key ("\u200btool") is the
+        // same key respelled; envelope/arg lookup must not
+        // miss it while the executor sees a different shape.
+        private static string CleanKey(string key)
+        {
+            return (key ?? "").Trim()
+                .Replace("\u200b", "").Replace("\ufeff", "")
+                .Replace("\u200c", "").Replace("\u200d", "");
+        }
+
+        private static JToken TokenCI(JObject obj, string key)
+        {
+            var exact = obj[key];
+            if (exact != null) return exact;
+            foreach (var prop in obj.Properties())
+                if (string.Equals(CleanKey(prop.Name), key,
+                        StringComparison.OrdinalIgnoreCase))
+                    return prop.Value;
+            return null;
+        }
+
+        private static string FirstStringCI(JObject obj,
+            params string[] keys)
+        {
+            foreach (string key in keys)
+            {
+                var token = TokenCI(obj, key);
+                if (token != null &&
+                    token.Type == JTokenType.String &&
+                    !string.IsNullOrWhiteSpace((string)token))
+                    return (string)token;
+            }
+            return null;
+        }
+
+        private static bool HasNonNullCI(JObject obj, string key)
+        {
+            var token = TokenCI(obj, key);
+            return token != null &&
+                token.Type != JTokenType.Null;
+        }
+
+        private static void RemoveCI(JObject obj,
+            params string[] keys)
+        {
+            var doomed = new List<string>();
+            foreach (var prop in obj.Properties())
+                foreach (string key in keys)
+                    if (string.Equals(CleanKey(prop.Name),
+                            key,
+                            StringComparison.OrdinalIgnoreCase))
+                        doomed.Add(prop.Name);
+            foreach (string name in doomed) obj.Remove(name);
+        }
+
+        /// <summary>A bare address object is ONLY sheet/address
+        /// keys. {"address":"A1","bold":true} is a format intent
+        /// (or plain answer JSON), never a guessed read; the old
+        /// value/formula/text denylist let every other write
+        /// shape through as a read and stripped it from chat.</summary>
+        private static bool IsBareAddressObject(JObject obj)
+        {
+            if (obj == null || obj.Count == 0) return false;
+            foreach (var prop in obj.Properties())
+            {
+                string name = prop.Name.ToLowerInvariant();
+                if (name != "sheet" && name != "address" &&
+                    name != "range" && name != "cell")
+                    return false;
+            }
+            string address = FirstStringCI(obj, "address",
+                "range", "cell");
+            int r, c, rs, cs;
+            string sheet;
+            return address != null &&
+                TryParseA1Range(address, out r, out c, out rs,
+                    out cs, out sheet);
+        }
+
+        // A1 / $B$2 / B1:B16 / 'گزارش'!B1:B16 / گزارش!B1:B16.
+        // Bounded to Excel limits; anything else is not an address
+        // and must never be guessed into a read.
+        internal static bool TryParseA1Range(string address,
+            out int row, out int column, out int rows,
+            out int columns, out string sheet)
+        {
+            row = column = rows = columns = 0;
+            sheet = null;
+            if (string.IsNullOrWhiteSpace(address)) return false;
+            // Fullwidth punctuation a Dari-context model emits
+            // (A1：B2, اجناس！A1) is the same address syntax.
+            string text = address.Trim()
+                .Replace("\u200b", "").Replace("\ufeff", "")
+                .Replace("\u200c", "").Replace("\u200d", "")
+                .Replace('\u00A0', ' ')
+                .Replace('\uFF1A', ':').Replace('\uFF01', '!');
+            // Split the range on the colon OUTSIDE any quoted
+            // sheet name, and let EACH side carry its sheet
+            // (اجناس!A4:اجناس!I4, the form Excel itself writes):
+            // the old LastIndexOf('!') read that as sheet
+            // "اجناس!A4:اجناس" at I4 1x1 -- a silent wrong-range
+            // read reported as success. Two different sheets
+            // are a 3-D reference, never guessed into one read.
+            string left = text, right = null;
+            bool inQuote = false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (text[i] == '\'') inQuote = !inQuote;
+                else if (text[i] == ':' && !inQuote)
+                {
+                    if (right != null) return false;
+                    left = text.Substring(0, i);
+                    right = text.Substring(i + 1);
+                }
+                // A1..B2 range respelling: without this the
+                // dot-notation branch below read it as sheet
+                // "A1." cell B2 -- a silent wrong-range read.
+                else if (text[i] == '.' && !inQuote &&
+                         i + 1 < text.Length &&
+                         text[i + 1] == '.')
+                {
+                    if (right != null) return false;
+                    left = text.Substring(0, i);
+                    right = text.Substring(i + 2);
+                    i++;
+                }
+            }
+            string leftSheet, rightSheet;
+            left = SplitSheetPrefix(left, out leftSheet);
+            if (right != null)
+                right = SplitSheetPrefix(right, out rightSheet);
+            else rightSheet = null;
+            if (leftSheet != null && rightSheet != null &&
+                !string.Equals(leftSheet, rightSheet,
+                    StringComparison.OrdinalIgnoreCase))
+                return false;
+            // Dot notation (اجناس.A1:B2) some models emit for
+            // Sheet!A1, and a workbook prefix ([Book1]اجناس!A1,
+            // the form Excel writes for external refs) is not
+            // part of the sheet name in THIS workbook: keeping
+            // it silently read a sheet that does not exist.
+            if (leftSheet == null && rightSheet == null)
+            {
+                int dot = left.LastIndexOf('.');
+                if (dot > 0 && dot + 1 < left.Length)
+                {
+                    string tail = left.Substring(dot + 1)
+                        .Replace(" ", "").Replace("\t", "");
+                    int dc, dr;
+                    if (TryParseA1Cell(tail, out dr, out dc) ||
+                        TryParseA1Column(tail, out dc) ||
+                        TryParseA1Row(tail, out dr))
+                    {
+                        string head = left.Substring(0, dot)
+                            .Trim().Trim('\'', '"');
+                        int hr, hc;
+                        // A1.B2: a sheet can never be named
+                        // like a cell reference, so a cell-like
+                        // head is a range respelling, not a
+                        // sheet -- reading sheet "A1" cell B2
+                        // was a silent wrong-range read.
+                        if (right == null &&
+                            TryParseA1Cell(head.Replace(" ", ""),
+                                out hr, out hc) &&
+                            TryParseA1Cell(tail, out dr, out dc))
+                        {
+                            left = head.Replace(" ", "");
+                            right = tail;
+                        }
+                        else
+                        {
+                            leftSheet = head;
+                            left = tail;
+                        }
+                    }
+                }
+            }
+            sheet = leftSheet ?? rightSheet;
+            if (sheet != null && sheet.StartsWith("[",
+                    StringComparison.Ordinal))
+            {
+                int closeBracket = sheet.IndexOf(']');
+                if (closeBracket > 0 &&
+                    closeBracket + 1 < sheet.Length)
+                    sheet = sheet.Substring(closeBracket + 1);
+            }
+            // Spaces inside the cell part (A 1 : B 2) are the
+            // same address respelled; sheet names keep theirs.
+            left = left.Replace(" ", "").Replace("\t", "");
+            if (right != null)
+                right = right.Replace(" ", "")
+                    .Replace("\t", "");
+            // A1-B2 / A1–B2 dash range respelling, judged on
+            // the cell part only (sheet names keep dashes):
+            // both sides must be exact cells/columns/rows.
+            if (right == null)
+            {
+                for (int i = 1; i < left.Length; i++)
+                {
+                    if (left[i] != '-' && left[i] != '\u2013' &&
+                        left[i] != '\u2014') continue;
+                    string head = left.Substring(0, i);
+                    string tail = left.Substring(i + 1);
+                    int hr, hc, tr, tc;
+                    if ((TryParseA1Cell(head, out hr, out hc) &&
+                         TryParseA1Cell(tail, out tr, out tc)) ||
+                        (TryParseA1Column(head, out hc) &&
+                         TryParseA1Column(tail, out tc)) ||
+                        (TryParseA1Row(head, out hr) &&
+                         TryParseA1Row(tail, out tr)))
+                    {
+                        left = head;
+                        right = tail;
+                    }
+                    break;
+                }
+            }
+            string[] parts = right == null
+                ? new[] { left } : new[] { left, right };
+            // R1C1 notation (R4C1:R4C9) weak models emit: exact
+            // coordinates, converted like A1 instead of being
+            // silently ignored by the section reader (which
+            // fell back to A1 defaults on the wrong range).
+            int r1, c1, r2, c2;
+            if (TryParseR1C1(parts[0], out r1, out c1))
+            {
+                if (parts.Length == 1)
+                {
+                    row = r1; column = c1; rows = 1; columns = 1;
+                    return true;
+                }
+                if (!TryParseR1C1(parts[1], out r2, out c2))
+                    return false;
+                row = Math.Min(r1, r2);
+                column = Math.Min(c1, c2);
+                rows = Math.Abs(r2 - r1) + 1;
+                columns = Math.Abs(c2 - c1) + 1;
+                return true;
+            }
+            int row2, column2;
+            if (TryParseA1Cell(parts[0], out row, out column))
+            {
+                if (parts.Length == 1)
+                { rows = 1; columns = 1; return true; }
+                if (!TryParseA1Cell(parts[1], out row2, out column2))
+                    return false;
+                rows = Math.Abs(row2 - row) + 1;
+                columns = Math.Abs(column2 - column) + 1;
+                row = Math.Min(row, row2);
+                column = Math.Min(column, column2);
+                return true;
+            }
+            // Whole-column / whole-row reads weak models emit
+            // (B:B, 2:5, and the lone B / 2 forms): bounded
+            // exactly like an oversized A1 range already is
+            // by the section reader (100 rows / 32 columns),
+            // instead of burning a repair round.
+            if (parts.Length == 1)
+            {
+                int loneCol, loneRow;
+                if (TryParseA1Column(parts[0], out loneCol))
+                {
+                    row = 1; rows = 100;
+                    column = loneCol; columns = 1;
+                    return true;
+                }
+                if (TryParseA1Row(parts[0], out loneRow))
+                {
+                    column = 1; columns = 32;
+                    row = loneRow; rows = 1;
+                    return true;
+                }
+                return false;
+            }
+            int colA, colB;
+            if (TryParseA1Column(parts[0], out colA) &&
+                TryParseA1Column(parts[1], out colB))
+            {
+                row = 1; rows = 100;
+                column = Math.Min(colA, colB);
+                columns = Math.Abs(colB - colA) + 1;
+                return true;
+            }
+            int rowA, rowB;
+            if (TryParseA1Row(parts[0], out rowA) &&
+                TryParseA1Row(parts[1], out rowB))
+            {
+                column = 1; columns = 32;
+                row = Math.Min(rowA, rowB);
+                rows = Math.Abs(rowB - rowA) + 1;
+                return true;
+            }
+            return false;
+        }
+
+        // "Sheet!A1" / "'گزارش ماه'!B2" -> cell part + sheet
+        // name (quotes unescaped); no '!' -> sheet null. The
+        // '!' must sit outside the quoted name ('a!b'!A1).
+        private static string SplitSheetPrefix(string part,
+            out string sheet)
+        {
+            sheet = null;
+            string text = (part ?? "").Trim();
+            bool inQuote = false;
+            int bang = -1;
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (text[i] == '\'') inQuote = !inQuote;
+                else if (text[i] == '!' && !inQuote) bang = i;
+            }
+            if (bang < 0) return text;
+            sheet = text.Substring(0, bang).Trim()
+                .Trim('\'', '"').Replace("''", "'");
+            if (sheet.Length == 0) sheet = null;
+            return text.Substring(bang + 1).Trim();
+        }
+
+        // Persian/Arabic/fullwidth digits in an address row
+        // (B۱۶, the shape a Dari-context model emits) are the
+        // same digits IntentRouter already normalizes.
+        private static string LatinDigits(string text)
+        {
+            var sb = new StringBuilder(text.Length);
+            foreach (char c in text)
+            {
+                if (c >= '۰' && c <= '۹')
+                    sb.Append((char)('0' + c - '۰'));
+                else if (c >= '٠' && c <= '٩')
+                    sb.Append((char)('0' + c - '٠'));
+                else if (c >= '０' && c <= '９')
+                    sb.Append((char)('0' + c - '０'));
+                // Fullwidth letters (Ａ１：Ｂ２) likewise.
+                else if (c >= 'Ａ' && c <= 'Ｚ')
+                    sb.Append((char)('A' + c - 'Ａ'));
+                else if (c >= 'ａ' && c <= 'ｚ')
+                    sb.Append((char)('a' + c - 'ａ'));
+                else sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        private static bool TryParseR1C1(string part,
+            out int row, out int column)
+        {
+            row = 0; column = 0;
+            string text = LatinDigits((part ?? "").Trim());
+            var match = OMNIX.Core.Util.RegexGuard.Match(
+                text, @"^[Rr]([0-9]{1,7})[Cc]([0-9]{1,5})$");
+            if (!match.Success) return false;
+            return int.TryParse(match.Groups[1].Value,
+                    System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out row) &&
+                int.TryParse(match.Groups[2].Value,
+                    System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out column) &&
+                row >= 1 && row <= 1048576 &&
+                column >= 1 && column <= 16384;
+        }
+
+        private static bool TryParseA1Column(string part,
+            out int column)
+        {
+            column = 0;
+            string text = (part ?? "").Trim();
+            if (text.StartsWith("$", StringComparison.Ordinal))
+                text = text.Substring(1);
+            if (text.Length == 0 || text.Length > 3) return false;
+            foreach (char c in text)
+            {
+                if (!char.IsLetter(c) || c >= 128) return false;
+                column = column * 26 +
+                    (char.ToUpperInvariant(c) - 'A' + 1);
+                if (column > 16384) return false;
+            }
+            return column >= 1;
+        }
+
+        private static bool TryParseA1Row(string part, out int row)
+        {
+            row = 0;
+            string text = LatinDigits((part ?? "").Trim());
+            if (text.StartsWith("$", StringComparison.Ordinal))
+                text = text.Substring(1);
+            return int.TryParse(text,
+                    System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out row) && row >= 1 && row <= 1048576;
+        }
+
+        private static bool TryParseA1Cell(string cell,
+            out int row, out int column)
+        {
+            row = 0; column = 0;
+            if (string.IsNullOrWhiteSpace(cell)) return false;
+            // Strict $ placement ($B$2 only): stripping every $
+            // anywhere accepted B1$ / $$B$$1 as an address.
+            string text = LatinDigits(cell.Trim());
+            int i = 0;
+            if (i < text.Length && text[i] == '$') i++;
+            int letters = 0;
+            while (i < text.Length && char.IsLetter(text[i]) &&
+                   text[i] < 128)
+            {
+                column = column * 26 +
+                    (char.ToUpperInvariant(text[i]) - 'A' + 1);
+                i++; letters++;
+                if (column > 16384) return false;
+            }
+            if (letters == 0 || letters > 3) return false;
+            if (i < text.Length && text[i] == '$') i++;
+            if (i >= text.Length) return false;
+            if (!int.TryParse(text.Substring(i),
+                    System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out row) || row < 1 || row > 1048576)
+                return false;
+            return column >= 1;
+        }
+
+        private static ToolCall ParseCore(string reply)
         {
             if (string.IsNullOrEmpty(reply)) return null;
             // Entity-escaped raw XML (&lt;invoke ...&gt;) is the same
@@ -3756,60 +4633,247 @@ namespace OMNIX.Core.Tools
                 ContainsRawToolXml(reply))
                 reply = DecodeEntities(reply);
 
-            int fenceIndex = reply.IndexOf(FencedMarker, StringComparison.OrdinalIgnoreCase);
-            int xmlIndex = reply.IndexOf(XmlMarker, StringComparison.OrdinalIgnoreCase);
-            int nativeIndex = reply.IndexOf(NativeMarker, StringComparison.OrdinalIgnoreCase);
-            int idx = FirstNonNegative(fenceIndex, xmlIndex, nativeIndex);
-
             // Models without native tool calling emit the call in many
             // text shapes (bare JSON, ```json fence, <function=...>,
             // <invoke ...>, function-style, prose + one call). Every
             // connected model must still work, so accept each shape —
             // but ONLY for a whitelisted tool, so ordinary prose or a
             // quoted example of an unknown tool can never execute.
-            if (idx < 0) return ParseUnwrapped(reply);
-
             // A missing closing marker (stream cut, weak model) must
             // not kill an otherwise complete call: salvage the body
             // to end-of-reply and let JSON/function parsing judge it.
-            // Several calls in one reply: execute the FIRST valid one;
-            // the gateway tells the model the rest were not executed.
-            // Rejecting the whole turn ("runtime stopped") is exactly
-            // what made valid calls fail for parallel-calling models.
-            string body;
-            if (idx == nativeIndex)
+            // Several calls in one reply: execute the FIRST valid
+            // whitelisted one; an unknown/malformed first block must
+            // not shadow the valid call the model corrected itself
+            // with in the same reply. With no whitelisted call, the
+            // first named/invalid result stands so the gateway
+            // whitelist/repair path teaches the exact error.
+            ToolCall firstNamed = null;
+            ToolCall firstInvalid = null;
+            int searchFrom = 0;
+            long scannedBodies = 0;
+            // A weak model that corrects itself after several
+            // bogus blocks must still reach its valid call;
+            // the old 8-block cap returned the first bogus
+            // name. Bounded by count AND cumulative body size
+            // so a marker flood stays cheap.
+            for (int block = 0; block < 32; block++)
             {
-                int start = idx + NativeMarker.Length;
-                int end = reply.IndexOf(NativeEndMarker, start, StringComparison.OrdinalIgnoreCase);
-                body = (end < 0 ? reply.Substring(start)
-                    : reply.Substring(start, end - start)).Trim();
+                int fenceIndex = reply.IndexOf(FencedMarker,
+                    searchFrom, StringComparison.OrdinalIgnoreCase);
+                int xmlIndex = reply.IndexOf(XmlMarker,
+                    searchFrom, StringComparison.OrdinalIgnoreCase);
+                int nativeIndex = reply.IndexOf(NativeMarker,
+                    searchFrom, StringComparison.OrdinalIgnoreCase);
+                int idx = FirstNonNegative(fenceIndex, xmlIndex,
+                    nativeIndex);
+                if (idx < 0)
+                {
+                    if (firstNamed == null && firstInvalid == null)
+                        return ParseUnwrapped(reply);
+                    // A whitelisted bare/unwrapped correction
+                    // after the marked blocks still wins over
+                    // the unknown/invalid marked call.
+                    ToolCall unwrapped = ParseUnwrapped(reply);
+                    if (unwrapped != null &&
+                        ToolNames.IsWhitelisted(
+                            ToolNames.Normalize(unwrapped.Name)))
+                        return unwrapped;
+                    return firstNamed ?? firstInvalid;
+                }
+                string opening, closing;
+                if (idx == nativeIndex)
+                { opening = NativeMarker; closing = NativeEndMarker; }
+                else if (idx == xmlIndex)
+                { opening = XmlMarker; closing = "</tool_call>"; }
+                else
+                { opening = FencedMarker; closing = "```"; }
+                int start = idx + opening.Length;
+                // The closing sequence can occur INSIDE a string
+                // value (write_to_cell value "```code```"): the
+                // first closing then cuts the JSON mid-string and
+                // the call died as invalid. Extend the body to
+                // successive closings while it parses to no name;
+                // once a name parses, that block is judged as-is.
+                int bodyEnd = -1;
+                int nextSearch = reply.Length;
+                for (int attempt = 0; attempt < 16; attempt++)
+                {
+                    int end = reply.IndexOf(closing,
+                        bodyEnd < 0 ? start : bodyEnd + closing.Length,
+                        StringComparison.OrdinalIgnoreCase);
+                    string body = (end < 0
+                        ? reply.Substring(start)
+                        : reply.Substring(start,
+                            end - start)).Trim();
+                    if (idx == xmlIndex && body.StartsWith(
+                            "omnix_tool",
+                            StringComparison.OrdinalIgnoreCase))
+                        body = body.Substring(
+                            "omnix_tool".Length).Trim();
+                    scannedBodies += body.Length;
+                    if (scannedBodies > 4 * MaxArgumentsChars)
+                        return firstNamed ?? firstInvalid ??
+                            Invalid("");
+                    ToolCall parsed = ParseBlockBody(body);
+                    // A sentinel truncated/malformed body may
+                    // just be cut at a closing sequence inside
+                    // a string value ("```code```"): extend to
+                    // successive closings before judging it,
+                    // exactly as a nameless body did. The
+                    // sentinel stands only if no extension
+                    // yields a real call.
+                    if (parsed != null &&
+                        IsSentinelMalformed(parsed) &&
+                        end >= 0)
+                    {
+                        if (firstInvalid == null)
+                            firstInvalid = parsed;
+                        if (body.Length > MaxArgumentsChars)
+                        { nextSearch = reply.Length; break; }
+                        bodyEnd = end;
+                        nextSearch = end + closing.Length;
+                        continue;
+                    }
+                    if (parsed != null &&
+                        !string.IsNullOrEmpty(parsed.Name))
+                    {
+                        string normalized =
+                            ToolNames.Normalize(parsed.Name);
+                        if (ToolNames.IsWhitelisted(normalized))
+                        {
+                            parsed.Name = normalized;
+                            return parsed;
+                        }
+                        if (firstNamed == null)
+                            firstNamed = parsed;
+                        bodyEnd = end;
+                        nextSearch = end < 0
+                            ? reply.Length : end + closing.Length;
+                        break;
+                    }
+                    if (firstInvalid == null)
+                        firstInvalid = parsed ?? Invalid(body);
+                    // Extending re-parses the whole body each
+                    // attempt: cap total reparse work on huge
+                    // bodies (args past the cap never execute).
+                    if (end < 0 || body.Length > MaxArgumentsChars)
+                    { nextSearch = reply.Length; break; }
+                    bodyEnd = end;
+                    nextSearch = end + closing.Length;
+                }
+                if (nextSearch >= reply.Length) break;
+                searchFrom = nextSearch;
             }
-            else if (idx == xmlIndex)
-            {
-                int start = idx + XmlMarker.Length;
-                const string closing = "</tool_call>";
-                int end = reply.IndexOf(closing, start, StringComparison.OrdinalIgnoreCase);
-                body = (end < 0 ? reply.Substring(start)
-                    : reply.Substring(start, end - start)).Trim();
-                if (body.StartsWith("omnix_tool", StringComparison.OrdinalIgnoreCase))
-                    body = body.Substring("omnix_tool".Length).Trim();
-            }
-            else
-            {
-                int start = idx + FencedMarker.Length;
-                const string closing = "```";
-                int end = reply.IndexOf(closing, start, StringComparison.OrdinalIgnoreCase);
-                body = (end < 0 ? reply.Substring(start)
-                    : reply.Substring(start, end - start)).Trim();
-            }
+            return firstNamed ?? firstInvalid ?? Invalid("");
+        }
 
+        private static ToolCall ParseBlockBody(string body)
+        {
+            if (body != null &&
+                body.TrimStart().StartsWith("{",
+                    StringComparison.Ordinal) &&
+                IsEchoObject(TryParseObject(body.Trim())))
+                return Invalid("Echoed tool result");
             ToolCall jsonCall = ParseJsonStyle(body);
-            if (jsonCall != null && !string.IsNullOrEmpty(jsonCall.Name))
+            // Sentinel truncated/malformed JSON is the
+            // fallback, not the verdict: another dialect or
+            // an embedded valid correction in the same body
+            // still wins (returned at the end if none does).
+            if (jsonCall != null &&
+                !string.IsNullOrEmpty(jsonCall.Name) &&
+                !IsSentinelMalformed(jsonCall))
                 return jsonCall;
-
             ToolCall nativeCall = ParseFunctionStyle(body);
-            if (nativeCall != null && !string.IsNullOrEmpty(nativeCall.Name))
+            if (nativeCall != null &&
+                !string.IsNullOrEmpty(nativeCall.Name))
                 return nativeCall;
+            // Name-line dialect (Hermes/Qwen respelling):
+            // <tool_call>write_to_cell\n{args}</tool_call> --
+            // the bare name line names the tool, the balanced
+            // object after it is the args. Whitelisted only.
+            {
+                var nameLine = OMNIX.Core.Util.RegexGuard
+                    .Match(body ?? "",
+                        @"^\s*([A-Za-z_][A-Za-z0-9_.:/-]*)\s*\r?\n\s*(\{.*\})\s*$",
+                        System.Text.RegularExpressions
+                            .RegexOptions.Singleline);
+                if (nameLine.Success &&
+                    ToolNames.IsWhitelisted(ToolNames.Normalize(
+                        nameLine.Groups[1].Value)))
+                {
+                    JObject lineArgs = TryParseObject(
+                            nameLine.Groups[2].Value) ??
+                        TryParseObject(RepairJson(
+                            nameLine.Groups[2].Value));
+                    if (lineArgs != null)
+                        return new ToolCall
+                        {
+                            Name = ToolNames.Normalize(
+                                nameLine.Groups[1].Value),
+                            ArgumentsJson = lineArgs.ToString(
+                                Formatting.None)
+                        };
+                }
+            }
+            // GLM dialect nested in the marker body:
+            // write_to_cell<arg_key>sheet</arg_key>
+            // <arg_value>S</arg_value>...
+            ToolCall glmCall = ParseGlmStyle(body ?? "");
+            if (glmCall != null &&
+                !string.IsNullOrEmpty(glmCall.Name))
+                return glmCall;
+            // Child-element envelope nested in the marker
+            // body: <name>write_to_cell</name><sheet>S</sheet>
+            // ... -- the name element names the tool, the
+            // remaining children are its args. Previously
+            // Invalid with the raw body as args.
+            {
+                JObject children = ParseXmlChildArgs(body ?? "");
+                string childName = children == null ? null
+                    : FirstStringCI(children, "name", "tool");
+                if (childName != null &&
+                    ToolNames.IsWhitelisted(
+                        ToolNames.Normalize(childName)))
+                {
+                    RemoveCI(children, "name", "tool");
+                    return new ToolCall
+                    {
+                        Name = ToolNames.Normalize(childName),
+                        ArgumentsJson = children.ToString(
+                            Formatting.None)
+                    };
+                }
+            }
+            // Invoke XML nested inside the fence/marker body.
+            ToolCall invokeCall = ParseInvokeStyle(body ?? "");
+            if (invokeCall != null &&
+                !string.IsNullOrEmpty(invokeCall.Name))
+                return invokeCall;
+            // Weak-model fence bodies carry an info-string suffix
+            // ("```omnix_tool json"), a trailing ";" or prose, or
+            // two call objects: the whole body is not one JSON
+            // document, so strict parsing returned Invalid and
+            // burned both repair rounds on an exact call. The
+            // first whitelisted balanced call object in the body
+            // is the call (same first-valid policy as parallel
+            // native calls); unknown objects never execute.
+            foreach (string embedded in ExtractCallObjects(body ?? ""))
+            {
+                ToolCall embeddedCall = ParseJsonStyle(embedded);
+                // An echoed result object poisons the body:
+                // its quoted inner call must never re-execute
+                // via the next embedded candidate.
+                if (embeddedCall != null &&
+                    embeddedCall.ArgumentsJson ==
+                        "Echoed tool result")
+                    return embeddedCall;
+                if (embeddedCall != null &&
+                    !IsSentinelArgs(embeddedCall) &&
+                    ToolNames.IsWhitelisted(
+                        ToolNames.Normalize(embeddedCall.Name)))
+                    return embeddedCall;
+            }
             return jsonCall ?? nativeCall ?? Invalid(body);
         }
 
@@ -3824,17 +4888,63 @@ namespace OMNIX.Core.Tools
                 .Replace("&amp;", "&").Replace("&AMP;", "&");
         }
 
+        // Per-pass cap for strip regexes; a legitimate reply
+        // strips in well under this, a marker flood falls back
+        // to truncation instead of hanging the gateway thread.
+        private static readonly TimeSpan StripRegexTimeout =
+            TimeSpan.FromMilliseconds(250);
+
+        private static string TruncateAtFirstMarker(string text)
+        {
+            int cut = text.Length;
+            foreach (string marker in new[]
+                     {
+                         "```omnix_tool", "<invoke", "<parameter",
+                         "<function_calls", "<tool_call", "<tool_use",
+                         "<tool ", "<function", "[tool_call]",
+                         "<|tool_call_start|>", "<antml:",
+                         "<｜tool▁call", "<|tool_call_begin|>",
+                         "<|tool_calls_section_begin|>",
+                         "<arg_key>", "Action Input:",
+                         "```tool_code", "<|tool_call|>",
+                         "<|action_start|>",
+                         "<|tool_calls_start|>",
+                         "[TOOL_RESULTS]", "<function_call",
+                         "<|im_start|>", "<tool_output",
+                         "<toolcall", "<tool-call",
+                         "<functioncall", "<think"
+                     })
+            {
+                int at = text.IndexOf(marker,
+                    StringComparison.OrdinalIgnoreCase);
+                if (at >= 0 && at < cut) cut = at;
+            }
+            return text.Substring(0, cut).Trim();
+        }
+
         private static readonly System.Text.RegularExpressions.Regex RawToolXmlPattern =
             new System.Text.RegularExpressions.Regex(
-                @"(?:<|&lt;)\s*/?\s*(?:antml:)?(?:invoke|parameter|function_calls|tool_call|tool_use)\b",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                @"(?:<|&lt;)\s{0,8}/?\s{0,8}(?:antml:)?(?:invoke|parameter|function_calls|function_call|functioncall|tool_call|toolcall|tool-call|tool_use|tool_output|tool_response|tool_result|function_results|function_result)\b",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase,
+                StripRegexTimeout);
 
         /// <summary>True when text carries raw tool-call XML (plain
         /// or entity-escaped) that must never reach the chat.</summary>
         public static bool ContainsRawToolXml(string text)
         {
-            return !string.IsNullOrEmpty(text) &&
-                RawToolXmlPattern.IsMatch(text);
+            if (string.IsNullOrEmpty(text)) return false;
+            // <write_to_cell .../> named-tag form, plain or
+            // entity-escaped, is raw tool XML too.
+            foreach (string known in ToolNames.AllWhitelisted)
+                if (text.IndexOf("<" + known,
+                        StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    text.IndexOf("&lt;" + known,
+                        StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+            try { return RawToolXmlPattern.IsMatch(text); }
+            catch (System.Text.RegularExpressions
+                       .RegexMatchTimeoutException)
+            { return true; } // marker flood: treat as raw, never hang
         }
 
         /// <summary>
@@ -3853,23 +4963,40 @@ namespace OMNIX.Core.Tools
             var opts = System.Text.RegularExpressions.RegexOptions
                 .IgnoreCase |
                 System.Text.RegularExpressions.RegexOptions.Singleline;
-            cleaned = System.Text.RegularExpressions.Regex.Replace(
-                cleaned,
-                @"<(?:antml:)?function_calls\b[^>]*>.*?(?:</(?:antml:)?function_calls\s*>|$)",
-                "", opts);
-            cleaned = System.Text.RegularExpressions.Regex.Replace(
-                cleaned,
-                @"<(?:antml:)?invoke\b[^>]*>.*?(?:</(?:antml:)?invoke\s*>|$)",
-                "", opts);
-            cleaned = System.Text.RegularExpressions.Regex.Replace(
-                cleaned,
-                @"<(?:antml:)?parameter\b[^>]*>.*?(?:</(?:antml:)?parameter\s*>|$)",
-                "", opts);
-            cleaned = System.Text.RegularExpressions.Regex.Replace(
-                cleaned,
-                @"</?(?:antml:)?(?:invoke|parameter|function_calls|tool_call|tool_use)\b[^>]*>?",
-                "", opts);
-            cleaned = System.Text.RegularExpressions.Regex.Replace(
+            // Unclosed-marker floods make .*? block patterns
+            // quadratic (20k unclosed <invoke> hung the strip for
+            // minutes in fuzz): every pass is time-boxed, and on
+            // timeout everything from the first marker on is
+            // protocol, never answer prose.
+            try
+            {
+                cleaned = System.Text.RegularExpressions.Regex.Replace(
+                    cleaned,
+                    @"<(?:antml:)?function_calls\b[^>]{0,512}>.*?(?:</(?:antml:)?function_calls\s*>|$)",
+                    "", opts, StripRegexTimeout);
+                cleaned = System.Text.RegularExpressions.Regex.Replace(
+                    cleaned,
+                    @"<(?:antml:)?function_call\b[^>]{0,512}>.*?(?:</(?:antml:)?function_call\s*>|$)",
+                    "", opts, StripRegexTimeout);
+                cleaned = System.Text.RegularExpressions.Regex.Replace(
+                    cleaned,
+                    @"<(?:antml:)?invoke\b[^>]{0,512}>.*?(?:</(?:antml:)?invoke\s*>|$)",
+                    "", opts, StripRegexTimeout);
+                cleaned = System.Text.RegularExpressions.Regex.Replace(
+                    cleaned,
+                    @"<(?:antml:)?parameter\b[^>]{0,512}>.*?(?:</(?:antml:)?parameter\s*>|$)",
+                    "", opts, StripRegexTimeout);
+                cleaned = System.Text.RegularExpressions.Regex.Replace(
+                    cleaned,
+                    @"</?(?:antml:)?(?:invoke|parameter|function_calls|function_call|tool_call|tool_use|tool_output|function_results)\b[^>]{0,512}>?",
+                    "", opts, StripRegexTimeout);
+            }
+            catch (System.Text.RegularExpressions
+                       .RegexMatchTimeoutException)
+            {
+                return TruncateAtFirstMarker(cleaned);
+            }
+            cleaned = OMNIX.Core.Util.RegexGuard.Replace(
                 cleaned, @"\n{3,}", "\n\n");
             return cleaned.Trim();
         }
@@ -3882,25 +5009,56 @@ namespace OMNIX.Core.Tools
         // unrelated markup (HTML, code) pass through unchanged.
         private static readonly string[] ProtocolBlockPatterns =
         {
-            @"```omnix_tool\b.*?```",
-            @"<antml:function_calls\b[^>]*>.*?</antml:function_calls\s*>",
-            @"<function_calls\b[^>]*>.*?</function_calls\s*>",
-            @"<antml:invoke\b[^>]*>.*?</antml:invoke\s*>",
-            @"<invoke\b[^>]*>.*?</invoke\s*>",
-            @"<function\s*=[^>]*>.*?</function\s*>",
-            @"<tool_call\b[^>]*>.*?</tool_call\s*>",
+            @"```(?:omnix_tool|tool_call|function_call|tool|function)\b.*?```",
+            @"<(?:think|thinking|reasoning)\b[^>]{0,512}>.*?</(?:think|thinking|reasoning)\s*>",
+            @"<(?:toolcall|tool-call|functioncall)\b[^>]{0,512}>.*?</(?:toolcall|tool-call|functioncall)\s*>",
+            @"<call\s+name\s*=[^>]{0,512}>.*?</call\s*>",
+            @"<result\b[^>]{0,512}>.*?</result\s*>",
+            @"<antml:function_calls\b[^>]{0,512}>.*?</antml:function_calls\s*>",
+            @"<function_calls\b[^>]{0,512}>.*?</function_calls\s*>",
+            @"<antml:invoke\b[^>]{0,512}>.*?</antml:invoke\s*>",
+            @"<invoke\b[^>]{0,512}>.*?</invoke\s*>",
+            @"<function\s*=[^>]{0,512}>.*?</function\s*>",
+            @"<tool_call\b[^>]{0,512}>.*?</tool_call\s*>",
             @"\[tool_call\].*?\[/tool_call\]",
             @"<\|tool_call_start\|>.*?<\|tool_call_end\|>",
-            @"<antml:parameter\b[^>]*>.*?</antml:parameter\s*>",
-            @"<parameter\b[^>]*>.*?</parameter\s*>",
-            @"<antml:[a-z_]+\b[^>]*>.*?</antml:[a-z_]+\s*>"
+            @"<｜tool▁calls▁begin｜>.*?<｜tool▁calls▁end｜>",
+            @"<｜tool▁call▁begin｜>.*?<｜tool▁call▁end｜>",
+            @"<\|tool_call_begin\|>.*?<\|tool_call_end\|>",
+            @"<antml:parameter\b[^>]{0,512}>.*?</antml:parameter\s*>",
+            @"<parameter\b[^>]{0,512}>.*?</parameter\s*>",
+            @"<antml:[a-z_]+\b[^>]{0,512}>.*?</antml:[a-z_]+\s*>",
+            @"<(?:tool|function)\s+name\s*=[^>]{0,512}>.*?</(?:tool|function)\s*>",
+            @"<\|tool_calls_section_begin\|>.*?<\|tool_calls_section_end\|>",
+            @"<\|tool_call_begin\|>.*?<\|tool_call_end\|>",
+            @"(?:^|\n)[ \t]*Action:[ \t]*[A-Za-z_][A-Za-z0-9_.:/-]*[ \t]*\r?\n[ \t]*Action Input:.*",
+            @"<arg_key>.*?</arg_key\s*>\s*<arg_value>.*?</arg_value\s*>",
+            @"to=(?:functions\.)?[A-Za-z_][A-Za-z0-9_.-]*<\|channel\|>.*?(?:<\|call\|>|<\|end\|>)",
+            @"(?:<\|start\|>)?assistant<\|channel\|>[^<]{0,64}to=(?:functions\.)?[A-Za-z_][A-Za-z0-9_.-]*\s*(?:<\|constrain\|>[^<]{0,32})?<\|message\|>.*?(?:<\|call\|>|<\|end\|>)",
+            @"<function_call\b[^>]{0,512}>.*?</function_call\s*>",
+            @"\[TOOL_RESULTS\].*?\[/TOOL_RESULTS\]",
+            @"```tool_code\b.*?```",
+            @"<\|action_start\|>.*?<\|action_end\|>",
+            @"<\|tool_calls_start\|>.*?<\|tool_calls_end\|>",
+            @"<\|tool_call\|>.*?(?:<\|/tool_call\|>|<\|end_of_turn\|>|$)",
+            @"(?:^|\n)[ \t]*Action:[ \t]*```(?:json)?\b.*?```",
+            @"<\|START_ACTION\|>.*?<\|END_ACTION\|>",
+            @"<\|tool\|>.*?<\|/tool\|>",
+            @"\[TOOL_CALLS\][A-Za-z_][A-Za-z0-9_.]*\[ARGS\]\s*(?:\{.*?\}|\[.*?\])",
+            @"<(?:tool_response|tool_result|function_results|function_result)\b[^>]{0,512}>.*?</(?:tool_response|tool_result|function_results|function_result)\s*>",
+            @"<minimax:tool_call\b[^>]{0,512}>.*?</minimax:tool_call\s*>",
+            @"(?:^|\n)[ \t]*Action:[ \t]*[A-Za-z_][A-Za-z0-9_.:/-]*[ \t]*\([^\r\n]*"
         };
 
         private static readonly string[] ProtocolTailPatterns =
         {
             // Unterminated (stream cut / weak model): everything from
             // the opening marker on is protocol, never answer prose.
-            @"```omnix_tool\b.*\z",
+            @"```(?:omnix_tool|tool_call|function_call|tool|function)\b.*\z",
+            @"<(?:think|thinking|reasoning)\b.*\z",
+            @"<(?:toolcall|tool-call|functioncall)\b.*\z",
+            @"<call\s+name\s*=.*\z",
+            @"<result\b.*\z",
             @"<antml:function_calls\b.*\z",
             @"<function_calls\b.*\z",
             @"<antml:invoke\b.*\z",
@@ -3909,16 +5067,165 @@ namespace OMNIX.Core.Tools
             @"<tool_call\b.*\z",
             @"\[tool_call\].*\z",
             @"<\|tool_call_start\|>.*\z",
+            @"<｜tool▁calls▁begin｜>.*\z",
+            @"<｜tool▁call▁begin｜>.*\z",
+            @"<\|tool_call_begin\|>.*\z",
             @"<antml:parameter\b.*\z",
             @"<parameter\b.*\z",
-            @"<antml:[a-z_]+\b.*\z"
+            @"<antml:[a-z_]+\b.*\z",
+            @"<(?:tool|function)\s+name\s*=.*\z",
+            @"<\|tool_calls_section_begin\|>.*\z",
+            @"<\|tool_call_begin\|>.*\z",
+            @"<arg_key>.*\z",
+            @"```tool_code\b.*\z",
+            @"<\|action_start\|>.*\z",
+            @"<\|tool_calls_start\|>.*\z",
+            @"<\|tool_call\|>.*\z",
+            @"<\|START_ACTION\|>.*\z",
+            @"<\|tool\|>.*\z",
+            @"\[TOOL_CALLS\][A-Za-z_][A-Za-z0-9_.]*\[ARGS\].*\z",
+            @"<function_call\b.*\z",
+            @"\[TOOL_RESULTS\].*\z",
+            @"<(?:tool_response|tool_result|function_results|function_result)\b.*\z",
+            @"<minimax:tool_call\b.*\z",
+            @"(?:^|\n)[ \t]*(?:Observation|Tool output|Tool result|Tool response|Function result|Function output):[ \t]*(?:\{.*)?\z"
         };
 
         private static readonly string ProtocolStrayPattern =
-            @"</?(?:antml:[a-z_]+|function_calls|invoke|parameter|tool_call)\b[^>]*>" +
-            @"|</function\s*>|<function\s*=[^>]*>" +
-            @"|<\|tool_call_(?:start|end)\|>" +
-            @"|\[/?tool_call\]";
+            @"</?(?:antml:[a-z_]+|function_calls|invoke|parameter|tool_call)\b[^>]{0,512}>" +
+            @"|</function\s*>|<function\s*=[^>]{0,512}>" +
+            @"|</?(?:arg_key|arg_value)\s*>" +
+            @"|<\|tool_call_(?:start|end|begin)\|>|<\|tool_sep\|>" +
+            @"|<\|tool_calls_section_(?:begin|end)\|>" +
+            @"|<\|tool_call_argument_begin\|>" +
+            @"|<\|(?:channel|message|call|end|start|return)\|>" +
+            @"|<｜tool▁(?:calls▁begin|calls▁end|call▁begin|call▁end|sep)｜>" +
+            @"|\[/?tool_call\]" +
+            @"|<\|(?:tool_call|/tool_call|tool_calls_start|tool_calls_end|action_start|action_end|plugin)\|>" +
+            @"|<\|(?:im_start|im_end|begin_of_text|end_of_text|eot_id|eom_id|end_of_turn|assistant|user|system|START_OF_TURN_TOKEN|CHATBOT_TOKEN|END_OF_TURN_TOKEN)\|>" +
+            @"|</?(?:start_of_turn|end_of_turn)\s*>" +
+            @"|</?function_call\b[^>]{0,512}>" +
+            @"|</?(?:toolcall|tool-call|functioncall)\b[^>]{0,512}>" +
+            @"|<\|(?:start_header_id|end_header_id|python_start|python_end|constrain)\|>" +
+            @"|<\uFF5C(?:begin|end)\u2581of\u2581sentence\uFF5C>" +
+            @"|</?(?:tool_output|tool_response|tool_result|function_results|function_result)\b[^>]{0,512}>" +
+            @"|</?minimax:tool_call\s*>" +
+            @"|\[/?(?:TOOL_RESULT|TOOL_RESPONSE|FUNCTION_RESULT|FUNCTION_RESULTS|TOOL_RESULTS)\]";
+
+        // The literal marker a protocol pattern cannot match
+        // without, derived from the pattern itself: the first
+        // alphabetic run after the opening punctuation. A
+        // pattern whose marker is absent from the text is
+        // skipped instead of regex-scanning the whole reply.
+        private static bool PatternMarkerPresent(string text,
+            string pattern)
+        {
+            string marker = null;
+            if (pattern.StartsWith("```",
+                    StringComparison.Ordinal))
+                return text.IndexOf("```",
+                    StringComparison.Ordinal) >= 0;
+            else if (pattern.IndexOf("think",
+                    StringComparison.Ordinal) >= 0)
+                return text.IndexOf("<think",
+                           StringComparison.OrdinalIgnoreCase) >= 0 ||
+                       text.IndexOf("<reasoning",
+                           StringComparison.OrdinalIgnoreCase) >= 0;
+            else if (pattern.IndexOf("toolcall",
+                    StringComparison.Ordinal) >= 0)
+                return text.IndexOf("toolcall",
+                           StringComparison.OrdinalIgnoreCase) >= 0 ||
+                       text.IndexOf("tool-call",
+                           StringComparison.OrdinalIgnoreCase) >= 0 ||
+                       text.IndexOf("functioncall",
+                           StringComparison.OrdinalIgnoreCase) >= 0;
+            else if (pattern.IndexOf("<call",
+                    StringComparison.Ordinal) >= 0)
+                marker = "<call";
+            else if (pattern.IndexOf("<result",
+                    StringComparison.Ordinal) >= 0)
+                marker = "<result";
+            else if (pattern.IndexOf("omnix_tool",
+                    StringComparison.Ordinal) >= 0)
+                marker = "omnix_tool";
+            else if (pattern.IndexOf("function_calls",
+                    StringComparison.Ordinal) >= 0)
+                marker = "function_calls";
+            else if (pattern.IndexOf("tool_calls_section",
+                    StringComparison.Ordinal) >= 0)
+                marker = "tool_calls_section";
+            else if (pattern.IndexOf("tool_call_begin",
+                    StringComparison.Ordinal) >= 0)
+                marker = "tool_call_begin";
+            else if (pattern.IndexOf("tool_call_start",
+                    StringComparison.Ordinal) >= 0)
+                marker = "tool_call_start";
+            else if (pattern.IndexOf("tool\u2581call",
+                    StringComparison.Ordinal) >= 0)
+                marker = "tool\u2581call";
+            else if (pattern.IndexOf("arg_key",
+                    StringComparison.Ordinal) >= 0)
+                marker = "arg_key";
+            else if (pattern.IndexOf("TOOL_RESULTS",
+                    StringComparison.Ordinal) >= 0)
+                marker = "TOOL_RESULTS";
+            else if (pattern.IndexOf("tool_code",
+                    StringComparison.Ordinal) >= 0)
+                marker = "tool_code";
+            else if (pattern.IndexOf("action_start",
+                    StringComparison.Ordinal) >= 0)
+                marker = "action_start";
+            else if (pattern.IndexOf("tool_calls_start",
+                    StringComparison.Ordinal) >= 0)
+                marker = "tool_calls_start";
+            else if (pattern.IndexOf("tool_call\\|",
+                    StringComparison.Ordinal) >= 0)
+                marker = "<|tool_call|>";
+            else if (pattern.IndexOf("functions\\.",
+                    StringComparison.Ordinal) >= 0)
+                marker = "<|channel|>";
+            else if (pattern.IndexOf("Action Input",
+                    StringComparison.Ordinal) >= 0)
+                marker = "Action Input";
+            else if (pattern.IndexOf("Action:",
+                    StringComparison.Ordinal) >= 0)
+                marker = "Action:";
+            else if (pattern.IndexOf("Observation",
+                    StringComparison.Ordinal) >= 0)
+                return text.IndexOf("Observation:",
+                           StringComparison.OrdinalIgnoreCase) >= 0 ||
+                       text.IndexOf("Tool output:",
+                           StringComparison.OrdinalIgnoreCase) >= 0 ||
+                       text.IndexOf("Tool result:",
+                           StringComparison.OrdinalIgnoreCase) >= 0 ||
+                       text.IndexOf("Tool response:",
+                           StringComparison.OrdinalIgnoreCase) >= 0 ||
+                       text.IndexOf("Function result:",
+                           StringComparison.OrdinalIgnoreCase) >= 0 ||
+                       text.IndexOf("Function output:",
+                           StringComparison.OrdinalIgnoreCase) >= 0;
+            else if (pattern.IndexOf("antml:",
+                    StringComparison.Ordinal) >= 0)
+                marker = "antml:";
+            else if (pattern.IndexOf("invoke",
+                    StringComparison.Ordinal) >= 0)
+                marker = "invoke";
+            else if (pattern.IndexOf("parameter",
+                    StringComparison.Ordinal) >= 0)
+                marker = "parameter";
+            else if (pattern.IndexOf("tool_call",
+                    StringComparison.Ordinal) >= 0)
+                marker = "tool_call";
+            else if (pattern.IndexOf("function",
+                    StringComparison.Ordinal) >= 0)
+                return text.IndexOf("<function",
+                           StringComparison.OrdinalIgnoreCase) >= 0 ||
+                       text.IndexOf("<tool",
+                           StringComparison.OrdinalIgnoreCase) >= 0;
+            if (marker == null) return true;
+            return text.IndexOf(marker,
+                StringComparison.OrdinalIgnoreCase) >= 0;
+        }
 
         /// <summary>Removes tool-protocol markup (invoke / parameter /
         /// function_calls / antml:* / &lt;function=name&gt; / tool_call
@@ -3932,26 +5239,568 @@ namespace OMNIX.Core.Tools
         public static string StripProtocolMarkup(string text)
         {
             if (string.IsNullOrEmpty(text)) return text ?? "";
-            if (text.IndexOf('<') < 0 &&
-                text.IndexOf("[tool_call]", StringComparison.OrdinalIgnoreCase) < 0 &&
-                text.IndexOf("```omnix_tool", StringComparison.OrdinalIgnoreCase) < 0)
+            // Chat-template/SSE wrapper around a call (or
+            // prose): unwrap first so the whole-reply shape
+            // checks below judge the call itself, and the
+            // special tokens never reach the chat.
+            text = UnwrapChatTemplate(text);
+            // Bare JSON tool text ({"tool":...} / {"address":...})
+            // as the WHOLE reply is protocol, never an answer:
+            // it reached the chat verbatim in Ali's v0.3 log when
+            // the call did not parse/execute. Valid calls are
+            // executed by Parse first; this only cleans display.
+            // BOM/ZWSP/bidi wrappers and a trailing ";" are the
+            // same whole-reply protocol wearing invisible
+            // punctuation; each previously leaked verbatim.
+            string trimmed = text.Trim()
+                .Trim('\uFEFF', '\u200B', '\u200E', '\u200F',
+                    '\u202A', '\u202B', '\u202C', '\u2066',
+                    '\u2067', '\u2068', '\u2069', ' ', '\t',
+                    '\r', '\n')
+                .TrimEnd(';', ' ', '\t', '\r', '\n');
+            if (trimmed.StartsWith("[TOOL_CALLS]",
+                    StringComparison.OrdinalIgnoreCase))
+                trimmed = trimmed.Substring(
+                    "[TOOL_CALLS]".Length).Trim()
+                    .TrimEnd(';', ' ', '\t', '\r', '\n');
+            if ((trimmed.StartsWith("{", StringComparison.Ordinal) ||
+                 trimmed.StartsWith("[", StringComparison.Ordinal) ||
+                 trimmed.StartsWith("{“", StringComparison.Ordinal)) &&
+                (trimmed.EndsWith("}", StringComparison.Ordinal) ||
+                 trimmed.EndsWith("]", StringComparison.Ordinal) ||
+                 trimmed.EndsWith("”}", StringComparison.Ordinal)))
+            {
+                // Array-of-calls wrapper: judge the first object.
+                string candidate = trimmed;
+                if (candidate.StartsWith("[",
+                        StringComparison.Ordinal))
+                {
+                    string balanced = FirstBalancedObject(candidate);
+                    if (balanced != null) candidate = balanced;
+                }
+                JObject bare = TryParseObject(candidate) ??
+                    TryParseObject(RepairJson(candidate));
+                if (bare != null)
+                {
+                    // Envelope keys are case-insensitive like
+                    // argument keys: {"Tool":...,"Args":...} is
+                    // the same protocol, never answer text. A
+                    // non-string tool value ({"tool":123}) is
+                    // still protocol shape, never an answer.
+                    bool toolShape =
+                        TokenCI(bare, "tool") != null ||
+                        TokenCI(bare, "tool_name") != null ||
+                        TokenCI(bare, "toolName") != null ||
+                        TokenCI(bare, "function_call") != null ||
+                        TokenCI(bare, "tool_call") != null ||
+                        TokenCI(bare, "tool_calls") != null ||
+                        TokenCI(bare, "functionCall") != null ||
+                        TokenCI(bare, "toolUse") != null ||
+                        TokenCI(bare, "choices") != null ||
+                        (TokenCI(bare, "message") is JObject &&
+                         TokenCI((JObject)TokenCI(bare, "message"),
+                             "tool_calls") != null) ||
+                        (FirstStringCI(bare, "fn", "call",
+                             "invoke") != null &&
+                         (TokenCI(bare, "argv") != null ||
+                          TokenCI(bare, "with") != null ||
+                          TokenCI(bare, "arguments") != null ||
+                          TokenCI(bare, "args") != null)) ||
+                        (TokenCI(bare, "action_input") != null &&
+                         FirstStringCI(bare, "action") != null) ||
+                        (TokenCI(bare, "function") is JObject) ||
+                        (FirstStringCI(bare, "name", "function") !=
+                             null &&
+                         (TokenCI(bare, "args") != null ||
+                          TokenCI(bare, "arguments") != null ||
+                          TokenCI(bare, "parameters") != null ||
+                          TokenCI(bare, "input") != null));
+                    if (!toolShape)
+                    {
+                        // Any envelope Parse recognises as a
+                        // whitelisted call (candidates/output/
+                        // delta/function_name/args_json/data
+                        // wrappers...) is protocol as a whole
+                        // reply, even when the key list above
+                        // does not name its respelling.
+                        ToolCall parsedWhole = Parse(trimmed);
+                        if (parsedWhole != null &&
+                            ToolNames.IsWhitelisted(
+                                ToolNames.Normalize(
+                                    parsedWhole.Name)))
+                            toolShape = true;
+                    }
+                    if (!toolShape && bare.Count == 1)
+                    {
+                        foreach (var prop in bare.Properties())
+                            if (ToolNames.IsWhitelisted(
+                                    ToolNames.Normalize(prop.Name)))
+                                toolShape = true;
+                    }
+                    // Same allowlist as bare-read inference:
+                    // {"address":"A1","value":5} is answer JSON
+                    // Parse refused to guess into a write, so
+                    // display must not silently eat it either.
+                    if (toolShape || IsBareAddressObject(bare) ||
+                        IsEchoObject(bare))
+                        return "";
+                }
+            }
+            // Whole reply wearing a blockquote marker or a
+            // /* comment */ prefix, a key=value call, or an
+            // envelope too deep to parse: still protocol,
+            // never an answer. Each leaked verbatim while
+            // Parse executed (or repair-judged) the call.
+            {
+                string unwrapped = trimmed;
+                if (unwrapped.StartsWith(">",
+                        StringComparison.Ordinal))
+                    unwrapped = unwrapped.TrimStart(
+                        '>', ' ', '\t');
+                if (unwrapped.StartsWith("/*",
+                        StringComparison.Ordinal))
+                {
+                    int commentEnd = unwrapped.IndexOf(
+                        "*/", StringComparison.Ordinal);
+                    if (commentEnd >= 0)
+                        unwrapped = unwrapped.Substring(
+                            commentEnd + 2).Trim();
+                }
+                if (unwrapped != trimmed)
+                {
+                    ToolCall prefixed = Parse(unwrapped);
+                    if (prefixed != null &&
+                        ToolNames.IsWhitelisted(
+                            ToolNames.Normalize(
+                                prefixed.Name)))
+                        return "";
+                }
+                if (trimmed.IndexOf('=') >= 0 &&
+                    ParseKeyValueStyle(trimmed) != null)
+                    return "";
+                // Whole-envelope only: a complete envelope
+                // plus trailing prose is judged by embedded
+                // removal below, which keeps the prose; this
+                // check ate "Done." after an executed call.
+                if ((trimmed.EndsWith("}",
+                         StringComparison.Ordinal) ||
+                     trimmed.EndsWith("]",
+                         StringComparison.Ordinal)) &&
+                    NamedMalformedEnvelope(trimmed) != null &&
+                    TryParseObject(trimmed) == null &&
+                    TryParseObject(
+                        RepairJson(trimmed)) == null)
+                    return "";
+            }
+            // Whole reply is one function-style call, or a
+            // run of bare tool JSON objects (two calls /
+            // NDJSON): protocol, never an answer. Valid
+            // calls execute via Parse first; this only
+            // cleans display of a rejected/unknown one,
+            // which previously leaked verbatim.
+            {
+                ToolCall wholeFn = ParseFunctionStyle(trimmed);
+                if (wholeFn != null &&
+                    ToolNames.IsWhitelisted(
+                        ToolNames.Normalize(wholeFn.Name)))
+                    return "";
+                // Whole reply is a name-line call or a
+                // truncated function call (stream cut before
+                // the closing paren): protocol, never an
+                // answer. Kwargs/quote inside the parens
+                // distinguish it from prose naming a tool.
+                var wholeName = OMNIX.Core.Util.RegexGuard
+                    .Match(trimmed,
+                        @"^([A-Za-z_][A-Za-z0-9_.:/-]*)\s*:?\s*\r?\n\s*(?:```(?:json)?[ \t]*\r?\n)?\s*\{");
+                if (wholeName.Success &&
+                    ToolNames.IsWhitelisted(ToolNames.Normalize(
+                        wholeName.Groups[1].Value)))
+                    return "";
+                var truncatedFn = OMNIX.Core.Util.RegexGuard
+                    .Match(trimmed,
+                        @"^([A-Za-z_][A-Za-z0-9_.:/-]*)\s*\((.*)$",
+                        System.Text.RegularExpressions
+                            .RegexOptions.Singleline);
+                if (truncatedFn.Success &&
+                    ToolNames.IsWhitelisted(ToolNames.Normalize(
+                        truncatedFn.Groups[1].Value)) &&
+                    (truncatedFn.Groups[2].Value
+                         .IndexOf('=') >= 0 ||
+                     truncatedFn.Groups[2].Value
+                         .IndexOf('"') >= 0) &&
+                    truncatedFn.Groups[2].Value
+                        .IndexOf(')') < 0)
+                    return "";
+                // Whole reply is a YAML call, a fenced call
+                // in a non-tool fence language (```python),
+                // or an unclosed fence around a call: Parse
+                // executes it, display must not leak it raw.
+                // Ordinary YAML/code answers parse to no
+                // whitelisted call and stay untouched.
+                if (trimmed.StartsWith("tool:",
+                        StringComparison.OrdinalIgnoreCase) ||
+                    trimmed.StartsWith("name:",
+                        StringComparison.OrdinalIgnoreCase) ||
+                    trimmed.StartsWith("- tool:",
+                        StringComparison.OrdinalIgnoreCase) ||
+                    trimmed.StartsWith("- name:",
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    if (ParseYamlStyle(trimmed) != null)
+                        return "";
+                }
+                // Whole-reply named-label call (### Tool: x,
+                // **x**, Tool call: x, Dari label + args
+                // object): Parse executes it, display leaked
+                // the label and args raw. Label at the start
+                // and args at the end only, so prose naming
+                // a tool stays untouched.
+                if ((trimmed.StartsWith("#",
+                         StringComparison.Ordinal) ||
+                     trimmed.StartsWith("*",
+                         StringComparison.Ordinal) ||
+                     trimmed.StartsWith("Tool",
+                         StringComparison
+                             .OrdinalIgnoreCase) ||
+                     trimmed.StartsWith("Function",
+                         StringComparison
+                             .OrdinalIgnoreCase) ||
+                     trimmed.StartsWith(
+                         "\u0627\u0628\u0632\u0627\u0631",
+                         StringComparison.Ordinal) ||
+                     trimmed.StartsWith(
+                         "\u0641\u0631\u0627\u062E\u0648\u0627\u0646\u06CC",
+                         StringComparison.Ordinal) ||
+                     trimmed.StartsWith(
+                         "\u0646\u0627\u0645 \u0627\u0628\u0632\u0627\u0631",
+                         StringComparison.Ordinal) ||
+                     trimmed.StartsWith(
+                         "\u0627\u062C\u0631\u0627\u06CC",
+                         StringComparison.Ordinal) ||
+                     trimmed.StartsWith("tool=",
+                         StringComparison
+                             .OrdinalIgnoreCase)) &&
+                    (trimmed.EndsWith("}",
+                         StringComparison.Ordinal) ||
+                     trimmed.EndsWith("```",
+                         StringComparison.Ordinal)) &&
+                    ParseNamedJsonStyle(trimmed) != null)
+                    return "";
+                // Whole-reply fullwidth / entity-escaped /
+                // double-encoded envelope: Parse executes
+                // it, display leaked it raw.
+                if (trimmed.StartsWith("\uFF5B",
+                        StringComparison.Ordinal) ||
+                    trimmed.StartsWith("\uFF3B",
+                        StringComparison.Ordinal) ||
+                    trimmed.StartsWith("\"",
+                        StringComparison.Ordinal) ||
+                    trimmed.IndexOf("&quot;",
+                        StringComparison
+                            .OrdinalIgnoreCase) >= 0)
+                {
+                    ToolCall wholeEncoded = Parse(trimmed);
+                    if (wholeEncoded != null &&
+                        ToolNames.IsWhitelisted(
+                            ToolNames.Normalize(
+                                wholeEncoded.Name)))
+                        return "";
+                }
+                if (trimmed.StartsWith("```",
+                        StringComparison.Ordinal))
+                {
+                    // Judge the fence body directly; a full
+                    // Parse here doubled the fuzz sweep cost.
+                    string fenceBody = trimmed;
+                    int firstLineEnd =
+                        fenceBody.IndexOf('\n');
+                    if (firstLineEnd >= 0)
+                        fenceBody = fenceBody.Substring(
+                            firstLineEnd + 1).Trim();
+                    string fenceRest = "";
+                    int fenceClose = fenceBody.IndexOf(
+                        "```", StringComparison.Ordinal);
+                    if (fenceClose >= 0)
+                    {
+                        fenceRest = fenceBody.Substring(
+                            fenceClose + 3).Trim();
+                        fenceBody = fenceBody.Substring(0,
+                            fenceClose).Trim();
+                    }
+                    ToolCall fenceCall =
+                        ParseJsonStyle(fenceBody) ??
+                        ParseFunctionStyle(fenceBody) ??
+                        ParseYamlStyle(fenceBody);
+                    // Entity/double-encoded/fullwidth fence
+                    // body is the same protocol one layer
+                    // deeper; ordinary code fences untouched.
+                    if (fenceCall == null &&
+                        (fenceBody.StartsWith("\"",
+                             StringComparison.Ordinal) ||
+                         fenceBody.StartsWith("\uFF5B",
+                             StringComparison.Ordinal) ||
+                         fenceBody.IndexOf("&quot;",
+                             StringComparison
+                                 .OrdinalIgnoreCase) >= 0))
+                        fenceCall = Parse(fenceBody);
+                    if (fenceCall != null &&
+                        ToolNames.IsWhitelisted(
+                            ToolNames.Normalize(
+                                fenceCall.Name)))
+                        return fenceRest;
+                }
+                // Truncated tool envelope (stream cut before
+                // the closing brace): protocol, never an
+                // answer. A truncated ordinary JSON object
+                // naming no whitelisted tool stays.
+                if (trimmed.StartsWith("{",
+                        StringComparison.Ordinal) &&
+                    FirstBalancedObject(trimmed) == null)
+                {
+                    var truncName = OMNIX.Core.Util.RegexGuard
+                        .Match(trimmed,
+                            @"\""(?:tool|name)\""\s*:\s*\""([A-Za-z_][A-Za-z0-9_.:/-]*)\""");
+                    if (truncName.Success &&
+                        ToolNames.IsWhitelisted(
+                            ToolNames.Normalize(
+                                truncName.Groups[1].Value)))
+                        return "";
+                }
+                if (trimmed.StartsWith("{",
+                        StringComparison.Ordinal))
+                {
+                    string rest = trimmed;
+                    bool allTool = true;
+                    int objects = 0;
+                    while (rest.Length > 0 && objects < 8)
+                    {
+                        string balanced =
+                            FirstBalancedObject(rest);
+                        if (balanced == null ||
+                            !rest.StartsWith(balanced,
+                                StringComparison.Ordinal))
+                        { allTool = false; break; }
+                        JObject obj = TryParseObject(balanced) ??
+                            TryParseObject(
+                                RepairJson(balanced));
+                        if (obj == null ||
+                            (TokenCI(obj, "tool") == null &&
+                             TokenCI(obj, "tool_name") == null &&
+                             TokenCI(obj, "function_call") == null &&
+                             TokenCI(obj, "tool_calls") == null &&
+                             !(FirstStringCI(obj, "name",
+                                   "function") != null &&
+                               (TokenCI(obj, "args") != null ||
+                                TokenCI(obj, "arguments") != null ||
+                                TokenCI(obj, "parameters") != null ||
+                                TokenCI(obj, "input") != null)) &&
+                             !IsBareAddressObject(obj)))
+                        { allTool = false; break; }
+                        objects++;
+                        rest = rest.Substring(balanced.Length)
+                            .Trim().TrimStart(';', ',').Trim();
+                    }
+                    if (allTool && objects > 0 &&
+                        rest.Length == 0)
+                        return "";
+                }
+            }
+            // Echoed result / real call objects embedded in
+            // prose/fences: remove the balanced object
+            // itself; it is protocol, never answer text
+            // ("I will write it. {\"tool\":...}" leaked the
+            // envelope after Parse executed it). Ordinary
+            // result/answer JSON is not a candidate: removal
+            // needs an echo shape or an envelope naming a
+            // whitelisted tool.
+            if (text.IndexOf('{') >= 0 &&
+                (text.IndexOf("tool_result",
+                     StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 text.IndexOf("function_result",
+                     StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 text.IndexOf("functionResponse",
+                     StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 text.IndexOf("\"result\"",
+                     StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 text.IndexOf("\"response\"",
+                     StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 text.IndexOf("\"tool\"",
+                     StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 text.IndexOf("\"tool_name\"",
+                     StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 text.IndexOf("\"function_call\"",
+                     StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 text.IndexOf("\"tool_calls\"",
+                     StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 (text.IndexOf("\"name\"",
+                      StringComparison.OrdinalIgnoreCase) >= 0 &&
+                  (text.IndexOf("\"args\"",
+                       StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   text.IndexOf("\"arguments\"",
+                       StringComparison.OrdinalIgnoreCase) >= 0))) &&
+                // Whole-reply object already judged above;
+                // embedded removal needs prose/fence around
+                // it (also keeps the fuzz sweep fast).
+                FirstBalancedObject(text.Trim()) !=
+                    text.Trim())
+            {
+                foreach (string candidate in
+                         ExtractCallObjects(text))
+                {
+                    JObject candidateObj =
+                        TryParseObject(candidate) ??
+                        TryParseObject(RepairJson(candidate));
+                    bool remove = candidateObj != null &&
+                        IsEchoObject(candidateObj);
+                    if (!remove && candidateObj != null &&
+                        (TokenCI(candidateObj, "tool") != null ||
+                         TokenCI(candidateObj,
+                             "tool_name") != null ||
+                         TokenCI(candidateObj,
+                             "function_call") != null ||
+                         TokenCI(candidateObj,
+                             "tool_calls") != null ||
+                         (TokenCI(candidateObj, "name") != null &&
+                          (TokenCI(candidateObj, "args") != null ||
+                           TokenCI(candidateObj,
+                               "arguments") != null ||
+                           TokenCI(candidateObj,
+                               "parameters") != null ||
+                           TokenCI(candidateObj,
+                               "input") != null))))
+                    {
+                        ToolCall embeddedCall =
+                            ParseJsonStyle(candidate);
+                        remove = embeddedCall != null &&
+                            ToolNames.IsWhitelisted(
+                                ToolNames.Normalize(
+                                    embeddedCall.Name));
+                    }
+                    if (remove)
+                    {
+                        int at = text.IndexOf(candidate,
+                            StringComparison.Ordinal);
+                        if (at >= 0)
+                            text = text.Remove(at,
+                                candidate.Length);
+                    }
+                }
+                // Empty fence scar the removal leaves.
+                text = OMNIX.Core.Util.RegexGuard.Replace(
+                    text,
+                    @"```(?:json|tool|function|omnix_tool)?[ \t]*\s*```",
+                    "");
+                if (text.Trim().Length == 0) return "";
+                text = text.Trim();
+            }
+            // Prefix scar the embedded removal leaves
+            // ("Assistant:", Dari tool label, "1.", "-",
+            // "- [ ]" alone): protocol punctuation, never
+            // an answer. Only when nothing else remains.
+            {
+                string scar = text.Trim();
+                if (scar.Length > 0 && scar.Length <= 32 &&
+                    OMNIX.Core.Util.RegexGuard.Match(scar,
+                        @"^(?:(?:Assistant|System|User)\s*[:\uFF1A]|(?:\u0641\u0631\u0627\u062E\u0648\u0627\u0646\u06CC \u0627\u0628\u0632\u0627\u0631|\u0646\u0627\u0645 \u0627\u0628\u0632\u0627\u0631|\u0627\u062C\u0631\u0627\u06CC \u0627\u0628\u0632\u0627\u0631|\u0627\u0628\u0632\u0627\u0631)\s*[:\uFF1A]|[0-9]{1,3}[.)]|-|-\s*\[[ xX]\])$",
+                        System.Text.RegularExpressions
+                            .RegexOptions.IgnoreCase)
+                        .Success)
+                    return "";
+            }
+            // Named-tag-as-tool blocks (<write_to_cell .../>):
+            // whitelisted tag names only, so ordinary HTML in
+            // an answer is never eaten.
+            text = StripNamedTagToolCalls(text);
+            if (text.Trim().Length == 0) return "";
+            // Marker gate: ordinary prose/code containing '<'
+            // (a<b, HTML) used to run all 25 protocol regexes
+            // over the whole reply on every streamed completion.
+            // No protocol marker, no regex pass at all.
+            if (text.IndexOf("omnix_tool", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("tool_call", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("function_calls", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("invoke", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("parameter", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("antml:", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("<function", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("<tool", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("tool▁call", StringComparison.Ordinal) < 0 &&
+                text.IndexOf("tool_call_begin", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("<arg_key>", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("Action Input:", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("<|channel|>", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("<|message|>", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("tool_code", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("action_start", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("<|tool_call|>", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("tool_calls_start", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("Action:", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("START_ACTION", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("<|tool|>", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("[ARGS]", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("TOOL_RESULTS", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("im_start", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("start_of_turn", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("<|assistant|>", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("begin_of_text", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("```tool", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("```function", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("<think", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("<reasoning", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("<call", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("<result", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("start_header_id", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("python_start", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("tool_result", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("function_result", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("Observation:", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("Tool output:", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("Tool response:", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("Function output:", StringComparison.OrdinalIgnoreCase) < 0)
                 return text;
             var options = System.Text.RegularExpressions.RegexOptions.Singleline |
                           System.Text.RegularExpressions.RegexOptions.IgnoreCase;
             string stripped = text;
-            foreach (string pattern in ProtocolBlockPatterns)
+            // Block patterns are quadratic on unclosed-marker
+            // floods (fuzz: 20k unclosed <invoke> hung minutes).
+            // Time-box each pass; on timeout the first marker
+            // onward is protocol, never answer prose.
+            try
+            {
+                // Speed: 33 regex passes over every marker-
+                // bearing reply dominated the fuzz sweep
+                // (~1ms/input). Each pattern names a marker
+                // it cannot match without; skip absent ones.
+                foreach (string pattern in ProtocolBlockPatterns)
+                {
+                    if (!PatternMarkerPresent(stripped, pattern))
+                        continue;
+                    stripped = System.Text.RegularExpressions.Regex.Replace(
+                        stripped, pattern, "", options,
+                        StripRegexTimeout);
+                }
+                foreach (string pattern in ProtocolTailPatterns)
+                {
+                    if (!PatternMarkerPresent(stripped, pattern))
+                        continue;
+                    stripped = System.Text.RegularExpressions.Regex.Replace(
+                        stripped, pattern, "", options,
+                        StripRegexTimeout);
+                }
                 stripped = System.Text.RegularExpressions.Regex.Replace(
-                    stripped, pattern, "", options);
-            foreach (string pattern in ProtocolTailPatterns)
-                stripped = System.Text.RegularExpressions.Regex.Replace(
-                    stripped, pattern, "", options);
-            stripped = System.Text.RegularExpressions.Regex.Replace(
-                stripped, ProtocolStrayPattern, "", options);
+                    stripped, ProtocolStrayPattern, "", options,
+                    StripRegexTimeout);
+            }
+            catch (System.Text.RegularExpressions
+                       .RegexMatchTimeoutException)
+            {
+                return TruncateAtFirstMarker(text);
+            }
             if (stripped == text) return text;
             // Collapse the blank-line scar a removed block leaves.
-            stripped = System.Text.RegularExpressions.Regex.Replace(
+            stripped = OMNIX.Core.Util.RegexGuard.Replace(
                 stripped, @"[ \t]+\r?\n", "\n");
-            stripped = System.Text.RegularExpressions.Regex.Replace(
+            stripped = OMNIX.Core.Util.RegexGuard.Replace(
                 stripped, @"(\r?\n){3,}", "\n\n");
             return stripped.Trim();
         }
@@ -3962,25 +5811,162 @@ namespace OMNIX.Core.Tools
             string text = StripCodeFence(body.Trim());
             JObject obj = TryParseObject(text) ??
                 TryParseObject(RepairJson(text));
-            if (obj != null) return ParseJsonObject(obj, false);
+            if (obj != null)
+            {
+                ToolCall parsed = ParseJsonObject(obj, false);
+                // Bare NaN/Infinity re-serializes as the
+                // string "NaN" and would pass schema as
+                // literal text written into the cell. Keep
+                // the named call but hand validation a
+                // non-finite args document, so the bounded
+                // repair turn teaches a finite JSON number
+                // instead of an empty final answer.
+                if (parsed != null &&
+                    !string.IsNullOrEmpty(parsed.Name) &&
+                    (ContainsBareNonFinite(text) ||
+                     ContainsOverflowNumber(text)))
+                    parsed.ArgumentsJson =
+                        "{\"__nonfinite\":NaN}";
+                // Duplicate keys anywhere in the envelope:
+                // last-wins silently picked one of two
+                // sheets/values/tools. Keep the name for
+                // repair, hand validation a sentinel.
+                else if (parsed != null &&
+                    !string.IsNullOrEmpty(parsed.Name) &&
+                    HasDuplicateKeys(text))
+                    parsed.ArgumentsJson =
+                        "{\"__duplicate_key\":true}";
+                return parsed;
+            }
             // Truncated output (finish_reason=length / stream cut):
             // salvage only a purely structural truncation (missing
-            // closers, not mid-string) and only for a READ call —
-            // executing a salvaged load_skill/list/read is safe and
-            // saves a full repair round; a half-specified write is
-            // never salvaged, it gets the bounded repair turn.
+            // closers, not mid-string). A READ executes salvaged
+            // and saves a repair round; a write/plan is returned
+            // flagged SalvagedTruncated so the gateway rejects it
+            // into the bounded repair turn. Returning null here
+            // made the truncated write a silent EMPTY final
+            // answer (strip removes the envelope): no execution,
+            // no repair, nothing on screen.
             string closed = CloseTruncatedJson(text);
-            if (closed == null) return null;
-            obj = TryParseObject(closed) ??
-                TryParseObject(RepairJson(closed));
-            if (obj == null) return null;
-            ToolCall salvaged = ParseJsonObject(obj, true);
-            if (salvaged == null ||
-                !ToolNames.IsWhitelisted(salvaged.Name) ||
-                ToolNames.IsWriteTool(salvaged.Name) ||
-                salvaged.Name == ToolNames.SubmitExecutionPlan)
+            if (closed != null)
+            {
+                obj = TryParseObject(closed) ??
+                    TryParseObject(RepairJson(closed));
+                if (obj != null)
+                {
+                    ToolCall salvaged =
+                        ParseJsonObject(obj, true);
+                    if (salvaged != null &&
+                        !string.IsNullOrEmpty(salvaged.Name) &&
+                        salvaged.ArgumentsJson !=
+                            "Echoed tool result")
+                    {
+                        salvaged.SalvagedTruncated = true;
+                        // A salvaged write/plan must never
+                        // execute half-specified even if a
+                        // caller ignores the flag: sentinel
+                        // args fail schema validation, the
+                        // gateway repair turn re-asks whole.
+                        if (ToolNames.IsWriteTool(
+                                ToolNames.Normalize(
+                                    salvaged.Name)) ||
+                            salvaged.Name ==
+                                ToolNames.SubmitExecutionPlan)
+                            salvaged.ArgumentsJson =
+                                "{\"__truncated\":true}";
+                        return salvaged;
+                    }
+                    if (salvaged != null &&
+                        salvaged.ArgumentsJson ==
+                            "Echoed tool result")
+                        return salvaged;
+                }
+            }
+            // Mid-string truncation, or a complete envelope too
+            // deep/malformed to parse (200-deep nested value):
+            // the envelope still names its tool. Return that
+            // name with a sentinel args document so schema
+            // validation earns the bounded repair turn with the
+            // exact error, instead of null + raw JSON leaking
+            // into chat as the final answer. Whole-envelope
+            // shape only (starts with { or [): prose quoting a
+            // tool name never reaches here as a call.
+            return NamedMalformedEnvelope(text);
+        }
+
+        private static bool IsSentinelMalformed(ToolCall call)
+        {
+            return call != null &&
+                (call.ArgumentsJson ==
+                     "{\"__truncated\":true}" ||
+                 call.ArgumentsJson ==
+                     "{\"__malformed\":true}");
+        }
+
+        // Any sentinel args document: embedded extraction
+        // must never execute one as a valid correction
+        // (duplicate-key / non-finite first call shadowed
+        // the valid second call, or executed ambiguous).
+        private static bool IsSentinelArgs(ToolCall call)
+        {
+            return IsSentinelMalformed(call) ||
+                (call != null &&
+                 (call.ArgumentsJson ==
+                      "{\"__duplicate_key\":true}" ||
+                  call.ArgumentsJson ==
+                      "{\"__nonfinite\":NaN}"));
+        }
+
+        private static ToolCall NamedMalformedEnvelope(
+            string text)
+        {
+            string trimmed = (text ?? "").Trim()
+                .TrimStart('\uFEFF', '\u200B');
+            if (!trimmed.StartsWith("{",
+                    StringComparison.Ordinal) &&
+                !trimmed.StartsWith("[",
+                    StringComparison.Ordinal))
                 return null;
-            return salvaged;
+            // "[INST]{call}" is a template wrapper and a
+            // complete "[{...}]" array envelope is judged
+            // by the array paths: neither is a malformed
+            // envelope, and a sentinel here shadowed the
+            // real call inside both.
+            if (trimmed.StartsWith("[",
+                    StringComparison.Ordinal) &&
+                (trimmed.Length < 2 ||
+                 (trimmed[1] != '{' &&
+                  !char.IsWhiteSpace(trimmed[1])) ||
+                 trimmed.EndsWith("]",
+                     StringComparison.Ordinal)))
+                return null;
+            // The name key sits in the envelope head; a
+            // "tool" string buried deep in a value is data.
+            string head = trimmed.Length > 1024
+                ? trimmed.Substring(0, 1024) : trimmed;
+            var nameMatch = OMNIX.Core.Util.RegexGuard.Match(
+                head,
+                "[\"'\\u201C](?:tool|name|function|" +
+                "tool_name|function_name)[\"'\\u201D]" +
+                "\\s*[:=]\\s*[\"'\\u201C]" +
+                "([A-Za-z_][A-Za-z0-9_.:/-]*)",
+                System.Text.RegularExpressions
+                    .RegexOptions.IgnoreCase);
+            if (!nameMatch.Success) return null;
+            string name = ToolNames.Normalize(
+                nameMatch.Groups[1].Value);
+            if (!ToolNames.IsWhitelisted(name)) return null;
+            bool truncated =
+                CloseTruncatedJson(trimmed) != null ||
+                FirstBalancedObject(trimmed) == null;
+            return new ToolCall
+            {
+                Name = name,
+                ArgumentsJson = truncated
+                    ? "{\"__truncated\":true}"
+                    : "{\"__malformed\":true}",
+                SalvagedTruncated = truncated
+            };
         }
 
         // Append the missing closers for a JSON text cut off at the
@@ -3989,7 +5975,8 @@ namespace OMNIX.Core.Tools
         // prose (not a truncation at all).
         internal static string CloseTruncatedJson(string text)
         {
-            if (string.IsNullOrWhiteSpace(text)) return null;
+            if (string.IsNullOrWhiteSpace(text) ||
+                text.Length > 4 * MaxArgumentsChars) return null;
             var stack = new List<char>();
             bool inString = false, escape = false, started = false;
             for (int i = 0; i < text.Length; i++)
@@ -4027,24 +6014,282 @@ namespace OMNIX.Core.Tools
             return sb.ToString();
         }
 
+        // Echoed result envelope (tool_result / Gemini
+        // functionResponse / role:tool): never a call,
+        // whatever call JSON it quotes inside.
+        private static bool IsEchoObject(JObject obj)
+        {
+            if (obj == null) return false;
+            string echoType = FirstStringCI(obj, "type");
+            if (echoType != null &&
+                (echoType.Equals("tool_result",
+                     StringComparison.OrdinalIgnoreCase) ||
+                 echoType.Equals("function_response",
+                     StringComparison.OrdinalIgnoreCase) ||
+                 echoType.Equals("tool_response",
+                     StringComparison.OrdinalIgnoreCase) ||
+                 echoType.Equals("tool_output",
+                     StringComparison.OrdinalIgnoreCase) ||
+                 echoType.Equals("function_call_output",
+                     StringComparison.OrdinalIgnoreCase) ||
+                 echoType.Equals("tool_results",
+                     StringComparison.OrdinalIgnoreCase) ||
+                 echoType.Equals("function_result",
+                     StringComparison.OrdinalIgnoreCase) ||
+                 echoType.Equals("tool_call_output",
+                     StringComparison.OrdinalIgnoreCase)))
+                return true;
+            if (TokenCI(obj, "functionResponse") != null ||
+                TokenCI(obj, "toolResult") != null ||
+                TokenCI(obj, "toolResults") != null ||
+                TokenCI(obj, "tool_result") != null ||
+                TokenCI(obj, "function_result") != null)
+                return true;
+            // {"result":{call}} / {"response":{call}} wrapper:
+            // a result/response key whose value is itself a
+            // whitelisted call envelope quotes a finished
+            // call; embedded extraction re-executed it.
+            // Ordinary answer JSON ({"result":5}) is untouched.
+            foreach (string wrapKey in new[]
+                     { "result", "response" })
+            {
+                var wrapped = TokenCI(obj, wrapKey) as JObject;
+                if (wrapped == null) continue;
+                string innerName = FirstStringCI(wrapped,
+                    "tool", "name", "function", "tool_name",
+                    "function_name");
+                if (innerName != null &&
+                    ToolNames.IsWhitelisted(
+                        ToolNames.Normalize(innerName)))
+                    return true;
+            }
+            // {"name":"write_to_cell","response":{...}} is the
+            // Gemini result part respelled: a name beside a
+            // response (and no args/input) is a result, never
+            // a fresh call. No whitelisted tool takes a
+            // "response" argument.
+            if (TokenCI(obj, "response") != null &&
+                FirstStringCI(obj, "name", "tool",
+                    "function") != null &&
+                TokenCI(obj, "args") == null &&
+                TokenCI(obj, "arguments") == null &&
+                TokenCI(obj, "input") == null &&
+                TokenCI(obj, "parameters") == null)
+                return true;
+            string echoRole = FirstStringCI(obj, "role");
+            return echoRole != null &&
+                (echoRole.Equals("tool",
+                     StringComparison.OrdinalIgnoreCase) ||
+                 echoRole.Equals("function",
+                     StringComparison.OrdinalIgnoreCase)) &&
+                TokenCI(obj, "tool_calls") == null;
+        }
+
         private static ToolCall ParseJsonObject(JObject obj, bool salvaged)
         {
             if (obj == null) return null;
             // Every dialect strong/weak models use for the same call:
             // {"tool","args"} (OMNIX), {"name","arguments"} (OpenAI),
             // {"function","parameters"}, {"tool_name","input"}.
-            string tool = FirstString(obj, "tool", "name", "function",
-                "tool_name", "toolName");
+            // Envelope keys are case-insensitive like argument
+            // keys: {"Tool":...,"Args":...} parsed to Invalid
+            // (and leaked to chat) while {"Sheet":...} worked.
+            // Nested provider envelopes weak models copy from
+            // API examples: {"function_call":{...}},
+            // {"tool_call":{...}}, {"tool_calls":[{...}]},
+            // {"id":..,"type":"function","function":{...}}.
+            // Embedded-object extraction usually found the
+            // inner call, but only within its scan budget and
+            // never as the whole-reply shape; unwrap exactly.
+            if (IsEchoObject(obj))
+                return Invalid("Echoed tool result");
+            // MCP envelope weak models copy from tool-server
+            // examples: {"method":"tools/call","params":
+            // {"name":...,"arguments":{...}}}. The method
+            // word alone previously named a bogus tool and
+            // the exact call leaked as raw JSON.
+            string methodWord = FirstStringCI(obj, "method");
+            if (methodWord != null &&
+                methodWord.Equals("tools/call",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                var mcpParams = TokenCI(obj, "params")
+                    as JObject;
+                if (mcpParams != null)
+                {
+                    ToolCall mcpCall =
+                        ParseJsonObject(mcpParams, salvaged);
+                    if (mcpCall != null &&
+                        (mcpCall.ArgumentsJson ==
+                             "Echoed tool result" ||
+                         !string.IsNullOrEmpty(mcpCall.Name)))
+                        return mcpCall;
+                }
+            }
+            // HuggingFace generated_text string wrapper
+            // around the call JSON.
+            string generated = FirstStringCI(obj,
+                "generated_text");
+            if (generated != null)
+            {
+                ToolCall generatedCall =
+                    ParseJsonStyle(generated.Trim());
+                if (generatedCall != null &&
+                    ToolNames.IsWhitelisted(
+                        ToolNames.Normalize(
+                            generatedCall.Name)))
+                    return generatedCall;
+            }
+            foreach (string nestKey in new[]
+                     { "function_call", "tool_call",
+                       "functionCall", "toolUse", "message",
+                       "delta", "output", "content" })
+            {
+                var nested = TokenCI(obj, nestKey) as JObject;
+                if (nested != null)
+                {
+                    ToolCall innerCall =
+                        ParseJsonObject(nested, salvaged);
+                    if (innerCall != null &&
+                        (innerCall.ArgumentsJson ==
+                             "Echoed tool result" ||
+                         !string.IsNullOrEmpty(innerCall.Name)))
+                        return innerCall;
+                }
+            }
+            // Array envelopes: tool_calls (OpenAI/Cohere),
+            // candidates->content->parts (Gemini), content
+            // parts (Anthropic/Bedrock). An echo part anywhere
+            // in the array poisons the whole envelope: a
+            // functionResponse part must never let a sibling
+            // or inner name object re-execute as a fresh call.
+            foreach (string arrayKey in new[]
+                     { "tool_calls", "candidates", "parts",
+                       "content", "output" })
+            {
+                var callsArray = TokenCI(obj, arrayKey)
+                    as JArray;
+                if (callsArray == null) continue;
+                // Two passes: an echo sibling AFTER a valid
+                // call part poisons the envelope too; the
+                // old first-valid return never scanned it.
+                ToolCall firstCall = null;
+                int scannedItems = 0;
+                foreach (var item in callsArray)
+                {
+                    if (++scannedItems > 8) break;
+                    var nestedItem = item as JObject;
+                    if (nestedItem == null) continue;
+                    if (IsEchoObject(nestedItem))
+                        return Invalid("Echoed tool result");
+                    ToolCall innerCall =
+                        ParseJsonObject(nestedItem, salvaged);
+                    if (innerCall != null &&
+                        innerCall.ArgumentsJson ==
+                            "Echoed tool result")
+                        return innerCall;
+                    if (firstCall == null &&
+                        innerCall != null &&
+                        !string.IsNullOrEmpty(innerCall.Name) &&
+                        ToolNames.IsWhitelisted(
+                            ToolNames.Normalize(innerCall.Name)))
+                        firstCall = innerCall;
+                }
+                if (firstCall != null) return firstCall;
+            }
+            // Full provider response echoed as text:
+            // {"choices":[{"message":{"tool_calls":[...]}}]}.
+            var choices = TokenCI(obj, "choices") as JArray;
+            if (choices != null)
+            {
+                ToolCall firstChoice = null;
+                foreach (var choice in choices)
+                {
+                    var choiceObj = choice as JObject;
+                    if (choiceObj == null) continue;
+                    ToolCall innerCall =
+                        ParseJsonObject(choiceObj, salvaged);
+                    if (innerCall != null &&
+                        innerCall.ArgumentsJson ==
+                            "Echoed tool result")
+                        return innerCall;
+                    if (firstChoice == null &&
+                        innerCall != null &&
+                        !string.IsNullOrEmpty(innerCall.Name) &&
+                        ToolNames.IsWhitelisted(
+                            ToolNames.Normalize(innerCall.Name)))
+                        firstChoice = innerCall;
+                }
+                if (firstChoice != null) return firstChoice;
+            }
+            var functionObject = TokenCI(obj, "function")
+                as JObject;
+            if (functionObject != null)
+            {
+                ToolCall innerCall =
+                    ParseJsonObject(functionObject, salvaged);
+                if (innerCall != null &&
+                    (innerCall.ArgumentsJson ==
+                         "Echoed tool result" ||
+                     !string.IsNullOrEmpty(innerCall.Name)))
+                    return innerCall;
+            }
+            string tool = FirstStringCI(obj, "tool", "name",
+                "function", "tool_name", "toolName", "functionName",
+                "function_name");
+            // ReAct object shape {"action":"write_to_cell",
+            // "action_input":{...}}: "action" alone is an
+            // ordinary answer word, so it names a tool only
+            // beside its action_input.
+            if (string.IsNullOrWhiteSpace(tool) &&
+                TokenCI(obj, "action_input") != null)
+                tool = FirstStringCI(obj, "action");
+            if (string.IsNullOrWhiteSpace(tool) &&
+                TokenCI(obj, "params") != null)
+                tool = FirstStringCI(obj, "command", "operation",
+                    "method");
+            // fn/argv, call/with, invoke/arguments envelopes:
+            // the name word alone is ordinary answer JSON, so
+            // each names a tool only beside its args word.
+            if (string.IsNullOrWhiteSpace(tool) &&
+                (TokenCI(obj, "argv") != null ||
+                 TokenCI(obj, "args") != null))
+                tool = FirstStringCI(obj, "fn");
+            if (string.IsNullOrWhiteSpace(tool) &&
+                (TokenCI(obj, "with") != null ||
+                 TokenCI(obj, "arguments") != null ||
+                 TokenCI(obj, "args") != null))
+                tool = FirstStringCI(obj, "call", "invoke");
             if (string.IsNullOrWhiteSpace(tool))
             {
-                // {"write_to_cell": {...args...}} single-key shape.
+                // Bare address object (Ali v0.3 log): the model
+                // answered with only {"address":"B1:B16"} (or with
+                // sheet/range/cell) and no tool name at all. That
+                // is unambiguously a bounded Excel read; infer
+                // read_document_section and let NormalizeCall
+                // convert the address. Read-only inference only:
+                // any key beyond sheet/address/range/cell (value,
+                // bold, notes…) is never guessed into a read.
+                if (IsBareAddressObject(obj))
+                    return new ToolCall
+                    {
+                        Name = ToolNames.ReadDocumentSection,
+                        SalvagedTruncated = salvaged,
+                        ArgumentsJson = obj.ToString(
+                            Formatting.None)
+                    };
+                // {"write_to_cell": {...args...}} single-key shape,
+                // including positional-array and stringified-args
+                // values (both previously parsed to null and the
+                // raw JSON leaked into chat).
                 if (obj.Count == 1)
                 {
                     foreach (var prop in obj.Properties())
                     {
                         string candidate = ToolNames.Normalize(prop.Name);
-                        if (ToolNames.IsWhitelisted(candidate) &&
-                            prop.Value is JObject)
+                        if (!ToolNames.IsWhitelisted(candidate))
+                            continue;
+                        if (prop.Value is JObject)
                             return new ToolCall
                             {
                                 Name = candidate,
@@ -4052,12 +6297,73 @@ namespace OMNIX.Core.Tools
                                 ArgumentsJson = prop.Value.ToString(
                                     Formatting.None)
                             };
+                        if (prop.Value is JArray)
+                        {
+                            JObject mapped;
+                            if (ToolSchemas.TryMapPositional(candidate,
+                                    (JArray)prop.Value, out mapped))
+                                return new ToolCall
+                                {
+                                    Name = candidate,
+                                    SalvagedTruncated = salvaged,
+                                    ArgumentsJson = mapped.ToString(
+                                        Formatting.None)
+                                };
+                            continue;
+                        }
+                        if (prop.Value.Type == JTokenType.String)
+                        {
+                            string unwrapped = UnwrapArgsString(
+                                (string)prop.Value);
+                            JObject inner = TryParseObject(unwrapped);
+                            if (inner != null)
+                                return new ToolCall
+                                {
+                                    Name = candidate,
+                                    SalvagedTruncated = salvaged,
+                                    ArgumentsJson = inner.ToString(
+                                        Formatting.None)
+                                };
+                        }
                     }
                 }
                 return Invalid("Missing tool name");
             }
-            JToken argument = obj["args"] ?? obj["arguments"] ??
-                obj["parameters"] ?? obj["input"] ?? obj["params"];
+            JToken argument = TokenCI(obj, "args") ??
+                TokenCI(obj, "arguments") ??
+                TokenCI(obj, "parameters") ??
+                TokenCI(obj, "input") ?? TokenCI(obj, "params") ??
+                TokenCI(obj, "kwargs") ??
+                TokenCI(obj, "payload") ??
+                TokenCI(obj, "action_input") ??
+                TokenCI(obj, "tool_input") ??
+                TokenCI(obj, "tool_args") ??
+                TokenCI(obj, "argv") ??
+                TokenCI(obj, "with") ??
+                TokenCI(obj, "toolArgs") ??
+                TokenCI(obj, "functionArgs") ??
+                TokenCI(obj, "function_args") ??
+                TokenCI(obj, "tool_arguments") ??
+                TokenCI(obj, "args_json") ??
+                TokenCI(obj, "arguments_json") ??
+                TokenCI(obj, "input_json") ??
+                TokenCI(obj, "parameters_json") ??
+                TokenCI(obj, "parameter") ??
+                TokenCI(obj, "argument");
+            // data/body/request object wrappers (REST-shaped
+            // envelopes weak models copy): only an OBJECT
+            // value, so a flattened string "body" argument
+            // (insert_slide) keeps its own meaning; schema
+            // validation still judges the unwrapped args.
+            if (argument == null)
+                foreach (string wrapKey in new[]
+                         { "data", "body", "request" })
+                {
+                    var wrapped = TokenCI(obj, wrapKey)
+                        as JObject;
+                    if (wrapped != null && wrapped.Count > 0)
+                    { argument = wrapped; break; }
+                }
             bool argumentEmpty = argument == null ||
                 argument.Type == JTokenType.Null ||
                 (argument is JObject &&
@@ -4072,14 +6378,56 @@ namespace OMNIX.Core.Tools
                 // discarding them looped on preview errors.
                 var flat = new JObject();
                 foreach (var prop in obj.Properties())
-                    if (!new[]{"tool","name","function","tool_name","toolName",
-                            "args","arguments","parameters","input","params"}
-                            .Contains(prop.Name))
+                    if (!new[]{"tool","name","function","tool_name","toolName","functionName","command","operation","method",
+                            "args","arguments","parameters","input","params",
+                            "kwargs","payload","action","action_input",
+                            "tool_input","tool_args","argv","with","fn","call","invoke","toolArgs","functionArgs","parameter","argument",
+                            "function_name","function_args","tool_arguments","args_json","arguments_json","input_json","parameters_json","data","request",
+                            "toolUseId","tool_use_id","functionCall","toolUse","choices","message",
+                            "type","id","index","role"}
+                            .Contains(prop.Name,
+                                StringComparer.OrdinalIgnoreCase))
                         flat[prop.Name] = prop.Value.DeepClone();
                 // args:null/{}/"" beside flattened fields must not
                 // discard them; with no flat fields the empty
                 // argument stands as {} below.
                 if (flat.Count > 0) argument = flat;
+            }
+            else if (argument is JObject)
+            {
+                // Split shape: some args inside "args", the rest
+                // flattened beside it ({"tool":"write_to_cell",
+                // "args":{"sheet":"S","address":"A1"},"value":5}).
+                // Dropping the flat fields burned repair on
+                // missing_required for a value the model sent.
+                // Args win on conflict; flat fields only fill gaps.
+                var merged = (JObject)argument.DeepClone();
+                bool filled = false;
+                foreach (var prop in obj.Properties())
+                {
+                    if (new[]{"tool","name","function","tool_name","toolName","functionName","command","operation","method",
+                            "args","arguments","parameters","input","params",
+                            "kwargs","payload","action","action_input",
+                            "tool_input","tool_args","argv","with","fn","call","invoke","toolArgs","functionArgs","parameter","argument",
+                            "function_name","function_args","tool_arguments","args_json","arguments_json","input_json","parameters_json","data","request",
+                            "toolUseId","tool_use_id","functionCall","toolUse","choices","message",
+                            "type","id","index","role"}
+                            .Contains(prop.Name,
+                                StringComparer.OrdinalIgnoreCase))
+                        continue;
+                    if (prop.Value is JObject &&
+                        (CleanKey(prop.Name).Equals("body",
+                             StringComparison.OrdinalIgnoreCase) ||
+                         CleanKey(prop.Name).Equals("data",
+                             StringComparison.OrdinalIgnoreCase) ||
+                         CleanKey(prop.Name).Equals("request",
+                             StringComparison.OrdinalIgnoreCase)))
+                        continue;
+                    if (TokenCI(merged, prop.Name) != null) continue;
+                    merged[prop.Name] = prop.Value.DeepClone();
+                    filled = true;
+                }
+                if (filled) argument = merged;
             }
             // Match native wrapper decoding: some providers JSON-encode
             // args as a string. Decode one layer only; the Gateway
@@ -4099,6 +6447,106 @@ namespace OMNIX.Core.Tools
             // threw NullReferenceException on that shape (CI
             // workspace-startup Prelude, Tools.cs:3213).
             string normalizedTool = ToolNames.Normalize(tool);
+            // {"tool":"read_range","args":"اجناس!A4:I4"}: a bare
+            // address string is the whole argument of a bounded
+            // read; NormalizeCall converts it to coordinates.
+            if (normalizedTool == ToolNames.ReadDocumentSection &&
+                argument != null &&
+                argument.Type == JTokenType.String)
+            {
+                string addressText = ((string)argument).Trim();
+                int r, c, rs, cs;
+                string addrSheet;
+                if (TryParseA1Range(addressText, out r, out c,
+                        out rs, out cs, out addrSheet))
+                    argument = new JObject
+                    { ["address"] = addressText };
+            }
+            // Positional args array (args:["S","A1",5]) maps by
+            // required schema order when the count is exact and
+            // the result schema-validates; otherwise it stays an
+            // array for the bounded repair turn.
+            if (argument is JArray &&
+                ((JArray)argument).Count > 0)
+            {
+                JObject mapped;
+                if (ToolSchemas.TryMapPositional(normalizedTool,
+                        (JArray)argument, out mapped))
+                    argument = mapped;
+                else
+                {
+                    // List-of-pairs args
+                    // ([["sheet","S"],["value",5]]): every
+                    // item a [string-key, value] pair is an
+                    // object respelled; anything else stays
+                    // an array for the repair turn.
+                    var pairs = (JArray)argument;
+                    var pairObj = new JObject();
+                    bool allPairs = pairs.Count <= 64;
+                    foreach (var item in pairs)
+                    {
+                        var pair = item as JArray;
+                        if (pair == null || pair.Count != 2 ||
+                            pair[0].Type != JTokenType.String ||
+                            string.IsNullOrWhiteSpace(
+                                (string)pair[0]))
+                        { allPairs = false; break; }
+                        pairObj[(string)pair[0]] =
+                            pair[1].DeepClone();
+                    }
+                    if (allPairs && pairObj.Count > 0)
+                        argument = pairObj;
+                }
+            }
+            // Query-string args ("sheet=S&address=A1&value=5"):
+            // exact k=v pairs whose result schema-validates
+            // for this tool; a literal string argument that
+            // merely contains '=' never validates as the
+            // required props and stays verbatim for repair.
+            if (argument != null &&
+                argument.Type == JTokenType.String &&
+                ToolNames.IsWhitelisted(normalizedTool))
+            {
+                string qs = ((string)argument).Trim();
+                if ((qs.IndexOf('=') > 0 ||
+                     (qs.IndexOf(':') > 0 &&
+                      qs.IndexOf(',') > 0)) &&
+                    qs.IndexOf('{') < 0)
+                {
+                    var qsObj = new JObject();
+                    bool qsOk = true;
+                    // sheet=S;address=A1 / sheet: S, address: A1
+                    // are the same pairs respelled; the schema
+                    // gate below still judges the result, so a
+                    // literal value containing separators never
+                    // validates into a guessed write.
+                    foreach (string part in
+                             qs.Split('&', ';', ','))
+                    {
+                        int eq = part.IndexOf('=');
+                        int colon = part.IndexOf(':');
+                        if (eq <= 0 ||
+                            (colon > 0 && colon < eq))
+                            eq = colon;
+                        if (eq <= 0) { qsOk = false; break; }
+                        string key = part.Substring(0, eq)
+                            .Trim();
+                        if (!OMNIX.Core.Util.RegexGuard.IsMatch(key,
+                                    @"^[A-Za-z_][A-Za-z0-9_]*$"))
+                        { qsOk = false; break; }
+                        qsObj[key] = XmlValueToken(
+                            System.Uri.UnescapeDataString(
+                                part.Substring(eq + 1).Trim()));
+                    }
+                    string qsError;
+                    if (qsOk && qsObj.Count > 0 &&
+                        ToolSchemas.ValidateArguments(
+                            normalizedTool,
+                            qsObj.ToString(Formatting.None),
+                            out qsError))
+                        argument = qsObj;
+                }
+            }
             bool emptyArgs = argument == null ||
                 argument.Type == JTokenType.Null ||
                 (argument is JArray && ((JArray)argument).Count == 0);
@@ -4111,7 +6559,7 @@ namespace OMNIX.Core.Tools
                         ? "null"
                         : argument.ToString(Formatting.None))
                 : argument.Type == JTokenType.String
-                    ? RepairJson((string)argument)
+                    ? UnwrapArgsString((string)argument)
                     : argument.ToString(Formatting.None);
             if (string.IsNullOrWhiteSpace(args)) args = "{}";
             return new ToolCall
@@ -4122,16 +6570,43 @@ namespace OMNIX.Core.Tools
             };
         }
 
-        private static string FirstString(JObject obj, params string[] keys)
+        // Args JSON-encoded one layer too deep (args:"\"{...}\"",
+        // the text-protocol twin of the native double-encoding
+        // ProviderProtocol already unwraps): decode bounded
+        // string layers only while the inner text is itself an
+        // object/array document; a quoted scalar stays verbatim
+        // for the malformed-args repair path.
+        private static string UnwrapArgsString(string text)
         {
-            foreach (string key in keys)
+            string current = RepairJson(text ?? "");
+            for (int pass = 0; pass < 3; pass++)
             {
-                var token = obj[key];
-                if (token != null && token.Type == JTokenType.String &&
-                    !string.IsNullOrWhiteSpace((string)token))
-                    return (string)token;
+                string trimmed = current.Trim();
+                if (!trimmed.StartsWith("\"",
+                        StringComparison.Ordinal))
+                    break;
+                string inner = null;
+                try
+                {
+                    var token = OMNIX.Core.AiGateway.Http
+                        .ProviderProtocol
+                        .ParseTokenBounded(trimmed);
+                    if (token.Type == JTokenType.String)
+                        inner = (string)token;
+                }
+                catch { break; }
+                if (inner == null) break;
+                string innerTrimmed = inner.Trim();
+                if (!innerTrimmed.StartsWith("{",
+                        StringComparison.Ordinal) &&
+                    !innerTrimmed.StartsWith("[",
+                        StringComparison.Ordinal) &&
+                    !innerTrimmed.StartsWith("\"",
+                        StringComparison.Ordinal))
+                    break;
+                current = RepairJson(inner);
             }
-            return null;
+            return current;
         }
 
         private static JObject TryParseObject(string text)
@@ -4160,7 +6635,13 @@ namespace OMNIX.Core.Tools
         /// or values; the gateway whitelist/bounds still judge it.</summary>
         internal static string RepairJson(string text)
         {
-            if (string.IsNullOrEmpty(text)) return text ?? "";
+            // Repair is capped: args past the execution cap never
+            // run, so copying/repairing a multi-megabyte blob
+            // only burns the gateway thread. Strict parse already
+            // failed; the bounded repair turn judges it.
+            if (string.IsNullOrEmpty(text) ||
+                text.Length > 4 * MaxArgumentsChars)
+                return text ?? "";
             var sb = new StringBuilder(text.Length);
             bool inString = false, escape = false;
             char quoteKind = '"'; // '"' normal, '“' smart, '\'' single
@@ -4172,7 +6653,8 @@ namespace OMNIX.Core.Tools
                     if (escape) { sb.Append(ch); escape = false; continue; }
                     if (ch == '\\' && quoteKind == '"')
                     { sb.Append(ch); escape = true; continue; }
-                    bool closes = quoteKind == '"' ? ch == '"'
+                    bool closes = quoteKind == '"'
+                        ? ch == '"' || ch == '\uFF02'
                         : quoteKind == '“' ? ch == '”'
                         : ch == '\'' || ch == '’';
                     if (closes) { sb.Append('"'); inString = false; continue; }
@@ -4182,11 +6664,89 @@ namespace OMNIX.Core.Tools
                     sb.Append(ch);
                     continue;
                 }
+                // Fullwidth structural punctuation a
+                // Dari/CJK-context model emits (｛"tool"：...｝)
+                // is the same JSON syntax; inside strings it
+                // stays literal (handled above).
+                // Bare Dari/Arabic-Indic digits ("value":۵۰۰۰)
+                // are the same number; JSON rejects them and
+                // the exact call parsed to null and leaked.
+                // Outside strings only: quoted "۵" stays text.
+                if (ch >= '\u06F0' && ch <= '\u06F9')
+                { sb.Append((char)('0' + ch - '\u06F0')); continue; }
+                if (ch >= '\u0660' && ch <= '\u0669')
+                { sb.Append((char)('0' + ch - '\u0660')); continue; }
+                // Fullwidth digits/letters outside strings
+                // ("value":５, unquoted ｓｈｅｅｔ:) are the
+                // same JSON tokens respelled.
+                if (ch >= '\uFF10' && ch <= '\uFF19')
+                { sb.Append((char)('0' + ch - '\uFF10')); continue; }
+                if ((ch >= '\uFF21' && ch <= '\uFF3A') ||
+                    (ch >= '\uFF41' && ch <= '\uFF5A') ||
+                    ch == '\uFF3F')
+                { sb.Append((char)(ch - 0xFEE0)); continue; }
+                // Python-style # comment (line-start, or
+                // whitespace before and after): // and
+                // /* */ already parse, # died as malformed
+                // and burned repair. A bare #FF0000 color
+                // token (no space after #) is not a comment.
+                if (ch == '#' &&
+                    (i == 0 || text[i - 1] == '\n' ||
+                     text[i - 1] == '\r' ||
+                     (char.IsWhiteSpace(text[i - 1]) &&
+                      i + 1 < text.Length &&
+                      char.IsWhiteSpace(text[i + 1]))))
+                {
+                    while (i < text.Length &&
+                           text[i] != '\n')
+                        i++;
+                    if (i < text.Length)
+                        sb.Append('\n');
+                    continue;
+                }
+                if (ch == '\uFF5B') { sb.Append('{'); continue; }
+                if (ch == '\uFF5D') { sb.Append('}'); continue; }
+                if (ch == '\uFF3B') { sb.Append('['); continue; }
+                if (ch == '\uFF3D') { sb.Append(']'); continue; }
+                if (ch == '\uFF1A') { sb.Append(':'); continue; }
+                if (ch == '\uFF0C') { sb.Append(','); continue; }
+                if (ch == '\uFF02')
+                { inString = true; quoteKind = '"'; sb.Append('"'); continue; }
+                // Digit-group underscores (1_000) and
+                // semicolon separators ({"a":1;"b":2}) are
+                // the same JSON respelled.
+                if (ch == '_' && i > 0 && i + 1 < text.Length &&
+                    char.IsDigit(text[i - 1]) &&
+                    char.IsDigit(text[i + 1]))
+                    continue;
+                if (ch == ';' || ch == '\uFF1B')
+                {
+                    int j = i + 1;
+                    while (j < text.Length &&
+                           char.IsWhiteSpace(text[j])) j++;
+                    if (j < text.Length &&
+                        (text[j] == '"' || text[j] == '{' ||
+                         char.IsLetter(text[j]) ||
+                         text[j] == '\''))
+                        sb.Append(',');
+                    continue;
+                }
                 if (ch == '"') { inString = true; quoteKind = '"'; sb.Append(ch); continue; }
                 if (ch == '“')
                 { inString = true; quoteKind = '“'; sb.Append('"'); continue; }
                 if (ch == '\'' || ch == '‘')
-                { inString = true; quoteKind = '\''; sb.Append('"'); continue; }
+                {
+                    // An apostrophe inside a word (value:don't) is
+                    // not a string opener: treating it as one
+                    // repaired malformed args into a write of a
+                    // mangled value. Leave it; parse stays invalid
+                    // and the bounded repair turn judges it.
+                    if (i > 0 && i + 1 < text.Length &&
+                        char.IsLetter(text[i - 1]) &&
+                        char.IsLetter(text[i + 1]))
+                    { sb.Append(ch); continue; }
+                    inString = true; quoteKind = '\''; sb.Append('"'); continue;
+                }
                 if (ch == ',')
                 {
                     int j = i + 1;
@@ -4194,6 +6754,52 @@ namespace OMNIX.Core.Tools
                     if (j < text.Length && (text[j] == '}' || text[j] == ']'))
                         continue; // trailing comma
                     sb.Append(ch);
+                    continue;
+                }
+                // Unary plus before a number (value:+5) is the
+                // same number; JSON rejects it and the whole
+                // call previously parsed to null and leaked.
+                if (ch == '+' && i + 1 < text.Length &&
+                    (char.IsDigit(text[i + 1]) ||
+                     (text[i + 1] == '.' && i + 2 < text.Length &&
+                      char.IsDigit(text[i + 2]))))
+                {
+                    int j = sb.Length - 1;
+                    while (j >= 0 && char.IsWhiteSpace(sb[j])) j--;
+                    if (j < 0 || sb[j] == ':' || sb[j] == '[' ||
+                        sb[j] == ',' || sb[j] == '{')
+                        continue;
+                }
+                // nan/inf/Infinity spellings (any case/sign)
+                // canonicalize to NaN so the envelope parses
+                // and the non-finite sentinel judges it;
+                // lowercase nan previously parsed to null
+                // and the raw JSON leaked into chat. A unary
+                // sign already emitted is dropped (+NaN is
+                // not parseable even leniently).
+                if (MatchWordCI(text, i, "infinity") ||
+                    MatchWordCI(text, i, "nan") ||
+                    MatchWordCI(text, i, "inf"))
+                {
+                    int wordLength = MatchWordCI(text, i,
+                            "infinity") ? 8
+                        : MatchWordCI(text, i, "nan") ? 3 : 3;
+                    int j = sb.Length - 1;
+                    while (j >= 0 && char.IsWhiteSpace(sb[j]))
+                        j--;
+                    if (j >= 0 && (sb[j] == '+' || sb[j] == '-'))
+                    {
+                        int k = j - 1;
+                        while (k >= 0 &&
+                               char.IsWhiteSpace(sb[k])) k--;
+                        if (k < 0 || sb[k] == ':' ||
+                            sb[k] == '[' || sb[k] == ',' ||
+                            sb[k] == '{' || sb[k] == '=' ||
+                            sb[k] == '(')
+                            sb.Remove(j, 1);
+                    }
+                    sb.Append("NaN");
+                    i += wordLength - 1;
                     continue;
                 }
                 if (MatchWord(text, i, "True")) { sb.Append("true"); i += 3; continue; }
@@ -4209,6 +6815,10 @@ namespace OMNIX.Core.Tools
             if (index + word.Length > text.Length) return false;
             if (string.Compare(text, index, word, 0, word.Length,
                     StringComparison.Ordinal) != 0) return false;
+            // Left boundary too: abcTrue / xNone are identifiers,
+            // not Python literals wearing a prefix.
+            if (index > 0 && (char.IsLetterOrDigit(text[index - 1]) ||
+                    text[index - 1] == '_')) return false;
             int after = index + word.Length;
             return after >= text.Length ||
                 !(char.IsLetterOrDigit(text[after]) || text[after] == '_');
@@ -4219,41 +6829,680 @@ namespace OMNIX.Core.Tools
         // <invoke name="..."><parameter name="k">v</parameter></invoke>,
         // or a line-anchored function-style call after short prose.
         // Whitelisted tools only.
+
+        // YAML-ish weak-model call:
+        //   tool: write_to_cell
+        //   args:
+        //     sheet: S
+        //     value: 5
+        // Bounded scalar subset only, whitelisted name and
+        // schema-valid args or it is not a call at all.
+        private static ToolCall ParseYamlStyle(string text)
+        {
+            if (text.Length > MaxArgumentsChars) return null;
+            string toolName = null;
+            var args = new JObject();
+            foreach (string rawLine in text.Split('\n'))
+            {
+                string line = rawLine.TrimEnd('\r');
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                // YAML list form ("- tool: x" then indented
+                // args; a second "- tool:" item is the next
+                // call and first-call policy stops here).
+                string trimmedLine = line.TrimStart();
+                if (trimmedLine.StartsWith("- ",
+                        StringComparison.Ordinal))
+                {
+                    if (toolName != null) break;
+                    line = trimmedLine.Substring(2);
+                }
+                var m = System.Text.RegularExpressions.Regex
+                    .Match(line,
+                        @"^(\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)$");
+                if (!m.Success) return null;
+                string key = m.Groups[2].Value;
+                string value = m.Groups[3].Value.Trim();
+                if (toolName == null)
+                {
+                    if (!key.Equals("tool",
+                            StringComparison.OrdinalIgnoreCase) &&
+                        !key.Equals("name",
+                            StringComparison.OrdinalIgnoreCase))
+                        return null;
+                    toolName = ToolNames.Normalize(
+                        value.Trim('"', '\''));
+                    if (!ToolNames.IsWhitelisted(toolName))
+                        return null;
+                    continue;
+                }
+                if ((key.Equals("args",
+                         StringComparison.OrdinalIgnoreCase) ||
+                     key.Equals("arguments",
+                         StringComparison.OrdinalIgnoreCase) ||
+                     key.Equals("parameters",
+                         StringComparison.OrdinalIgnoreCase)))
+                {
+                    if (value.Length == 0) continue;
+                    // Flow-mapping args on one line:
+                    // args: {sheet: S, address: A1, value: 5}
+                    if (value.StartsWith("{",
+                            StringComparison.Ordinal))
+                    {
+                        JObject flow = TryParseObject(value) ??
+                            TryParseObject(
+                                RepairJson(value));
+                        if (flow == null)
+                        {
+                            // Unquoted YAML scalars inside
+                            // the flow map ({sheet: S, ...})
+                            // are not JSON at all; parse the
+                            // bounded key: scalar pairs.
+                            flow = new JObject();
+                            var pairs = OMNIX.Core.Util
+                                .RegexGuard.MatchList(value,
+                                    @"([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(""[^""]*""|'[^']*'|[^,}]+)");
+                            if (pairs.Count == 0 ||
+                                pairs.Count > 64)
+                                return null;
+                            foreach (System.Text.RegularExpressions
+                                         .Match pair in pairs)
+                            {
+                                string flowScalar = pair
+                                    .Groups[2].Value.Trim();
+                                if (flowScalar.Length >= 2 &&
+                                    ((flowScalar[0] == '"' &&
+                                      flowScalar[flowScalar.Length - 1] ==
+                                          '"') ||
+                                     (flowScalar[0] == '\'' &&
+                                      flowScalar[flowScalar.Length - 1] ==
+                                          '\'')))
+                                    flow[pair.Groups[1].Value] =
+                                        flowScalar.Substring(1,
+                                            flowScalar.Length - 2);
+                                else
+                                    flow[pair.Groups[1]
+                                        .Value] =
+                                        XmlValueToken(flowScalar);
+                            }
+                        }
+                        foreach (var field in
+                                 flow.Properties())
+                            args[field.Name] =
+                                field.Value.DeepClone();
+                        continue;
+                    }
+                }
+                if (args.Count >= 64) return null;
+                string scalar = value;
+                if (scalar.Length >= 2 &&
+                    ((scalar[0] == '"' &&
+                      scalar[scalar.Length - 1] == '"') ||
+                     (scalar[0] == '\'' &&
+                      scalar[scalar.Length - 1] == '\'')))
+                    args[key] = scalar.Substring(1,
+                        scalar.Length - 2);
+                else
+                    args[key] = XmlValueToken(scalar);
+            }
+            if (toolName == null) return null;
+            string yamlError;
+            if (!ToolSchemas.ValidateArguments(toolName,
+                    args.ToString(Formatting.None),
+                    out yamlError))
+                return null;
+            return new ToolCall
+            {
+                Name = toolName,
+                ArgumentsJson = args.ToString(Formatting.None)
+            };
+        }
+
+        // Named-JSON weak shapes: **write_to_cell** {args},
+        // ## Tool: write_to_cell then a fenced/bare args
+        // object, tool=write_to_cell args={args}. The args
+        // must schema-validate for the named whitelisted
+        // tool, so prose mentioning a tool never executes.
+        private static ToolCall ParseNamedJsonStyle(string text)
+        {
+            var m = OMNIX.Core.Util.RegexGuard.Match(
+                text,
+                @"(?:\*\*(?:Tool call|Function call|Tool|Function)\s*:\s*\*\*\s*|#{1,6}\s*(?:(?:Tool call|Function call|Tool|Function)\s*:\s*)?|(?:Tool call|Function call|Tool|Function)\s*:\s*|(?:\u0641\u0631\u0627\u062E\u0648\u0627\u0646\u06CC \u0627\u0628\u0632\u0627\u0631|\u0646\u0627\u0645 \u0627\u0628\u0632\u0627\u0631|\u0627\u062C\u0631\u0627\u06CC \u0627\u0628\u0632\u0627\u0631|\u0627\u0628\u0632\u0627\u0631)\s*[:\uFF1A]\s*|tool\s*=\s*|\*\*)([A-Za-z_][A-Za-z0-9_.:/-]*)(?:\*\*)?\s*(?:args\s*=\s*)?(?:```(?:json)?\s*)?",
+                System.Text.RegularExpressions.RegexOptions
+                    .IgnoreCase);
+            if (!m.Success) return null;
+            string name = ToolNames.Normalize(m.Groups[1].Value);
+            if (!ToolNames.IsWhitelisted(name)) return null;
+            string tail = text.Substring(m.Index + m.Length);
+            string balanced = FirstBalancedObject(tail);
+            if (balanced == null) return null;
+            JObject args = TryParseObject(balanced) ??
+                TryParseObject(RepairJson(balanced));
+            if (args == null) return null;
+            string namedError;
+            if (!ToolSchemas.ValidateArguments(name,
+                    args.ToString(Formatting.None),
+                    out namedError))
+                return null;
+            return new ToolCall
+            {
+                Name = name,
+                ArgumentsJson = args.ToString(Formatting.None)
+            };
+        }
+
+        private static string StripNamedTagToolCalls(string text)
+        {
+            if (string.IsNullOrEmpty(text) ||
+                (text.IndexOf('<') < 0 &&
+                 text.IndexOf("&lt;",
+                     StringComparison.OrdinalIgnoreCase) < 0))
+                return text ?? "";
+            string stripped = text;
+            foreach (string known in ToolNames.AllWhitelisted)
+                if (stripped.IndexOf("&lt;" + known,
+                        StringComparison.OrdinalIgnoreCase) >= 0)
+                { stripped = DecodeEntities(stripped); break; }
+            foreach (string known in ToolNames.AllWhitelisted)
+            {
+                if (stripped.IndexOf("<" + known,
+                        StringComparison.OrdinalIgnoreCase) < 0)
+                    continue;
+                try
+                {
+                    stripped =
+                        System.Text.RegularExpressions.Regex
+                            .Replace(stripped,
+                                "<" + known +
+                                @"\b[^>]{0,512}?/>" +
+                                "|<" + known +
+                                @"\b[^>]{0,512}?>.*?</" +
+                                known + @"\s*>" +
+                                // Truncated attr-bearing tag
+                                // (stream cut before '>').
+                                "|<" + known +
+                                @"\b[^>]{0,512}?=[^>]{0,512}\z",
+                                "",
+                                System.Text.RegularExpressions
+                                    .RegexOptions.Singleline |
+                                System.Text.RegularExpressions
+                                    .RegexOptions.IgnoreCase,
+                                StripRegexTimeout);
+                }
+                catch (System.Text.RegularExpressions
+                           .RegexMatchTimeoutException)
+                {
+                    return TruncateAtFirstMarker(text);
+                }
+            }
+            return stripped == text ? text : stripped.Trim();
+        }
+
+        // Named-tag-as-tool dialect: the tag IS the tool name
+        // (<write_to_cell sheet="S" address="A1" value="5"/>,
+        // or child elements / a JSON body). Whitelisted tag
+        // and schema-valid args only, so HTML/prose mentioning
+        // a tag shape never executes.
+        private static ToolCall ParseNamedTagTool(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text) ||
+                text.Length > 4 * MaxArgumentsChars)
+                return null;
+            foreach (string known in ToolNames.AllWhitelisted)
+            {
+                int at = text.IndexOf("<" + known,
+                    StringComparison.OrdinalIgnoreCase);
+                if (at < 0) continue;
+                var m = OMNIX.Core.Util.RegexGuard.Match(
+                    text.Substring(at),
+                    @"^<" + known +
+                    @"\b([^>]{0,512}?)(/?)>(.*)$",
+                    System.Text.RegularExpressions.RegexOptions
+                        .Singleline |
+                    System.Text.RegularExpressions.RegexOptions
+                        .IgnoreCase);
+                if (!m.Success) continue;
+                string attrs = m.Groups[1].Value;
+                string inner = m.Groups[3].Value;
+                int close = inner.IndexOf("</" + known,
+                    StringComparison.OrdinalIgnoreCase);
+                if (close >= 0)
+                    inner = inner.Substring(0, close);
+                inner = StripCodeFence(inner.Trim());
+                JObject args = ParseXmlAttributes(attrs) ??
+                    TryParseObject(inner) ??
+                    TryParseObject(RepairJson(inner)) ??
+                    ParseXmlChildArgs(inner);
+                if (args == null) continue;
+                string error;
+                if (!ToolSchemas.ValidateArguments(known,
+                        args.ToString(Formatting.None),
+                        out error))
+                    continue;
+                return new ToolCall
+                {
+                    Name = known,
+                    ArgumentsJson = args.ToString(
+                        Formatting.None)
+                };
+            }
+            return null;
+        }
+
+        // Chat-template / SSE wrappers weak models leak around
+        // an otherwise exact call: <|im_start|>assistant ...,
+        // <start_of_turn>model, <|begin_of_text|>, Cohere turn
+        // tokens, DeepSeek <｜Assistant｜>, "data: {...}" SSE
+        // lines. Only leading/trailing tokens are removed, so
+        // a token inside a string value is never touched.
+        internal static string UnwrapChatTemplate(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return text ?? "";
+            string t = text.Trim();
+            // XML declaration before a tool tag is wrapper
+            // noise; the tag itself is judged by the parsers.
+            if (t.StartsWith("<?xml",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                int declEnd = t.IndexOf("?>",
+                    StringComparison.Ordinal);
+                if (declEnd >= 0 && declEnd < 256)
+                    t = t.Substring(declEnd + 2).Trim();
+            }
+            // SSE stream lines copied verbatim, event:/id:
+            // field lines included (Anthropic/OpenAI stream
+            // transcripts weak models paste back).
+            if (t.StartsWith("data:",
+                    StringComparison.OrdinalIgnoreCase) ||
+                t.StartsWith("event:",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                var lines = new List<string>();
+                bool allData = true;
+                foreach (string line in t.Split('\n'))
+                {
+                    string trimmedLine = line.Trim();
+                    if (trimmedLine.Length == 0) continue;
+                    if (trimmedLine.StartsWith("event:",
+                            StringComparison.OrdinalIgnoreCase) ||
+                        trimmedLine.StartsWith("id:",
+                            StringComparison.OrdinalIgnoreCase) ||
+                        trimmedLine.StartsWith("retry:",
+                            StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (!trimmedLine.StartsWith("data:",
+                            StringComparison.OrdinalIgnoreCase))
+                    { allData = false; break; }
+                    string payload = trimmedLine
+                        .Substring(5).Trim();
+                    if (payload.Equals("[DONE]",
+                            StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    lines.Add(payload);
+                }
+                if (allData && lines.Count == 0)
+                    t = ""; // lone [DONE] is pure protocol
+                else if (allData && lines.Count > 0)
+                {
+                    string joined = string.Join("\n", lines);
+                    string head = joined.TrimStart();
+                    if (head.StartsWith("{",
+                            StringComparison.Ordinal) ||
+                        head.StartsWith("[",
+                            StringComparison.Ordinal) ||
+                        head.StartsWith("<",
+                            StringComparison.Ordinal))
+                        t = joined.Trim();
+                }
+            }
+            string[] tokens =
+            {
+                "<|im_start|>", "<|im_end|>",
+                "<|begin_of_text|>", "<|end_of_text|>",
+                "<start_of_turn>", "<end_of_turn>",
+                "<|assistant|>", "<|user|>", "<|system|>",
+                "<\uFF5CAssistant\uFF5C>",
+                "<\uFF5CUser\uFF5C>",
+                "<|START_OF_TURN_TOKEN|>",
+                "<|CHATBOT_TOKEN|>", "<|END_OF_TURN_TOKEN|>",
+                "<|end_of_turn|>", "<|eot_id|>", "<|eom_id|>",
+                "<|end|>",
+                // Llama-3 header, Llama-4 python, DeepSeek
+                // sentence tokens.
+                "<|start_header_id|>", "<|end_header_id|>",
+                "<|python_start|>", "<|python_end|>",
+                "<\uFF5Cbegin\u2581of\u2581sentence\uFF5C>",
+                "<\uFF5Cend\u2581of\u2581sentence\uFF5C>",
+                // Llama python_tag and DeepSeek tool tokens
+                // parsed as calls but leaked verbatim in
+                // display: they are wrappers, not answer text.
+                "<|python_tag|>",
+                "<\uFF5Ctool\u2581call\uFF5C>",
+                "<\uFF5C/tool\u2581call\uFF5C>"
+            };
+            for (int pass = 0; pass < 8; pass++)
+            {
+                bool changed = false;
+                foreach (string token in tokens)
+                {
+                    if (t.StartsWith(token,
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        t = t.Substring(token.Length).Trim();
+                        changed = true;
+                        // Role word after a turn opener.
+                        foreach (string role in new[]
+                                 { "assistant", "model",
+                                   "chatbot", "user", "system" })
+                        {
+                            if (t.StartsWith(role,
+                                    StringComparison
+                                        .OrdinalIgnoreCase) &&
+                                t.Length > role.Length &&
+                                (char.IsWhiteSpace(t[role.Length]) ||
+                                 t[role.Length] == ':' ||
+                                 t[role.Length] == '<'))
+                            {
+                                t = t.Substring(role.Length)
+                                    .TrimStart(' ', '\t', '\r',
+                                        '\n', ':').Trim();
+                                break;
+                            }
+                        }
+                    }
+                    if (t.EndsWith(token,
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        t = t.Substring(0,
+                            t.Length - token.Length).Trim();
+                        changed = true;
+                    }
+                }
+                if (!changed) break;
+            }
+            return t;
+        }
+
         private static ToolCall ParseUnwrapped(string reply)
         {
-            string text = reply.Trim();
+            string text = UnwrapChatTemplate(reply.Trim());
+            // Echoed tool results must never re-execute: a weak
+            // model quoting its own result would rerun the write.
+            string lowerEcho = text.ToLowerInvariant();
+            // Echo markers anywhere, not only at the start:
+            // "Here is the tool output: {call}", a ReAct
+            // "Thought:/Observation:" transcript quoting the
+            // call, Mistral [TOOL_RESULTS], <tool_output> and
+            // the Dari result label all quote a result; the
+            // quoted write must never re-execute. Blocking a
+            // fresh call after a quoted result is the safe
+            // side (bounded repair), re-running a write is not.
+            int firstEchoAt = -1;
+            foreach (string echoMarker in new[]
+                     {
+                         "<tool_response", "<tool_result",
+                         "<tool_output", "<function_results",
+                         "<function_result",
+                         "<function_response", "[tool_results]",
+                         "[tool_result]", "[tool_response]",
+                         "[function_result]", "[function_results]",
+                         "<result>", "observation:",
+                         "tool response:", "tool_response:",
+                         "tool result ",
+                         "tool result:", "tool result\n",
+                         "tool output:", "tool_output:",
+                         "function result ",
+                         "function result:",
+                         "function response:",
+                         "\nresult:",
+                         "\u0646\u062A\u06CC\u062C\u0647 \u0627\u0628\u0632\u0627\u0631:",
+                         "\u062E\u0631\u0648\u062C\u06CC \u0627\u0628\u0632\u0627\u0631:"
+                     })
+            {
+                int at = lowerEcho.IndexOf(echoMarker,
+                    StringComparison.Ordinal);
+                if (at >= 0 &&
+                    (firstEchoAt < 0 || at < firstEchoAt))
+                    firstEchoAt = at;
+            }
+            if (lowerEcho.StartsWith("result:",
+                    StringComparison.Ordinal))
+                firstEchoAt = 0;
+            if (firstEchoAt >= 0)
+            {
+                // A fresh whitelisted call BEFORE the first
+                // echo marker is the model's own call, not
+                // the quoted result after it: it executes.
+                // (Valid call + trailing "[TOOL_RESULT] {same
+                // call}" previously parsed to null and the
+                // write silently never happened.) Anything
+                // at/after the marker stays quoted: null.
+                if (firstEchoAt > 0)
+                {
+                    ToolCall before = ParseUnwrapped(
+                        text.Substring(0, firstEchoAt));
+                    if (before != null &&
+                        ToolNames.IsWhitelisted(
+                            ToolNames.Normalize(before.Name)))
+                        return before;
+                }
+                return null;
+            }
 
-            ToolCall invoke = ParseInvokeStyle(text);
+            if (text.StartsWith("{", StringComparison.Ordinal))
+            {
+                JObject echoObj = TryParseObject(
+                    StripCodeFence(text));
+                if (IsEchoObject(echoObj)) return null;
+            }
+
+            // DeepSeek/Qwen special-token dialect:
+            // <｜tool▁call▁begin｜>function<｜tool▁sep｜>name
+            // ```json {args}```<｜tool▁call▁end｜> (ascii
+            // <|tool_call_begin|> variant too). Previously
+            // unparsed AND unstripped: raw special tokens
+            // leaked into chat with no repair.
+            // Marker gates (speed): the dialect regexes below
+            // ran on EVERY unwrapped reply -- plain prose and
+            // bare JSON paid three regex scans before the
+            // cheap shapes were tried.
+            var special = text.IndexOf("tool\u2581sep",
+                        StringComparison.Ordinal) < 0 &&
+                    text.IndexOf("tool_sep",
+                        StringComparison.OrdinalIgnoreCase) < 0
+                ? System.Text.RegularExpressions.Match.Empty
+                : OMNIX.Core.Util.RegexGuard.Match(text,
+                    @"(?:<｜tool▁sep｜>|<\|tool_sep\|>)\s*([A-Za-z_][A-Za-z0-9_.:/-]*)\s*(?:```(?:json)?)?\s*(\{.*?\})\s*(?:```)?\s*(?:<｜tool▁call▁end｜>|<\|tool_call_end\|>|$)",
+                    System.Text.RegularExpressions.RegexOptions
+                        .Singleline |
+                    System.Text.RegularExpressions.RegexOptions
+                        .IgnoreCase);
+            if (special.Success)
+            {
+                JObject specialArgs =
+                    TryParseObject(special.Groups[2].Value) ??
+                    TryParseObject(RepairJson(
+                        special.Groups[2].Value));
+                if (specialArgs != null)
+                    return WhitelistedOnly(new ToolCall
+                    {
+                        Name = ToolNames.Normalize(
+                            special.Groups[1].Value),
+                        ArgumentsJson = specialArgs.ToString(
+                            Formatting.None)
+                    });
+            }
+
+            // Kimi dialect: <|tool_call_begin|>
+            // functions.write_to_cell:0
+            // <|tool_call_argument_begin|> {json}
+            // <|tool_call_end|> -- previously unparsed AND
+            // unstripped, raw special tokens in chat.
+            if (text.IndexOf("tool_call_argument_begin",
+                    StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                var kimi = System.Text.RegularExpressions.Regex
+                    .Match(text,
+                        @"tool_call_begin\|>\s*(?:functions\.)?([A-Za-z_][A-Za-z0-9_.:/-]*?)(?::[0-9]+)?\s*<\|tool_call_argument_begin\|>\s*(\{.*?\})\s*(?:<\|tool_call_end\|>|$)",
+                        System.Text.RegularExpressions.RegexOptions
+                            .Singleline |
+                        System.Text.RegularExpressions.RegexOptions
+                            .IgnoreCase);
+                if (kimi.Success)
+                {
+                    JObject kimiArgs =
+                        TryParseObject(kimi.Groups[2].Value) ??
+                        TryParseObject(RepairJson(
+                            kimi.Groups[2].Value));
+                    if (kimiArgs != null)
+                        return WhitelistedOnly(new ToolCall
+                        {
+                            Name = ToolNames.Normalize(
+                                kimi.Groups[1].Value),
+                            ArgumentsJson = kimiArgs.ToString(
+                                Formatting.None)
+                        });
+                }
+            }
+
+            // Harmony dialect (gpt-oss style), both orders:
+            // to=functions.write_to_cell<|channel|>commentary
+            // <|message|>{json}<|call|> and the real wire
+            // order <|channel|>commentary
+            // to=functions.write_to_cell <|constrain|>json
+            // <|message|>{json}<|call|>. Args are the first
+            // BALANCED object after <|message|>: the old
+            // non-greedy \{.*?\} cut nested args early.
+            if (text.IndexOf("<|message|>",
+                    StringComparison.OrdinalIgnoreCase) >= 0 &&
+                text.IndexOf("to=",
+                    StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                var harmony = OMNIX.Core.Util.RegexGuard.Match(text,
+                        @"to=(?:functions\.)?([A-Za-z_][A-Za-z0-9_.-]*)\s*(?:<\|channel\|>[^<]{0,64})?(?:<\|constrain\|>[^<]{0,32})?<\|message\|>",
+                        System.Text.RegularExpressions.RegexOptions
+                            .Singleline |
+                        System.Text.RegularExpressions.RegexOptions
+                            .IgnoreCase);
+                if (harmony.Success)
+                {
+                    string harmonyTail = text.Substring(
+                        harmony.Index + harmony.Length);
+                    string harmonyJson =
+                        FirstBalancedObject(harmonyTail);
+                    JObject harmonyArgs = harmonyJson == null
+                        ? null
+                        : TryParseObject(harmonyJson) ??
+                          TryParseObject(RepairJson(
+                              harmonyJson));
+                    if (harmonyArgs != null)
+                        return WhitelistedOnly(new ToolCall
+                        {
+                            Name = ToolNames.Normalize(
+                                harmony.Groups[1].Value),
+                            ArgumentsJson = harmonyArgs.ToString(
+                                Formatting.None)
+                        });
+                }
+            }
+
+            // ReAct text dialect weak models copy from agent
+            // tutorials: Action: write_to_cell / Action
+            // Input: {json} (fenced JSON too). Whitelisted
+            // names only, like every unwrapped shape.
+            if (text.IndexOf("Action Input:",
+                    StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                // Args are the first BALANCED object after
+                // Action Input: the old non-greedy \{.*?\}
+                // cut nested args ({"value":{"a":1}}) at the
+                // inner brace and the exact call died. The
+                // same-line form (Action: x Action Input: {})
+                // is the same dialect respelled.
+                var react = System.Text.RegularExpressions.Regex
+                    .Match(text,
+                        @"(?m)^[ \t]*Action:[ \t]*([A-Za-z_][A-Za-z0-9_.:/-]*)[ \t]*(?:\r?\n[ \t]*)?Action Input:[ \t]*(?:```(?:json)?[ \t]*\r?\n)?",
+                        System.Text.RegularExpressions.RegexOptions
+                            .IgnoreCase);
+                if (react.Success)
+                {
+                    string reactTail = text.Substring(
+                        react.Index + react.Length);
+                    string reactJson =
+                        FirstBalancedObject(reactTail);
+                    JObject reactArgs = reactJson == null
+                        ? null
+                        : TryParseObject(reactJson) ??
+                          TryParseObject(RepairJson(reactJson));
+                    if (reactArgs != null)
+                        return WhitelistedOnly(new ToolCall
+                        {
+                            Name = ToolNames.Normalize(
+                                react.Groups[1].Value),
+                            ArgumentsJson = reactArgs.ToString(
+                                Formatting.None)
+                        });
+                }
+            }
+
+            ToolCall glm = text.IndexOf("<arg_key>",
+                    StringComparison.OrdinalIgnoreCase) >= 0
+                ? ParseGlmStyle(text) : null;
+            if (glm != null) return WhitelistedOnly(glm);
+
+            ToolCall invoke = text.IndexOf("<invoke",
+                        StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    text.IndexOf("antml:invoke",
+                        StringComparison.OrdinalIgnoreCase) >= 0
+                ? ParseInvokeStyle(text) : null;
             if (invoke != null) return WhitelistedOnly(invoke);
 
             // Raw XML dialects strong models emit without native tools:
             // <tool_use name="x">{json}</tool_use>, <tool name='x'>,
             // <function name="x">, <function=x> — closing tag optional
             // (truncated stream), body is the JSON args object.
-            var namedTag = System.Text.RegularExpressions.Regex.Match(
+            var namedTag = text.IndexOf("<tool",
+                        StringComparison.OrdinalIgnoreCase) < 0 &&
+                    text.IndexOf("<function",
+                        StringComparison.OrdinalIgnoreCase) < 0 &&
+                    text.IndexOf("<call",
+                        StringComparison.OrdinalIgnoreCase) < 0
+                ? System.Text.RegularExpressions.Match.Empty
+                : OMNIX.Core.Util.RegexGuard.Match(
                 text,
-                @"<(?:tool_use|tool|function)\s+name\s*=\s*(?:""([^""]+)""|'([^']+)')\s*>(.*)",
+                @"<(tool_use|tool_call|toolcall|tool-call|function_call|tool|function|call)\s+name\s*=\s*(?:""([^""]+)""|'([^']+)')([^>]{0,512}?)/?>(.*)",
                 System.Text.RegularExpressions.RegexOptions.Singleline |
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-            if (!namedTag.Success)
-                namedTag = System.Text.RegularExpressions.Regex.Match(
+            if (!namedTag.Success &&
+                text.IndexOf("<function",
+                    StringComparison.OrdinalIgnoreCase) >= 0)
+                namedTag = OMNIX.Core.Util.RegexGuard.Match(
                     text,
-                    @"<function\s*=\s*([A-Za-z_][A-Za-z0-9_.:/-]*)\s*>(.*)",
+                    @"<(function)\s*=\s*([A-Za-z_][A-Za-z0-9_.:/-]*)\s*>(.*)",
                     System.Text.RegularExpressions.RegexOptions.Singleline |
                     System.Text.RegularExpressions.RegexOptions.IgnoreCase);
             if (namedTag.Success)
             {
-                bool named = namedTag.Groups.Count > 3;
+                bool named = namedTag.Groups.Count > 4;
+                string tagName = namedTag.Groups[1].Value;
                 string toolName = named &&
-                        namedTag.Groups[1].Value.Length == 0
-                    ? namedTag.Groups[2].Value
-                    : namedTag.Groups[1].Value;
-                string inner = namedTag.Groups[named ? 3 : 2].Value;
-                int close = inner.IndexOf("</", StringComparison.Ordinal);
+                        namedTag.Groups[2].Value.Length == 0
+                    ? namedTag.Groups[3].Value
+                    : namedTag.Groups[2].Value;
+                string inner = namedTag.Groups[named ? 5 : 3].Value;
+                string tagAttrs = named
+                    ? namedTag.Groups[4].Value : "";
+                // Cut at THIS tag's close, not the first "</":
+                // child-element args (<sheet>S</sheet>...) were
+                // truncated to "<sheet>S" and died in repair.
+                int close = inner.IndexOf("</" + tagName,
+                    StringComparison.OrdinalIgnoreCase);
                 if (close >= 0) inner = inner.Substring(0, close);
                 inner = StripCodeFence(inner.Trim());
                 JObject argsObj = TryParseObject(inner) ??
-                    TryParseObject(RepairJson(inner));
+                    TryParseObject(RepairJson(inner)) ??
+                    ParseXmlParameterArgs(inner) ??
+                    ParseXmlChildArgs(inner) ??
+                    ParseXmlAttributes(tagAttrs);
                 if (argsObj == null && inner.Length > 0)
                 {
                     // Truncated args: salvage read calls only, exactly
@@ -4264,9 +7513,13 @@ namespace OMNIX.Core.Tools
                             TryParseObject(RepairJson(closed));
                     string normalized = ToolNames.Normalize(toolName);
                     if (argsObj != null &&
-                        (!ToolNames.IsWhitelisted(normalized) ||
-                         ToolNames.IsWriteTool(normalized)))
+                        !ToolNames.IsWhitelisted(normalized))
                         return null;
+                    // Truncated WRITE salvages flagged, exactly
+                    // like invoke style: the gateway rejects it
+                    // into the bounded repair turn. Returning
+                    // null leaked the raw named-tag markup as
+                    // final chat text with no repair at all.
                     if (argsObj != null)
                         return WhitelistedOnly(new ToolCall
                         {
@@ -4285,6 +7538,10 @@ namespace OMNIX.Core.Tools
                 });
             }
 
+            ToolCall namedTagTool = text.IndexOf('<') >= 0
+                ? ParseNamedTagTool(text) : null;
+            if (namedTagTool != null) return namedTagTool;
+
             // Mistral-style [TOOL_CALLS] [{...}, {...}]: first call.
             int toolCallsAt = text.IndexOf("[TOOL_CALLS]",
                 StringComparison.OrdinalIgnoreCase);
@@ -4292,11 +7549,62 @@ namespace OMNIX.Core.Tools
             {
                 string rest = text.Substring(toolCallsAt +
                     "[TOOL_CALLS]".Length).Trim();
+                // Mistral native form:
+                // [TOOL_CALLS]write_to_cell[ARGS]{args}
+                var mistral = OMNIX.Core.Util.RegexGuard.Match(
+                    rest,
+                    @"^([A-Za-z_][A-Za-z0-9_.:/-]*)\[ARGS\]\s*(\{.*\}|\[.*\])\s*$",
+                    System.Text.RegularExpressions.RegexOptions
+                        .Singleline |
+                    System.Text.RegularExpressions.RegexOptions
+                        .IgnoreCase);
+                if (mistral.Success)
+                {
+                    string mName = ToolNames.Normalize(
+                        mistral.Groups[1].Value);
+                    string mBody = mistral.Groups[2].Value;
+                    JObject mArgs = TryParseObject(mBody) ??
+                        TryParseObject(RepairJson(mBody));
+                    if (mArgs == null &&
+                        mBody.StartsWith("[",
+                            StringComparison.Ordinal))
+                    {
+                        try
+                        {
+                            var pos = OMNIX.Core.AiGateway.Http
+                                .ProviderProtocol
+                                .ParseTokenBounded(mBody)
+                                as JArray;
+                            JObject mapped;
+                            if (pos != null &&
+                                ToolSchemas.TryMapPositional(
+                                    mName, pos, out mapped))
+                                mArgs = mapped;
+                        }
+                        catch { /* repair path judges it */ }
+                    }
+                    if (mArgs != null)
+                        return WhitelistedOnly(new ToolCall
+                        {
+                            Name = mName,
+                            ArgumentsJson = mArgs.ToString(
+                                Formatting.None)
+                        });
+                }
                 try
                 {
-                    var array = JArray.Parse(rest);
+                    // Bounded parse like every model-JSON path:
+                    // plain JArray.Parse recursed unbounded on
+                    // nested brackets and date-parsed literal
+                    // strings. Only the first few calls matter.
+                    var array = OMNIX.Core.AiGateway.Http
+                        .ProviderProtocol.ParseTokenBounded(rest)
+                        as JArray;
+                    if (array == null) throw new FormatException();
+                    int scanned = 0;
                     foreach (var item in array)
                     {
+                        if (++scanned > 8) break;
                         var obj = item as JObject;
                         if (obj == null) continue;
                         ToolCall fromArray = ParseJsonObject(obj, false);
@@ -4324,18 +7632,213 @@ namespace OMNIX.Core.Tools
                     return WhitelistedOnly(tagged);
             }
 
+            // Bare wrapper tags respelled without underscore
+            // (<toolcall>{env}</toolcall>, <tool-call>...):
+            // the body is judged exactly like a tool_call
+            // block body, echo bodies included.
+            if (text.IndexOf("<toolcall",
+                    StringComparison.OrdinalIgnoreCase) >= 0 ||
+                text.IndexOf("<tool-call",
+                    StringComparison.OrdinalIgnoreCase) >= 0 ||
+                text.IndexOf("<functioncall",
+                    StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                var wrapper = OMNIX.Core.Util.RegexGuard.Match(
+                    text,
+                    @"<(toolcall|tool-call|functioncall)\b[^>]{0,512}>(.*)</\1\s*>",
+                    System.Text.RegularExpressions.RegexOptions
+                        .Singleline |
+                    System.Text.RegularExpressions.RegexOptions
+                        .IgnoreCase);
+                if (wrapper.Success)
+                {
+                    ToolCall wrapped = ParseBlockBody(
+                        wrapper.Groups[2].Value.Trim());
+                    if (wrapped != null &&
+                        wrapped.ArgumentsJson ==
+                            "Echoed tool result")
+                        return null;
+                    if (wrapped != null &&
+                        !string.IsNullOrEmpty(wrapped.Name))
+                        return WhitelistedOnly(wrapped);
+                }
+            }
+
+            // Functionary / bare name-line dialect: the tool
+            // name alone on a line, then the args object
+            // (fenced or bare). Whitelisted name and
+            // schema-valid args only, so prose naming a tool
+            // never executes.
+            {
+                var nameLine = OMNIX.Core.Util.RegexGuard.Match(
+                    text,
+                    @"^\s*([A-Za-z_][A-Za-z0-9_.:/-]*)\s*:?\s*\r?\n\s*(?:```(?:json)?[ \t]*\r?\n)?",
+                    System.Text.RegularExpressions.RegexOptions
+                        .IgnoreCase);
+                if (nameLine.Success)
+                {
+                    string lineName = ToolNames.Normalize(
+                        nameLine.Groups[1].Value);
+                    if (ToolNames.IsWhitelisted(lineName))
+                    {
+                        string tail = text.Substring(
+                            nameLine.Index + nameLine.Length);
+                        string balanced =
+                            FirstBalancedObject(tail);
+                        JObject lineArgs = balanced == null
+                            ? null
+                            : TryParseObject(balanced) ??
+                              TryParseObject(
+                                  RepairJson(balanced));
+                        string lineError;
+                        if (lineArgs != null &&
+                            ToolSchemas.ValidateArguments(
+                                lineName,
+                                lineArgs.ToString(
+                                    Formatting.None),
+                                out lineError))
+                            return new ToolCall
+                            {
+                                Name = lineName,
+                                ArgumentsJson = lineArgs
+                                    .ToString(Formatting.None)
+                            };
+                    }
+                }
+            }
+
+            // YAML / named-JSON / equals-envelope shapes.
+            if (text.IndexOf("tool:",
+                    StringComparison.OrdinalIgnoreCase) >= 0 ||
+                text.IndexOf("name:",
+                    StringComparison.OrdinalIgnoreCase) >= 0 ||
+                text.IndexOf("tool =",
+                    StringComparison.OrdinalIgnoreCase) >= 0 ||
+                text.IndexOf("tool=",
+                    StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                ToolCall yaml = ParseYamlStyle(text);
+                if (yaml != null) return yaml;
+            }
+            if (text.IndexOf("**", StringComparison.Ordinal) >= 0 ||
+                text.IndexOf("##", StringComparison.Ordinal) >= 0 ||
+                text.IndexOf("tool=",
+                    StringComparison.OrdinalIgnoreCase) >= 0 ||
+                text.IndexOf("tool:",
+                    StringComparison.OrdinalIgnoreCase) >= 0 ||
+                text.IndexOf("tool call:",
+                    StringComparison.OrdinalIgnoreCase) >= 0 ||
+                text.IndexOf("function:",
+                    StringComparison.OrdinalIgnoreCase) >= 0 ||
+                text.IndexOf("function call:",
+                    StringComparison.OrdinalIgnoreCase) >= 0 ||
+                text.IndexOf("\u0627\u0628\u0632\u0627\u0631",
+                    StringComparison.Ordinal) >= 0)
+            {
+                ToolCall namedJson = ParseNamedJsonStyle(text);
+                if (namedJson != null) return namedJson;
+            }
+
             // Whole reply or fenced block is one JSON call object.
             ToolCall json = ParseJsonStyle(StripCodeFence(text));
-            if (json != null && !string.IsNullOrEmpty(json.Name))
+            // Whole-reply echo envelope (Gemini functionResponse
+            // parts etc.): never fall through to embedded
+            // extraction, which would find the quoted inner
+            // name object and re-execute the write.
+            if (json != null &&
+                json.ArgumentsJson == "Echoed tool result")
+                return null;
+            if (json != null && !string.IsNullOrEmpty(json.Name) &&
+                !IsSentinelMalformed(json))
                 return WhitelistedOnly(json);
+            // A malformed/truncated sentinel is the fallback,
+            // not the verdict: a complete envelope followed
+            // by trailing prose ("{call}\nDone."), a second
+            // call (NDJSON), or a fenced call with prose
+            // after the fence is an exact first call that
+            // previously died as malformed_arguments and
+            // burned both repair rounds. Embedded extraction
+            // below finds it; the sentinel stands only when
+            // no valid embedded call exists.
+            ToolCall sentinelFallback =
+                json != null &&
+                !string.IsNullOrEmpty(json.Name)
+                    ? json : null;
 
-            // Prose, then one embedded JSON call object.
-            string embedded = ExtractCallObject(text);
-            if (embedded != null)
+            // Prose, then embedded JSON call objects: the first
+            // WHITELISTED one wins — an unknown first object must
+            // not shadow the valid correction after it.
+            foreach (string embedded in ExtractCallObjects(text))
             {
                 json = ParseJsonStyle(embedded);
-                if (json != null && !string.IsNullOrEmpty(json.Name))
+                // Prose + echoed result object: the echo
+                // candidate comes before its quoted inner
+                // call in scan order and poisons the reply;
+                // continuing would re-execute the write.
+                if (json != null &&
+                    json.ArgumentsJson == "Echoed tool result")
+                    return null;
+                if (json != null &&
+                    !IsSentinelArgs(json) &&
+                    !string.IsNullOrEmpty(json.Name) &&
+                    ToolNames.IsWhitelisted(
+                        ToolNames.Normalize(json.Name)))
                     return WhitelistedOnly(json);
+            }
+
+            // Entity-escaped envelope ({&quot;tool&quot;:...})
+            // and double-encoded envelope (a JSON string
+            // whose content is the call) are the same call
+            // wearing one more encoding layer; each parsed
+            // to null and leaked raw into chat. Decode one
+            // layer and judge exactly; ordinary quoted or
+            // entity prose parses to no whitelisted call.
+            if (text.IndexOf("&quot;",
+                    StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                string decoded = DecodeEntities(text);
+                if (decoded != text)
+                {
+                    ToolCall entityCall =
+                        ParseUnwrapped(decoded);
+                    if (entityCall != null)
+                        return entityCall;
+                }
+            }
+            {
+                string unfenced = StripCodeFence(text).Trim();
+                if (unfenced.Length >= 2 &&
+                    unfenced[0] == '"' &&
+                    unfenced[unfenced.Length - 1] == '"')
+                {
+                    try
+                    {
+                        var token = OMNIX.Core.AiGateway.Http
+                            .ProviderProtocol
+                            .ParseTokenBounded(unfenced);
+                        if (token.Type ==
+                                JTokenType.String)
+                        {
+                            string inner =
+                                ((string)token).Trim();
+                            if (inner.StartsWith("{",
+                                    StringComparison
+                                        .Ordinal))
+                            {
+                                ToolCall innerCall =
+                                    ParseJsonStyle(inner);
+                                if (innerCall != null &&
+                                    !IsSentinelArgs(
+                                        innerCall) &&
+                                    !string.IsNullOrEmpty(
+                                        innerCall.Name))
+                                    return WhitelistedOnly(
+                                        innerCall);
+                            }
+                        }
+                    }
+                    catch { /* quoted prose: not a call */ }
+                }
             }
 
             // Prose, then a truncated JSON call to end-of-reply
@@ -4355,6 +7858,15 @@ namespace OMNIX.Core.Tools
                 }
             }
 
+            // Key=value / colon dialect weak models emit
+            // instead of parens: "tool=write_to_cell
+            // sheet=S address=A1 value=5" and
+            // "write_to_cell: sheet=S, address=A1, value=5".
+            // Previously null + raw leak in chat.
+            ToolCall keyValue = ParseKeyValueStyle(text);
+            if (keyValue != null)
+                return WhitelistedOnly(keyValue);
+
             // Whole reply function-style, else a line-anchored
             // whitelisted function-style call after short prose.
             ToolCall direct = ParseFunctionStyle(text);
@@ -4369,7 +7881,38 @@ namespace OMNIX.Core.Tools
                     ToolNames.IsWhitelisted(
                         ToolNames.Normalize(lineCall.Name)))
                     return WhitelistedOnly(lineCall);
+                // Short prose/emoji prefix ending in a colon,
+                // then the call on the same line (Dari prose,
+                // "call: write_to_cell(...)", emoji prefix):
+                // the remainder must be exactly a whitelisted
+                // function-style call.
+                foreach (string known in
+                         ToolNames.AllWhitelisted)
+                {
+                    int at = line.IndexOf(known + "(",
+                        StringComparison.Ordinal);
+                    if (at <= 0 || at > 80) continue;
+                    string prefix = line.Substring(0, at)
+                        .Trim();
+                    if (!prefix.EndsWith(":",
+                            StringComparison.Ordinal) &&
+                        !prefix.EndsWith("\uFF1A",
+                            StringComparison.Ordinal) &&
+                        prefix.Length > 4)
+                        continue;
+                    ToolCall prefixed = ParseFunctionStyle(
+                        line.Substring(at));
+                    if (prefixed != null &&
+                        ToolNames.IsWhitelisted(
+                            ToolNames.Normalize(
+                                prefixed.Name)))
+                        return WhitelistedOnly(prefixed);
+                }
             }
+            // No valid correction anywhere: the malformed/
+            // truncated sentinel stands for bounded repair.
+            if (sentinelFallback != null)
+                return WhitelistedOnly(sentinelFallback);
             return null;
         }
 
@@ -4380,6 +7923,463 @@ namespace OMNIX.Core.Tools
             return ToolNames.IsWhitelisted(call.Name) ? call : null;
         }
 
+        // XML child/parameter value: JSON token when it
+        // parses, literal string otherwise; a bare
+        // NaN/Infinity stays bare so schema validation
+        // rejects it instead of writing literal text.
+        // Bare non-finite word in any spelling/sign
+        // (nan, -inf, +Infinity): numeric intent that must
+        // reach schema validation as non-finite, never as
+        // literal cell text.
+        internal static bool IsNonFiniteWord(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return false;
+            string word = raw.Trim();
+            if (word.StartsWith("+", StringComparison.Ordinal) ||
+                word.StartsWith("-", StringComparison.Ordinal))
+                word = word.Substring(1);
+            return word.Equals("nan",
+                       StringComparison.OrdinalIgnoreCase) ||
+                   word.Equals("inf",
+                       StringComparison.OrdinalIgnoreCase) ||
+                   word.Equals("infinity",
+                       StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static JToken XmlValueToken(string raw)
+        {
+            if (IsNonFiniteWord(raw))
+                return new JValue(double.NaN);
+            try
+            {
+                return OMNIX.Core.AiGateway.Http
+                    .ProviderProtocol.ParseTokenBounded(
+                        RepairJson(raw));
+            }
+            catch { return new JValue(raw); }
+        }
+
+        // <parameter name="sheet">S</parameter>... args inside
+        // a named tool tag (<tool_call name="x">...): the
+        // invoke parameter form respelled under another tag.
+        // ParseXmlChildArgs skips parameter elements, so this
+        // exact call previously died with empty args.
+        private static JObject ParseXmlParameterArgs(string body)
+        {
+            if (string.IsNullOrWhiteSpace(body) ||
+                body.Length > 4 * MaxArgumentsChars ||
+                (body.IndexOf("<parameter",
+                    StringComparison.OrdinalIgnoreCase) < 0 &&
+                 body.IndexOf("<param",
+                    StringComparison.OrdinalIgnoreCase) < 0 &&
+                 body.IndexOf("<argument",
+                    StringComparison.OrdinalIgnoreCase) < 0 &&
+                 body.IndexOf("<arg",
+                    StringComparison.OrdinalIgnoreCase) < 0))
+                return null;
+            // Tag respellings (param/argument/arg), extra
+            // attributes (<parameter name="sheet"
+            // type="string">) and the self-closing value
+            // form (<arg name="sheet" value="S"/>) are the
+            // same parameter dialect; each previously died
+            // with empty args in repair.
+            var args = new JObject();
+            var paired = OMNIX.Core.Util.RegexGuard
+                .MatchList(body,
+                    @"<(?:antml:)?(parameter|param|argument|arg)\s+name\s*=\s*(?:""([^""]+)""|'([^']+)'|([A-Za-z_][A-Za-z0-9_]*))[^>]{0,512}?(?<!/)>(.*?)</(?:antml:)?\1\s*>",
+                    System.Text.RegularExpressions
+                        .RegexOptions.Singleline |
+                    System.Text.RegularExpressions
+                        .RegexOptions.IgnoreCase);
+            if (paired.Count > 512) return null;
+            foreach (System.Text.RegularExpressions.Match m
+                     in paired)
+            {
+                string key = "";
+                for (int g = 2; g <= 4; g++)
+                    if (m.Groups[g].Value.Length > 0)
+                    { key = m.Groups[g].Value.Trim(); break; }
+                if (key.Length == 0) continue;
+                string raw = DecodeEntities(
+                    m.Groups[5].Value.Trim());
+                if (raw.StartsWith("<![CDATA[",
+                        StringComparison.Ordinal) &&
+                    raw.EndsWith("]]>",
+                        StringComparison.Ordinal))
+                    raw = raw.Substring(9,
+                        raw.Length - 12).Trim();
+                args[key] = XmlValueToken(raw);
+            }
+            var selfClosed = OMNIX.Core.Util.RegexGuard
+                .MatchList(body,
+                    @"<(?:antml:)?(?:parameter|param|argument|arg)\s+name\s*=\s*(?:""([^""]+)""|'([^']+)'|([A-Za-z_][A-Za-z0-9_]*))([^>]{0,512}?)/>",
+                    System.Text.RegularExpressions
+                        .RegexOptions.Singleline |
+                    System.Text.RegularExpressions
+                        .RegexOptions.IgnoreCase);
+            if (selfClosed.Count > 512) return null;
+            foreach (System.Text.RegularExpressions.Match m
+                     in selfClosed)
+            {
+                string key = "";
+                for (int g = 1; g <= 3; g++)
+                    if (m.Groups[g].Value.Length > 0)
+                    { key = m.Groups[g].Value.Trim(); break; }
+                if (key.Length == 0 ||
+                    args[key] != null) continue;
+                JObject attrs = ParseXmlAttributes(
+                    m.Groups[4].Value);
+                JToken value = attrs == null
+                    ? null : TokenCI(attrs, "value");
+                if (value != null) args[key] = value;
+            }
+            return args.Count > 0 ? args : null;
+        }
+
+        // <sheet>S</sheet><address>A1</address><value>5</value>
+        // child-element args (no parameter tags). Bounded count;
+        // values JSON-token-or-string exactly like invoke
+        // parameters. Null when no complete child element exists.
+        private static JObject ParseXmlChildArgs(string body)
+        {
+            if (string.IsNullOrWhiteSpace(body) ||
+                body.Length > 4 * MaxArgumentsChars) return null;
+            // Qwen-Coder child form <parameter=sheet>S
+            // </parameter>: the key rides in the tag itself.
+            // It reached here as raw args text and burned
+            // both repair rounds on an exact call.
+            var paramEq = OMNIX.Core.Util.RegexGuard.MatchList(body,
+                    @"<parameter=([A-Za-z_][A-Za-z0-9_]*)>(.*?)</parameter\s*>",
+                    System.Text.RegularExpressions.RegexOptions
+                        .Singleline |
+                    System.Text.RegularExpressions.RegexOptions
+                        .IgnoreCase);
+            if (paramEq.Count > 0 && paramEq.Count <= 64)
+            {
+                var eqArgs = new JObject();
+                foreach (System.Text.RegularExpressions.Match m
+                         in paramEq)
+                {
+                    string rawEq = DecodeEntities(
+                        m.Groups[2].Value.Trim());
+                    if (rawEq.StartsWith("<![CDATA[",
+                            StringComparison.Ordinal) &&
+                        rawEq.EndsWith("]]>",
+                            StringComparison.Ordinal))
+                        rawEq = rawEq.Substring(9,
+                            rawEq.Length - 12).Trim();
+                    eqArgs[m.Groups[1].Value] =
+                        XmlValueToken(rawEq);
+                }
+                if (eqArgs.Count > 0) return eqArgs;
+            }
+            var matches = OMNIX.Core.Util.RegexGuard.MatchList(body,
+                    @"<([A-Za-z_][A-Za-z0-9_]*)(?:\s[^>]{0,512}?)?(?<!/)>(.*?)</\1\s*>",
+                    System.Text.RegularExpressions.RegexOptions
+                        .Singleline |
+                    System.Text.RegularExpressions.RegexOptions
+                        .IgnoreCase);
+            if (matches.Count == 0 || matches.Count > 64)
+                return null;
+            var args = new JObject();
+            foreach (System.Text.RegularExpressions.Match match
+                     in matches)
+            {
+                string key = match.Groups[1].Value;
+                if (key.Equals("parameter",
+                        StringComparison.OrdinalIgnoreCase) ||
+                    key.Equals("param",
+                        StringComparison.OrdinalIgnoreCase) ||
+                    key.Equals("argument",
+                        StringComparison.OrdinalIgnoreCase) ||
+                    key.Equals("arg",
+                        StringComparison.OrdinalIgnoreCase) ||
+                    key.Equals("invoke",
+                        StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string raw = DecodeEntities(
+                    match.Groups[2].Value.Trim());
+                if (raw.StartsWith("<![CDATA[",
+                        StringComparison.Ordinal) &&
+                    raw.EndsWith("]]>", StringComparison.Ordinal))
+                    raw = raw.Substring(9, raw.Length - 12).Trim();
+                args[key] = XmlValueToken(raw);
+            }
+            return args.Count > 0 ? args : null;
+        }
+
+        // Attribute-form args (<tool_call name="x" sheet="S"
+        // value="5"/>): every attribute besides name is an
+        // argument, JSON-token-or-string like parameters.
+        private static JObject ParseXmlAttributes(string attrs)
+        {
+            if (string.IsNullOrWhiteSpace(attrs)) return null;
+            var matches = OMNIX.Core.Util.RegexGuard.MatchList(attrs,
+                    @"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:""([^""]*)""|'([^']*)')",
+                    System.Text.RegularExpressions.RegexOptions
+                        .IgnoreCase);
+            if (matches.Count == 0 || matches.Count > 64)
+                return null;
+            var args = new JObject();
+            foreach (System.Text.RegularExpressions.Match m
+                     in matches)
+            {
+                string key = m.Groups[1].Value;
+                if (key.Equals("name",
+                        StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string raw = DecodeEntities(
+                    (m.Groups[2].Success
+                        ? m.Groups[2].Value
+                        : m.Groups[3].Value).Trim());
+                args[key] = XmlValueToken(raw);
+            }
+            return args.Count > 0 ? args : null;
+        }
+
+        // GLM dialect: the tool name as bare text, then
+        // <arg_key>k</arg_key><arg_value>v</arg_value> pairs
+        // (inside <tool_call>...</tool_call> or bare). Values
+        // are JSON-token-or-string like invoke parameters.
+        // Null when no complete pair exists; bounded count.
+        private static ToolCall ParseGlmStyle(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text) ||
+                text.Length > 4 * MaxArgumentsChars) return null;
+            var pairs = OMNIX.Core.Util.RegexGuard.MatchList(text,
+                    @"<arg_key>\s*([A-Za-z_][A-Za-z0-9_]*)\s*</arg_key>\s*<arg_value>(.*?)</arg_value\s*>",
+                    System.Text.RegularExpressions.RegexOptions
+                        .Singleline |
+                    System.Text.RegularExpressions.RegexOptions
+                        .IgnoreCase);
+            if (pairs.Count == 0 || pairs.Count > 64)
+                return null;
+            string head = text.Substring(0, pairs[0].Index);
+            var nameMatch = OMNIX.Core.Util.RegexGuard.Match(head,
+                    @"([A-Za-z_][A-Za-z0-9_.:/-]*)\s*$");
+            if (!nameMatch.Success) return null;
+            var args = new JObject();
+            foreach (System.Text.RegularExpressions.Match pair
+                     in pairs)
+            {
+                string raw = DecodeEntities(
+                    pair.Groups[2].Value.Trim());
+                if (raw.StartsWith("<![CDATA[",
+                        StringComparison.Ordinal) &&
+                    raw.EndsWith("]]>", StringComparison.Ordinal))
+                    raw = raw.Substring(9,
+                        raw.Length - 12).Trim();
+                args[pair.Groups[1].Value] =
+                    XmlValueToken(raw);
+            }
+            return new ToolCall
+            {
+                Name = ToolNames.Normalize(
+                    nameMatch.Groups[1].Value),
+                ArgumentsJson = args.ToString(Formatting.None)
+            };
+        }
+
+        // Bare NaN / Infinity / -Infinity outside strings:
+        // Newtonsoft reads them as the STRINGS "NaN" /
+        // "Infinity", so a numeric intent silently wrote
+        // literal text into the cell and schema validation
+        // passed. Quoted "NaN" stays a legitimate string.
+        // Case-insensitive word match with identifier
+        // boundaries (nan/inf/infinity spellings).
+        private static bool MatchWordCI(string text, int index,
+            string word)
+        {
+            if (index + word.Length > text.Length) return false;
+            if (string.Compare(text, index, word, 0,
+                    word.Length,
+                    StringComparison.OrdinalIgnoreCase) != 0)
+                return false;
+            if (index > 0 &&
+                (char.IsLetterOrDigit(text[index - 1]) ||
+                 text[index - 1] == '_')) return false;
+            int after = index + word.Length;
+            return after >= text.Length ||
+                !(char.IsLetterOrDigit(text[after]) ||
+                  text[after] == '_');
+        }
+
+        internal static bool ContainsBareNonFinite(string text)
+        {
+            if (string.IsNullOrEmpty(text) ||
+                (text.IndexOf("nan",
+                     StringComparison.OrdinalIgnoreCase) < 0 &&
+                 text.IndexOf("inf",
+                     StringComparison.OrdinalIgnoreCase) < 0))
+                return false;
+            bool inString = false, escape = false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char ch = text[i];
+                if (inString)
+                {
+                    if (escape) escape = false;
+                    else if (ch == '\\') escape = true;
+                    else if (ch == '"') inString = false;
+                    continue;
+                }
+                if (ch == '"') { inString = true; continue; }
+                // nan / inf / Infinity in any case, signed
+                // or not (+Infinity previously slipped past
+                // the prev-char list and leaked raw).
+                if ((MatchWordCI(text, i, "nan") ||
+                     MatchWordCI(text, i, "infinity") ||
+                     MatchWordCI(text, i, "inf")) &&
+                    (i == 0 || text[i - 1] == ':' ||
+                     text[i - 1] == '[' || text[i - 1] == ',' ||
+                     text[i - 1] == '-' || text[i - 1] == '+' ||
+                     text[i - 1] == '=' || text[i - 1] == '(' ||
+                     char.IsWhiteSpace(text[i - 1])))
+                    return true;
+            }
+            return false;
+        }
+
+        // Number token outside strings that no finite double
+        // can hold (1e999, a 400-digit integer, 1e-999
+        // underflowing to zero): Newtonsoft re-serializes
+        // 1e999 as the STRING "Infinity", so a numeric
+        // intent silently wrote literal text / zero.
+        internal static bool ContainsOverflowNumber(string text)
+        {
+            if (string.IsNullOrEmpty(text) ||
+                text.Length > 4 * MaxArgumentsChars)
+                return false;
+            bool inString = false, escape = false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char ch = text[i];
+                if (inString)
+                {
+                    if (escape) escape = false;
+                    else if (ch == '\\') escape = true;
+                    else if (ch == '"') inString = false;
+                    continue;
+                }
+                if (ch == '"') { inString = true; continue; }
+                bool digitStart = char.IsDigit(ch) ||
+                    (ch == '-' && i + 1 < text.Length &&
+                     char.IsDigit(text[i + 1]));
+                if (!digitStart) continue;
+                // A digit glued to an identifier (A1, v2) is
+                // not a number token.
+                if (i > 0 &&
+                    (char.IsLetterOrDigit(text[i - 1]) ||
+                     text[i - 1] == '_' ||
+                     text[i - 1] == '.')) continue;
+                int start = i;
+                if (text[i] == '-') i++;
+                bool mantissaNonZero = false;
+                while (i < text.Length &&
+                       char.IsDigit(text[i]))
+                {
+                    if (text[i] != '0') mantissaNonZero = true;
+                    i++;
+                }
+                if (i < text.Length && text[i] == '.' &&
+                    i + 1 < text.Length &&
+                    char.IsDigit(text[i + 1]))
+                {
+                    i++;
+                    while (i < text.Length &&
+                           char.IsDigit(text[i]))
+                    {
+                        if (text[i] != '0')
+                            mantissaNonZero = true;
+                        i++;
+                    }
+                }
+                if (i < text.Length &&
+                    (text[i] == 'e' || text[i] == 'E'))
+                {
+                    int j = i + 1;
+                    if (j < text.Length &&
+                        (text[j] == '+' || text[j] == '-')) j++;
+                    if (j < text.Length &&
+                        char.IsDigit(text[j]))
+                    {
+                        while (j < text.Length &&
+                               char.IsDigit(text[j])) j++;
+                        i = j;
+                    }
+                }
+                string token = text.Substring(start,
+                    i - start);
+                i--; // outer loop advances past the token
+                double parsed;
+                if (double.TryParse(token,
+                        System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo
+                            .InvariantCulture, out parsed) &&
+                    (double.IsInfinity(parsed) ||
+                     double.IsNaN(parsed) ||
+                     (parsed == 0 && mantissaNonZero)))
+                    return true;
+            }
+            return false;
+        }
+
+        // Duplicate object keys (exact or case-variant) at
+        // any depth: Newtonsoft keeps the last silently, so
+        // {"sheet":"S","sheet":"Other"} wrote to a sheet
+        // the model may not have meant. Ambiguous protocol
+        // belongs in bounded repair, never execution.
+        internal static bool HasDuplicateKeys(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text) ||
+                text.Length > 4 * MaxArgumentsChars)
+                return false;
+            try
+            {
+                using (var reader =
+                    new Newtonsoft.Json.JsonTextReader(
+                        new System.IO.StringReader(text))
+                    {
+                        DateParseHandling = Newtonsoft.Json
+                            .DateParseHandling.None,
+                        MaxDepth = OMNIX.Core.AiGateway.Http
+                            .ProviderProtocol.MaxJsonDepth
+                    })
+                {
+                    var stack =
+                        new List<HashSet<string>>();
+                    while (reader.Read())
+                    {
+                        switch (reader.TokenType)
+                        {
+                            case Newtonsoft.Json.JsonToken
+                                .StartObject:
+                                stack.Add(new HashSet<string>(
+                                    StringComparer
+                                        .OrdinalIgnoreCase));
+                                break;
+                            case Newtonsoft.Json.JsonToken
+                                .EndObject:
+                                if (stack.Count > 0)
+                                    stack.RemoveAt(
+                                        stack.Count - 1);
+                                break;
+                            case Newtonsoft.Json.JsonToken
+                                .PropertyName:
+                                if (stack.Count > 0 &&
+                                    !stack[stack.Count - 1]
+                                        .Add(Convert.ToString(
+                                            reader.Value)))
+                                    return true;
+                                break;
+                        }
+                    }
+                }
+            }
+            catch { return false; }
+            return false;
+        }
+
         // Anthropic-style raw invoke XML, every dialect seen from
         // models without native tool calling: optional antml:
         // namespace, single or double quotes, <function_calls>
@@ -4388,9 +8388,9 @@ namespace OMNIX.Core.Tools
         // a parameter cut mid-value is dropped, never half-used).
         private static ToolCall ParseInvokeStyle(string text)
         {
-            var invoke = System.Text.RegularExpressions.Regex.Match(
+            var invoke = OMNIX.Core.Util.RegexGuard.Match(
                 text,
-                @"<(?:antml:)?invoke\s+name\s*=\s*(?:""([^""]+)""|'([^']+)'|“([^”]+)”|‘([^’]+)’|([A-Za-z_][A-Za-z0-9_.:/-]*))\s*(/?)>",
+                @"<(?:antml:)?invoke\s+name\s*=\s*(?:""([^""]+)""|'([^']+)'|“([^”]+)”|‘([^’]+)’|([A-Za-z_][A-Za-z0-9_.:/-]*))([^>]{0,512}?)(/?)>",
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase);
             if (!invoke.Success)
             {
@@ -4400,7 +8400,7 @@ namespace OMNIX.Core.Tools
                 // write is never half-executed — it returns null and
                 // the gateway raw-XML repair turn handles it with
                 // monitor evidence instead of leaking/suppressing it.
-                var cut = System.Text.RegularExpressions.Regex.Match(
+                var cut = OMNIX.Core.Util.RegexGuard.Match(
                     text,
                     @"<(?:antml:)?invoke\s+name\s*=\s*(?:""([^""]+)""|'([^']+)')\s*$",
                     System.Text.RegularExpressions.RegexOptions.IgnoreCase);
@@ -4425,20 +8425,44 @@ namespace OMNIX.Core.Tools
                 { toolName = invoke.Groups[g].Value; break; }
             var args = new JObject();
             bool truncated = false;
-            if (invoke.Groups[6].Value != "/")
+            if (invoke.Groups[7].Value != "/")
             {
                 string rest = text.Substring(invoke.Index + invoke.Length);
-                var close = System.Text.RegularExpressions.Regex.Match(
+                var close = OMNIX.Core.Util.RegexGuard.Match(
                     rest, @"</(?:antml:)?invoke\s*>",
                     System.Text.RegularExpressions.RegexOptions.IgnoreCase);
                 string body = close.Success
                     ? rest.Substring(0, close.Index) : rest;
                 truncated = !close.Success;
-                var parameters = System.Text.RegularExpressions.Regex
-                    .Matches(body,
-                        @"<(?:antml:)?parameter\s+name\s*=\s*(?:""([^""]+)""|'([^']+)'|“([^”]+)”|‘([^’]+)’|([A-Za-z_][A-Za-z0-9_]*))\s*>",
+                var parameters = OMNIX.Core.Util.RegexGuard.MatchList(body,
+                        @"<(?:antml:)?parameter\s+name\s*=\s*(?:""([^""]+)""|'([^']+)'|“([^”]+)”|‘([^’]+)’|([A-Za-z_][A-Za-z0-9_]*))([^>]{0,512}?)(/?)>",
                         System.Text.RegularExpressions.RegexOptions
                             .IgnoreCase);
+                // Parameter flood: no real tool takes hundreds
+                // of args; past the cap the call is malformed
+                // protocol for the raw-XML repair path, not a
+                // giant args object to copy around.
+                if (parameters.Count > 512) return Invalid("");
+                if (parameters.Count == 0)
+                {
+                    // No <parameter> tags: weak models put a JSON
+                    // args object or <key>value</key> children
+                    // directly in the invoke body. Discarding
+                    // them executed/repaired an empty-args call.
+                    string trimmedBody = StripCodeFence(body.Trim());
+                    JObject jsonBody = TryParseObject(trimmedBody) ??
+                        TryParseObject(RepairJson(trimmedBody));
+                    if (jsonBody != null) args = jsonBody;
+                    else
+                    {
+                        // param/argument/arg tag respellings
+                        // inside invoke, then child elements.
+                        JObject children =
+                            ParseXmlParameterArgs(body) ??
+                            ParseXmlChildArgs(body);
+                        if (children != null) args = children;
+                    }
+                }
                 for (int i = 0; i < parameters.Count; i++)
                 {
                     var parameter = parameters[i];
@@ -4451,8 +8475,22 @@ namespace OMNIX.Core.Tools
                         ? parameters[i + 1].Index : body.Length;
                     string raw = body.Substring(valueStart,
                         valueEnd - valueStart);
-                    var paramClose = System.Text.RegularExpressions
-                        .Regex.Match(raw, @"</(?:antml:)?parameter\s*>",
+                    // Self-closing parameter carries its value
+                    // in the value attribute, not a body.
+                    if (parameter.Groups[7].Value == "/")
+                    {
+                        JObject paramAttrs =
+                            ParseXmlAttributes(
+                                parameter.Groups[6].Value);
+                        JToken attrValue = paramAttrs == null
+                            ? null
+                            : TokenCI(paramAttrs, "value");
+                        if (key.Length > 0 &&
+                            attrValue != null)
+                            args[key] = attrValue;
+                        continue;
+                    }
+                    var paramClose = OMNIX.Core.Util.RegexGuard.Match(raw, @"</(?:antml:)?parameter\s*>",
                             System.Text.RegularExpressions.RegexOptions
                                 .IgnoreCase);
                     if (paramClose.Success)
@@ -4472,10 +8510,23 @@ namespace OMNIX.Core.Tools
                         raw = raw.Substring(9, raw.Length - 12).Trim();
                     if (key.Length == 0) continue;
                     JToken value;
-                    try { value = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseTokenBounded(RepairJson(raw)); }
-                    catch { value = new JValue(raw); }
+                    if (IsNonFiniteWord(raw))
+                        // Serializes bare; schema validation
+                        // rejects non-finite numbers.
+                        value = new JValue(double.NaN);
+                    else
+                    {
+                        try { value = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseTokenBounded(RepairJson(raw)); }
+                        catch { value = new JValue(raw); }
+                    }
                     args[key] = value;
                 }
+            }
+            if (args.Count == 0)
+            {
+                JObject attrArgs = ParseXmlAttributes(
+                    invoke.Groups[6].Value);
+                if (attrArgs != null) args = attrArgs;
             }
             return new ToolCall
             {
@@ -4485,17 +8536,62 @@ namespace OMNIX.Core.Tools
             };
         }
 
-        // First balanced {...} that names a tool; string-aware so
-        // braces inside Dari/English values never end it early.
-        private static string ExtractCallObject(string text)
+        // First complete balanced {...} object in text, or null.
+        // String-aware and scan-bounded like ExtractCallObjects;
+        // an unterminated object returns null (never salvaged).
+        private static string FirstBalancedObject(string text)
         {
+            if (string.IsNullOrEmpty(text) ||
+                text.Length > 4 * MaxArgumentsChars) return null;
+            int start = text.IndexOf('{');
+            if (start < 0) return null;
+            int depth = 0;
+            bool inString = false, escape = false;
+            char quote = '"';
+            for (int i = start; i < text.Length; i++)
+            {
+                char ch = text[i];
+                if (inString)
+                {
+                    if (escape) escape = false;
+                    else if (ch == '\\' && quote == '"')
+                        escape = true;
+                    else if (ch == quote) inString = false;
+                    continue;
+                }
+                if (ch == '"' || ch == '\'')
+                { inString = true; quote = ch; continue; }
+                if (ch == '{') depth++;
+                else if (ch == '}' && --depth == 0)
+                    return text.Substring(start, i - start + 1);
+            }
+            return null;
+        }
+
+        // Balanced {...} objects that name a tool; string-aware so
+        // braces inside Dari/English values never end one early.
+        private static List<string> ExtractCallObjects(string text)
+        {
+            var candidates = new List<string>();
+            // Bounded scan: restarting at every '{' is O(n^2) on
+            // a brace-heavy reply (50k unmatched '{' froze the
+            // gateway thread for seconds). A real embedded call
+            // is within the first few objects; past the budget
+            // the reply is prose/repair, never a hang.
+            int startsTried = 0;
+            long scanned = 0;
             for (int start = text.IndexOf('{'); start >= 0;
                  start = text.IndexOf('{', start + 1))
             {
+                if (++startsTried > 32 || scanned > 262144 ||
+                    candidates.Count >= 8)
+                    return candidates;
                 int depth = 0;
                 bool inString = false, escape = false;
+                int end = start;
                 for (int i = start; i < text.Length; i++)
                 {
+                    end = i;
                     char ch = text[i];
                     if (inString)
                     {
@@ -4512,16 +8608,31 @@ namespace OMNIX.Core.Tools
                             text.Substring(start, i - start + 1);
                         if (candidate.IndexOf("\"tool\"",
                                 StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            candidate.IndexOf("\"tool_name\"",
+                                StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            candidate.IndexOf("\"toolName\"",
+                                StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            candidate.IndexOf("'tool'",
+                                StringComparison.OrdinalIgnoreCase) >= 0 ||
                             candidate.IndexOf("\"name\"",
                                 StringComparison.OrdinalIgnoreCase) >= 0 ||
                             candidate.IndexOf("\"function\"",
+                                StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            candidate.IndexOf("\"address\"",
+                                StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            candidate.IndexOf("\"action_input\"",
+                                StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            candidate.IndexOf("\"function_call\"",
+                                StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            candidate.IndexOf("\"tool_calls\"",
                                 StringComparison.OrdinalIgnoreCase) >= 0)
-                            return candidate;
+                            candidates.Add(candidate);
                         break;
                     }
                 }
+                scanned += end - start + 1;
             }
-            return null;
+            return candidates;
         }
 
         /// <summary>
@@ -4531,16 +8642,135 @@ namespace OMNIX.Core.Tools
         /// It also accepts nested Python-style lists/dictionaries so table plans from compatible
         /// providers can still flow through the normal OMNIX whitelist and confirmation boundary.
         /// </summary>
+        // "tool=<name> k=v k=v" / "<name>: k=v, k=v" whole
+        // reply. Whitelisted name and schema-valid args
+        // only, so prose mentioning a tool with an equals
+        // sign never executes. Values reuse the native
+        // value parser (quoted strings, numbers, booleans).
+        private static ToolCall ParseKeyValueStyle(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text) ||
+                text.Length > 4 * MaxArgumentsChars)
+                return null;
+            string body = text.Trim()
+                .TrimEnd(';', ' ', '\t', '\r', '\n');
+            string name = null;
+            string rest = null;
+            var toolEq = OMNIX.Core.Util.RegexGuard.Match(
+                body,
+                @"^tool\s*=\s*([A-Za-z_][A-Za-z0-9_.:/-]*)\s+(.+)$",
+                System.Text.RegularExpressions
+                    .RegexOptions.Singleline |
+                System.Text.RegularExpressions
+                    .RegexOptions.IgnoreCase);
+            if (toolEq.Success)
+            {
+                name = toolEq.Groups[1].Value;
+                rest = toolEq.Groups[2].Value;
+            }
+            else
+            {
+                var colon = OMNIX.Core.Util.RegexGuard.Match(
+                    body,
+                    @"^([A-Za-z_][A-Za-z0-9_.:/-]*)\s*:\s+(.+)$",
+                    System.Text.RegularExpressions
+                        .RegexOptions.Singleline);
+                if (!colon.Success) return null;
+                name = colon.Groups[1].Value;
+                rest = colon.Groups[2].Value;
+            }
+            name = ToolNames.Normalize(name);
+            if (!ToolNames.IsWhitelisted(name)) return null;
+            // Pair boundaries: a bare key= at start or after
+            // whitespace/comma/semicolon. A value may hold
+            // spaces only when quoted (native parser judges
+            // the token); unquoted multi-word values stay
+            // malformed for repair, never guessed.
+            var pairStarts = OMNIX.Core.Util.RegexGuard
+                .MatchList(rest,
+                    @"(?:^|[\s,;])([A-Za-z_][A-Za-z0-9_]*)\s*=");
+            if (pairStarts.Count == 0 ||
+                pairStarts.Count > 64)
+                return null;
+            var args = new JObject();
+            try
+            {
+                for (int i = 0; i < pairStarts.Count; i++)
+                {
+                    var m = pairStarts[i];
+                    int valueStart = m.Index + m.Length;
+                    int valueEnd = i + 1 < pairStarts.Count
+                        ? pairStarts[i + 1].Index
+                        : rest.Length;
+                    string raw = rest.Substring(valueStart,
+                        valueEnd - valueStart).Trim()
+                        .TrimEnd(',', ';', ' ', '\t', '\r',
+                            '\n');
+                    if (raw.Length == 0) return null;
+                    string key = m.Groups[1].Value;
+                    if (args[key] != null) return null;
+                    args[key] = ParseNativeValue(raw);
+                }
+            }
+            catch { return null; }
+            string error;
+            // Judge the canonicalized call (aliases land in
+            // NormalizeCall) so sheetName= etc. still count.
+            var call = new ToolCall
+            {
+                Name = name,
+                ArgumentsJson = args.ToString(
+                    Formatting.None)
+            };
+            ToolCall normalized = NormalizeCall(
+                new ToolCall
+                {
+                    Name = call.Name,
+                    ArgumentsJson = call.ArgumentsJson
+                });
+            if (!ToolSchemas.ValidateArguments(name,
+                    normalized.ArgumentsJson, out error))
+                return null;
+            return call;
+        }
+
         private static ToolCall ParseFunctionStyle(string body)
         {
             if (string.IsNullOrWhiteSpace(body)) return null;
-            body = body.Trim();
-            if (body.StartsWith("[", StringComparison.Ordinal) && body.EndsWith("]", StringComparison.Ordinal))
+            body = body.Trim().TrimEnd(';', ' ', '\t', '\r', '\n');
+            // await/return/print(...) around one call is the
+            // same call wearing Python/JS invocation syntax;
+            // it previously parsed to null and leaked raw.
+            // Only a whitelisted inner call unwraps.
+            foreach (string prefix in new[]
+                     { "await ", "return " })
+                if (body.StartsWith(prefix,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    ToolCall innerCall = ParseFunctionStyle(
+                        body.Substring(prefix.Length));
+                    if (innerCall != null &&
+                        ToolNames.IsWhitelisted(
+                            ToolNames.Normalize(innerCall.Name)))
+                        return innerCall;
+                }
+            if (body.StartsWith("print(",
+                    StringComparison.OrdinalIgnoreCase) &&
+                body.EndsWith(")", StringComparison.Ordinal))
+            {
+                ToolCall printed = ParseFunctionStyle(
+                    body.Substring(6, body.Length - 7));
+                if (printed != null &&
+                    ToolNames.IsWhitelisted(
+                        ToolNames.Normalize(printed.Name)))
+                    return printed;
+            }
+            while (body.StartsWith("[", StringComparison.Ordinal) && body.EndsWith("]", StringComparison.Ordinal) && body.Length > 2)
                 body = body.Substring(1, body.Length - 2).Trim();
 
-            var match = System.Text.RegularExpressions.Regex.Match(
+            var match = OMNIX.Core.Util.RegexGuard.Match(
                 body,
-                @"^([A-Za-z_][A-Za-z0-9_.:/-]*)\s*\((.*)\)\s*$",
+                @"^([A-Za-z_][A-Za-z0-9_.:/-]*)\s*\((.*)\)\s*(?:(?:#|//)[^\n]*)?\s*$",
                 System.Text.RegularExpressions.RegexOptions.Singleline);
             if (!match.Success) return null;
 
@@ -4548,12 +8778,14 @@ namespace OMNIX.Core.Tools
             try
             {
                 string inner = match.Groups[2].Value.Trim();
+                if (inner.Length > 4 * MaxArgumentsChars)
+                    return Invalid("Malformed native arguments");
                 // write_to_cell({"sheet":...}) JSON-object argument.
                 JObject args = inner.StartsWith("{", StringComparison.Ordinal)
                     ? TryParseObject(inner) ??
                       TryParseObject(RepairJson(inner)) ??
                       ParseNativeArguments(inner)
-                    : ParseNativeArguments(inner);
+                    : ParseNativeArguments(inner, name);
                 return new ToolCall { Name = ToolNames.Normalize(name), ArgumentsJson = args.ToString(Formatting.None) };
             }
             catch
@@ -4562,38 +8794,167 @@ namespace OMNIX.Core.Tools
             }
         }
 
-        private static JObject ParseNativeArguments(string text)
+        private static JObject ParseNativeArguments(string text,
+            string toolName = null)
         {
             var obj = new JObject();
             if (string.IsNullOrWhiteSpace(text)) return obj;
-            foreach (string part in SplitTopLevel(text, ','))
+            var positional = new JArray();
+            bool anyNamed = false, anyPositional = false;
+            foreach (string part in SplitTopLevel(text, ',', ';'))
             {
                 if (string.IsNullOrWhiteSpace(part)) continue;
+                // Python **{...} kwargs unpack.
+                string trimmedPart = part.Trim();
+                if (trimmedPart.StartsWith("**",
+                        StringComparison.Ordinal))
+                {
+                    JObject unpacked = TryParseObject(
+                        trimmedPart.Substring(2).Trim()) ??
+                        TryParseObject(RepairJson(
+                            trimmedPart.Substring(2).Trim()));
+                    if (unpacked == null)
+                        throw new FormatException(
+                            "Bad ** unpack.");
+                    foreach (var prop in unpacked.Properties())
+                        obj[prop.Name] = prop.Value.DeepClone();
+                    anyNamed = true;
+                    continue;
+                }
+                // Python *["S","A1",5] / *("S","A1",5) /
+                // ("S","A1",5) positional unpack: each item
+                // is a positional argument, mapped by schema
+                // order below exactly like bare positional.
+                string unpack = trimmedPart.StartsWith("*",
+                        StringComparison.Ordinal)
+                    ? trimmedPart.Substring(1).Trim()
+                    : trimmedPart;
+                if (unpack.Length >= 2 &&
+                    ((unpack[0] == '[' &&
+                      unpack[unpack.Length - 1] == ']') ||
+                     (unpack[0] == '(' &&
+                      unpack[unpack.Length - 1] == ')')) &&
+                    (trimmedPart.StartsWith("*",
+                         StringComparison.Ordinal) ||
+                     unpack[0] == '('))
+                {
+                    string innerUnpack = unpack.Substring(1,
+                        unpack.Length - 2);
+                    foreach (string item in
+                             SplitTopLevel(innerUnpack,
+                                 ',', ';'))
+                        if (!string.IsNullOrWhiteSpace(item))
+                        {
+                            anyPositional = true;
+                            positional.Add(
+                                ParseNativeValue(item));
+                        }
+                    continue;
+                }
                 int eq = IndexOfTopLevel(part, '=');
-                if (eq <= 0) throw new FormatException("Expected named argument.");
-                string key = part.Substring(0, eq).Trim();
-                if (!System.Text.RegularExpressions.Regex.IsMatch(key, @"^[A-Za-z_][A-Za-z0-9_]*$"))
-                    throw new FormatException("Invalid argument name.");
+                // JS-object kwargs (sheet: 'S') are the same
+                // named argument; only when the left side is a
+                // bare identifier, so a positional "a:b" string
+                // or formula stays positional.
+                if (eq <= 0)
+                {
+                    int colon = IndexOfTopLevel(part, ':');
+                    if (colon > 0 &&
+                        OMNIX.Core.Util.RegexGuard.IsMatch(part.Substring(0, colon).Trim(),
+                                @"^[A-Za-z_][A-Za-z0-9_]*$"))
+                        eq = colon;
+                }
+                string key = eq > 0
+                    ? part.Substring(0, eq).Trim() : null;
+                bool named = key != null &&
+                    OMNIX.Core.Util.RegexGuard.IsMatch(
+                        key, @"^[A-Za-z_][A-Za-z0-9_]*$");
+                if (!named)
+                {
+                    // Positional function style
+                    // write_to_cell('S','A1',5): collected and
+                    // mapped by required schema order below,
+                    // exactly like positional args arrays. A
+                    // value containing '=' (value='a=b' quoted,
+                    // or a bare formula =SUM(A1)) is positional
+                    // only when the left side is not a name.
+                    anyPositional = true;
+                    positional.Add(ParseNativeValue(part));
+                    continue;
+                }
+                anyNamed = true;
                 obj[key] = ParseNativeValue(part.Substring(eq + 1));
+            }
+            if (anyPositional)
+            {
+                // Mixed positional/named stays malformed
+                // (fuzz-pinned: never guessed into a write).
+                if (anyNamed || toolName == null)
+                    throw new FormatException(
+                        "Mixed positional/named arguments.");
+                JObject mapped;
+                if (!ToolSchemas.TryMapPositional(
+                        ToolNames.Normalize(toolName),
+                        positional, out mapped))
+                    throw new FormatException(
+                        "Positional arguments do not map.");
+                return mapped;
             }
             return obj;
         }
 
-        private static JToken ParseNativeValue(string raw)
+        private static JToken ParseNativeValue(string raw, int depth = 0)
         {
+            // Recursive descent on model text: unbounded nesting
+            // ([[[...]]]) stack-overflows the Office process
+            // uncatchably and rescans quadratically. Same cap
+            // spirit as bounded JSON (64), tighter here.
+            if (depth > 32)
+                throw new FormatException("Native value too deep.");
             string value = (raw ?? "").Trim();
             if (value.Length == 0) return JValue.CreateString("");
 
+            // Python triple-quoted string: Unquote alone
+            // stripped one quote and silently wrote the
+            // doubled quotes into the cell.
+            if (value.Length >= 6 &&
+                ((value.StartsWith("'''",
+                      StringComparison.Ordinal) &&
+                  value.EndsWith("'''",
+                      StringComparison.Ordinal)) ||
+                 (value.StartsWith("\"\"\"",
+                      StringComparison.Ordinal) &&
+                  value.EndsWith("\"\"\"",
+                      StringComparison.Ordinal))))
+                return new JValue(value.Substring(3,
+                    value.Length - 6));
+            // f-string with no interpolation is a literal;
+            // with braces it is an expression, never guessed.
+            if (value.Length >= 3 &&
+                (value[0] == 'f' || value[0] == 'F') &&
+                (value[1] == '\'' || value[1] == '"') &&
+                value.IndexOf('{') < 0 &&
+                value.IndexOf('}') < 0)
+                value = value.Substring(1);
             if ((value[0] == '\'' && value[value.Length - 1] == '\'') ||
                 (value[0] == '"' && value[value.Length - 1] == '"'))
                 return new JValue(Unquote(value));
+            // Smart-quoted string (sheet=\u201CS\u201D): the
+            // same literal wearing Dari-context quotes.
+            if (value.Length >= 2 &&
+                ((value[0] == '\u201C' &&
+                  value[value.Length - 1] == '\u201D') ||
+                 (value[0] == '\u2018' &&
+                  value[value.Length - 1] == '\u2019')))
+                return new JValue(value.Substring(1,
+                    value.Length - 2));
 
             if (value[0] == '[' && value[value.Length - 1] == ']')
             {
                 var array = new JArray();
                 string inner = value.Substring(1, value.Length - 2);
-                foreach (string item in SplitTopLevel(inner, ','))
-                    if (!string.IsNullOrWhiteSpace(item)) array.Add(ParseNativeValue(item));
+                foreach (string item in SplitTopLevel(inner, ',', ';'))
+                    if (!string.IsNullOrWhiteSpace(item)) array.Add(ParseNativeValue(item, depth + 1));
                 return array;
             }
 
@@ -4601,7 +8962,7 @@ namespace OMNIX.Core.Tools
             {
                 var result = new JObject();
                 string inner = value.Substring(1, value.Length - 2);
-                foreach (string item in SplitTopLevel(inner, ','))
+                foreach (string item in SplitTopLevel(inner, ',', ';'))
                 {
                     if (string.IsNullOrWhiteSpace(item)) continue;
                     int colon = IndexOfTopLevel(item, ':');
@@ -4610,7 +8971,7 @@ namespace OMNIX.Core.Tools
                     string key = (keyRaw.StartsWith("'") || keyRaw.StartsWith("\""))
                         ? Unquote(keyRaw) : keyRaw;
                     if (string.IsNullOrWhiteSpace(key)) throw new FormatException("Invalid object key.");
-                    result[key] = ParseNativeValue(item.Substring(colon + 1));
+                    result[key] = ParseNativeValue(item.Substring(colon + 1), depth + 1);
                 }
                 return result;
             }
@@ -4621,16 +8982,46 @@ namespace OMNIX.Core.Tools
                 string.Equals(value, "none", StringComparison.OrdinalIgnoreCase))
                 return JValue.CreateNull();
 
+            // Bare Dari/Arabic-Indic digits (value=\u06DB\u06DB)
+            // are the same number, like RepairJson outside
+            // strings; a quoted digit string stays literal.
+            string numeric = LatinDigits(value);
+            // Digit-group underscores (value=1_000) are the
+            // same number RepairJson already accepts in
+            // JSON; only between digits, never a guess.
+            if (numeric.IndexOf('_') >= 0 &&
+                OMNIX.Core.Util.RegexGuard.IsMatch(numeric,
+                    @"^[+-]?[0-9](?:_?[0-9])*(?:\.[0-9](?:_?[0-9])*)?(?:[eE][+-]?[0-9]+)?$"))
+                numeric = numeric.Replace("_", "");
             long integer;
-            if (long.TryParse(value, System.Globalization.NumberStyles.Integer,
+            if (long.TryParse(numeric, System.Globalization.NumberStyles.Integer,
                 System.Globalization.CultureInfo.InvariantCulture, out integer))
                 return new JValue(integer);
 
             double number;
-            if (double.TryParse(value, System.Globalization.NumberStyles.Float,
+            if (double.TryParse(numeric, System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture, out number) &&
                 !double.IsNaN(number) && !double.IsInfinity(number))
                 return new JValue(number);
+
+            // Bare identifier value (sheet=Sheet1,
+            // address=A1): the unquoted literal weak models
+            // emit. Letters/digits/_/- only, first char a
+            // letter or _; expressions (A1+B2), non-finite
+            // words and undefined stay malformed for repair.
+            if (!IsNonFiniteWord(value) &&
+                !string.Equals(value, "undefined",
+                    StringComparison.OrdinalIgnoreCase) &&
+                value.Length > 0 &&
+                (char.IsLetter(value[0]) || value[0] == '_'))
+            {
+                bool identifier = true;
+                foreach (char c in value)
+                    if (!char.IsLetterOrDigit(c) &&
+                        c != '_' && c != '-')
+                    { identifier = false; break; }
+                if (identifier) return new JValue(value);
+            }
 
             throw new FormatException("Unsupported native literal.");
         }
@@ -4683,12 +9074,13 @@ namespace OMNIX.Core.Tools
             return sb.ToString();
         }
 
-        private static List<string> SplitTopLevel(string text, char separator)
+        private static List<string> SplitTopLevel(string text,
+            params char[] separators)
         {
             var result = new List<string>();
             if (text == null) return result;
             int depth = 0, start = 0;
-            char quote = '\0';
+            char quote = '\0', quoteClose = '\0';
             bool escape = false;
             for (int i = 0; i < text.Length; i++)
             {
@@ -4696,14 +9088,24 @@ namespace OMNIX.Core.Tools
                 if (quote != '\0')
                 {
                     if (escape) { escape = false; continue; }
-                    if (ch == '\\') { escape = true; continue; }
-                    if (ch == quote) quote = '\0';
+                    if (ch == '\\' &&
+                        (quote == '"' || quote == '\''))
+                    { escape = true; continue; }
+                    if (ch == quoteClose) quote = '\0';
                     continue;
                 }
-                if (ch == '\'' || ch == '"') { quote = ch; continue; }
+                if (ch == '\'' || ch == '"' ||
+                    ch == '\u2018' || ch == '\u201C')
+                {
+                    quote = ch;
+                    quoteClose = ch == '\u2018' ? '\u2019'
+                        : ch == '\u201C' ? '\u201D' : ch;
+                    continue;
+                }
                 if (ch == '[' || ch == '{' || ch == '(') depth++;
                 else if (ch == ']' || ch == '}' || ch == ')') depth--;
-                else if (ch == separator && depth == 0)
+                else if (depth == 0 &&
+                         Array.IndexOf(separators, ch) >= 0)
                 {
                     result.Add(text.Substring(start, i - start));
                     start = i + 1;
@@ -4719,7 +9121,7 @@ namespace OMNIX.Core.Tools
         {
             if (text == null) return -1;
             int depth = 0;
-            char quote = '\0';
+            char quote = '\0', quoteClose = '\0';
             bool escape = false;
             for (int i = 0; i < text.Length; i++)
             {
@@ -4727,11 +9129,20 @@ namespace OMNIX.Core.Tools
                 if (quote != '\0')
                 {
                     if (escape) { escape = false; continue; }
-                    if (ch == '\\') { escape = true; continue; }
-                    if (ch == quote) quote = '\0';
+                    if (ch == '\\' &&
+                        (quote == '"' || quote == '\''))
+                    { escape = true; continue; }
+                    if (ch == quoteClose) quote = '\0';
                     continue;
                 }
-                if (ch == '\'' || ch == '"') { quote = ch; continue; }
+                if (ch == '\'' || ch == '"' ||
+                    ch == '\u2018' || ch == '\u201C')
+                {
+                    quote = ch;
+                    quoteClose = ch == '\u2018' ? '\u2019'
+                        : ch == '\u201C' ? '\u201D' : ch;
+                    continue;
+                }
                 if (ch == '[' || ch == '{' || ch == '(') depth++;
                 else if (ch == ']' || ch == '}' || ch == ')') depth--;
                 else if (ch == target && depth == 0) return i;

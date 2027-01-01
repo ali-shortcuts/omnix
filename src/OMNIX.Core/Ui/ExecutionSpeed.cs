@@ -11,10 +11,11 @@ namespace OMNIX.Core.Ui
     /// </summary>
     public static class ExecutionSpeed
     {
-        // Per-stage visual pace only (not model speed). Old Normal
-        // 800ms × 109 stages = ~87s of pure waiting. New: Instant 0,
-        // Fast 100, Normal 250 (visible live build), Slow 700
-        // (teaching). Labels say build speed in UI tooltip.
+        // Visual pace preset only (not model speed): Instant 0,
+        // Fast 100, Normal 250, Slow 700 (teaching). The preset
+        // is spent from a per-request total budget
+        // (VisualLoop.MaxTotalPaceMsPerRequest), never multiplied
+        // by stage count. Labels say build speed in UI tooltip.
         public const int SlowMs = 700;
         public const int NormalMs = 250;
         public const int FastMs = 100;

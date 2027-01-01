@@ -472,8 +472,14 @@ internal static class LaneInstallerTests
                 "Local", null) == @"C:\Users\Ali\AppData\Local",
             "bughunt-install: empty LocalAppData falls back to user profile");
         check(OmnixDataPaths.ResolveAppData(null, @"D:\Profiles\Ali\AppData\Local",
-                null, "Local", null) == @"D:\Profiles\Ali\AppData\Local",
-            "bughunt-install: env LocalAppData used when special folder empty");
+                null, "Local", null) == @"D:\Profiles\Ali\AppData\Local" &&
+              // That env-fallback tree must also be swept/probed
+              // by uninstall, or DPAPI settings survive there.
+              installer.Contains("EnvDir := ExpandConstant('{%LOCALAPPDATA}');") &&
+              installer.Contains("EnvDir := ExpandConstant('{%APPDATA}');") &&
+              installer.Contains("LOCALAPPDATA-environment OMNIX remains") &&
+              installer.Contains("APPDATA-environment OMNIX remains"),
+            "bughunt-install: env LocalAppData used when special folder empty + swept on uninstall");
         check(OmnixDataPaths.ResolveAppData("relative\\path", "",
                 @"C:\Users\Ali", "Roaming", null) ==
                 @"C:\Users\Ali\AppData\Roaming",
@@ -487,8 +493,28 @@ internal static class LaneInstallerTests
               !OmnixDataPaths.IsRooted("OMNIX\\logs") &&
               !OmnixDataPaths.IsRooted(""),
             "bughunt-install: rooted-path predicate (drive/UNC vs relative)");
+        // Lane office: apostrophe-safe helper interpolation,
+        // shortcut-sweep failure is residue, update stamp never
+        // relative, Word/PowerPoint follow-along lands on the
+        // actual target (parsed index, shape selection).
+        string updateView = Read(root,
+            "src/OMNIX.Core/Ui/Views/WorkspaceView.Update.cs");
+        string wordAdapter = Read(root,
+            "src/OMNIX.Core/Context/WordHostAdapter.cs");
+        string pptAdapter = Read(root,
+            "src/OMNIX.Core/Context/PowerPointHostAdapter.cs");
         check(Path.IsPathRooted(Logger.BaseDir) &&
-              Path.IsPathRooted(BugMonitor.LogsDir),
-            "bughunt-install: logger/bug-monitor dirs are absolute");
+              Path.IsPathRooted(BugMonitor.LogsDir) &&
+              installer.Contains("function PsSingleQuoted") &&
+              installer.Contains("PsSingleQuoted(ExpandConstant('{userdesktop}'))") &&
+              installer.Contains("Desktop/Start Menu shortcut sweep exit=") &&
+              updateView.Contains("OmnixDataPaths.LocalOmnixDir") &&
+              !updateView.Contains("SpecialFolder.LocalApplicationData") &&
+              wordAdapter.Contains("review.accept_one") &&
+              wordAdapter.Contains("comment.delete_one") &&
+              !wordAdapter.Contains("(int)target[\"paragraph\"]") &&
+              pptAdapter.Contains("SelectRevealShape") &&
+              pptAdapter.Contains("capability == \"slide.add\""),
+            "bughunt-install: logger/bug-monitor dirs are absolute + lane-office residue/follow-along pins");
     }
 }

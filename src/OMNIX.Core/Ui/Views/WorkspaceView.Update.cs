@@ -45,10 +45,15 @@ namespace OMNIX.Core.Ui
 
         private static string UpdateCheckStampPath()
         {
+            // OmnixDataPaths, never GetFolderPath directly: an
+            // empty LocalApplicationData (broken/redirected
+            // profile) made this RELATIVE, so the stamp was
+            // created as OMNIX\update-last-check.txt under
+            // Office's working directory -- split throttle state
+            // and residue no uninstall sweep knows about.
             return Path.Combine(
-                Environment.GetFolderPath(
-                    Environment.SpecialFolder.LocalApplicationData),
-                "OMNIX", "update-last-check.txt");
+                OmnixDataPaths.LocalOmnixDir,
+                "update-last-check.txt");
         }
 
         private static DateTime LastUpdateCheckUtc()
@@ -579,7 +584,12 @@ namespace OMNIX.Core.Ui
                                         .CultureInfo.InvariantCulture));
                     if (text == lastShownProgress) return;
                     lastShownProgress = text;
-                    Dispatcher.BeginInvoke(new Action(() =>
+                    // Background: per-chunk progress posts
+                    // must not preempt Input (cycle13).
+                    Dispatcher.BeginInvoke(
+                        System.Windows.Threading
+                            .DispatcherPriority.Background,
+                        new Action(() =>
                     {
                         if (!_updateDownloading ||
                             generation != _updateGeneration) return;

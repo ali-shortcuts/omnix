@@ -132,8 +132,8 @@ internal static class BughuntUi1437Tests
 
         // ui1307 added the 369th localization key but left the
         // traceability doc claiming 362: docs-counts gate red.
-        check(Has(trace, "410 keys") && !Has(trace, "362 keys"),
-            "ui1437: traceability doc counts 410 keys");
+        check(Has(trace, "412 keys") && !Has(trace, "362 keys"),
+            "ui1437: traceability doc counts 412 keys");
 
         // The harness-preflight link-pattern needle still named
         // the pre-balanced-paren pattern, so the gate failed on
