@@ -1450,7 +1450,7 @@ class WorkspaceStartupRegression {
             var list=(List<IProviderAdapter>)typeof(ProviderRegistry).GetField("_providers",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(registry);
             list.Clear(); list.Add(provider);
             var gateway=new OMNIX.Core.AiGateway.AiGateway(registry);
-            var runner=typeof(WorkspaceController).Assembly.GetType("OMNIX.Core.Ui.OfficeUi").GetMethod("RunAsync",BindingFlags.Public|BindingFlags.Static);
+            var runner=typeof(WorkspaceController).Assembly.GetType("OMNIX.Core.Ui.OfficeUi").GetMethod("RunAsync",BindingFlags.Public|BindingFlags.Static,null,new[]{typeof(Dispatcher),typeof(Func<Task>)},null);
             Func<Task> work=async ()=> {
                 await gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Hello"}},new FakeHost(),part=>{},new ToolExecutor(),CancellationToken.None);
                 Check(Thread.CurrentThread.ManagedThreadId==owner,"Gateway continuation left Office STA");
@@ -1492,7 +1492,7 @@ class WorkspaceStartupRegression {
         SynchronizationContext.SetSynchronizationContext(null);
         int owner=Thread.CurrentThread.ManagedThreadId;
         var bubble=new ChatBubble(new ChatTurn {Role=ChatRole.Assistant,Text="test"});
-        var runner=typeof(WorkspaceController).Assembly.GetType("OMNIX.Core.Ui.OfficeUi").GetMethod("RunAsync",BindingFlags.Public|BindingFlags.Static);
+        var runner=typeof(WorkspaceController).Assembly.GetType("OMNIX.Core.Ui.OfficeUi").GetMethod("RunAsync",BindingFlags.Public|BindingFlags.Static,null,new[]{typeof(Dispatcher),typeof(Func<Task>)},null);
         foreach(bool fail in new[]{false,true}) {
             bool caught=false,finalized=false;
             Func<Task> work=async ()=> {
