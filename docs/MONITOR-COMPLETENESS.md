@@ -179,6 +179,25 @@ cover the embedded payload (`knowledge/**`, `skills/**`,
 test-harness inclusion ratchet — previously run by no workflow —
 join the database-tests gates job.
 
+Cycle13 speed/monitor/CI lane: header design (title,
+header, totals style, summary styling) batches across
+sheets in `ds-hdr-batch` format_range stages instead of
+one stage per sheet (shop 42 -> 38 stages, fuel_station
+73 -> 66; ranges items name their sheet, preview/apply
+honour the per-item sheet and validate every item on
+its own sheet before the first write, single-sheet
+specs keep the original stage). The stage journal
+detail now names exact `sheet!address` targets for
+`ranges` and `cells` batches too, not only capability
+`items`. Chat bubble streaming/result/citation/journal
+posts, transcript theme re-render, model-probe
+callbacks and update-download progress queue at
+Background dispatcher priority, below Input (cycle12
+covered activity/provider only). CI-predict: a test
+now fails if any `build/check-*.py` gate is not wired
+into database-tests, so an orphan gate cannot recur
+silently; this cycle adds no workflow changes.
+
 ## Known limits (honest)
 
 - `runtime-events.jsonl` still replaces a >65,536-char line with an

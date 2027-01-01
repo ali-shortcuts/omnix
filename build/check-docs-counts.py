@@ -20,7 +20,7 @@ claims (Latin and Persian digits):
   LaneCoverageTests does (engine/extensions/media descriptors plus
   the host-implicit Excel/Word/PowerPoint catalogs), per host, plus
   the high-risk/confirm-in-Edit subset from Tools.cs;
-- corpus records: counted from knowledge/excel-training-corpus.jsonl;
+- corpus records: counted from knowledge/corpus/excel-training-corpus.part*.jsonl;
 - trainer exercises / exercise modes: not statically derivable, so
   every claim must be one single value across all docs (a stale
   second copy fails instead of blending in);
@@ -64,8 +64,10 @@ def actual_keys():
 
 
 def actual_corpus():
-    path = ROOT / "knowledge/excel-training-corpus.jsonl"
-    return sum(1 for line in path.read_text(encoding="utf-8").splitlines()
+    parts = sorted((ROOT / "knowledge/corpus").glob(
+        "excel-training-corpus.part*.jsonl"))
+    return sum(1 for part in parts
+               for line in part.read_text(encoding="utf-8").splitlines()
                if line.strip())
 
 

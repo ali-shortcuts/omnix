@@ -50,10 +50,10 @@ competitor gaps (tracked-changes review list, per-app standing
 instructions, @skill), coverage guard, Office compatibility, price
 snapshot (نرخ ثابت هر فروش — past sales frozen), db/skill, provider/
 security, UI and installer lanes integrated onto the reconciled v0.2
-base. Registry **338 capabilities** (Excel 163 / Word 96 / PowerPoint 79,
+base. Registry **340 capabilities** (Excel 163 / Word 98 / PowerPoint 79,
 zero duplicates; `review.accept_one`/`review.reject_one` exist once, with
 the identity-key guard and pane review list); pure-logic
-suite **89,680 passed, 0 failed**; localization **412 keys fa+en**.
+suite **90,492 passed, 0 failed**; localization **412 keys fa+en**.
 ExcelAnalysis planner is library-only (adapter to capability JSON tested;
 no model/UI entry point yet). Real Windows/Office behaviour remains
 **UNPROVEN**.
@@ -67,8 +67,8 @@ typed schema, whitelist now 27 tools) and privacy evidence binding from
 `TimestampUtc` + `CoreEvidenceBinding` source/Core hash; final gate
 passes `-PrivacyReport` to the binding guard, which now accepts and
 validates it — schema/freshness ≤72h/source/Core — fail-closed).
-Capability registry (338); localization 412 keys;
-pure-logic suite **89,680 passed, 0 failed**.
+Capability registry (340); localization 412 keys;
+pure-logic suite **90,492 passed, 0 failed**.
 Real Windows/Office search behaviour remains **UNPROVEN** (#53).
 
 Legend: DONE = in code + tested · PARTIAL = works with stated limits ·
@@ -88,7 +88,7 @@ UNPROVEN = needs real Windows/Office.
 | 10 | Testing, logging, detection | DONE / UNPROVEN | Redacted structured `errors.jsonl`, rotation 5MB×3, registry/file detection (no shell), About System card, diagnostic export. Fixes: handlers registered first in all hosts, self-check hints in selected language, VSTO v4 fallback, App Paths file-exists, HKCU LoadBehavior precedence. Hardening: DispatcherUnhandledException captured in all hosts (fatal/repeat-loop policy), export redaction strips URLs to scheme only (incl. old log lines), log writer never throws (disk-full/locked/rotation-race tested). |
 | 11 | Competitor patterns | DONE/PARTIAL | `COMPETITOR-RESEARCH.md` sourced + status table. Ask/Plan/Edit (Plan default). **Hardening round:** undo journal (every applied write, before-snapshot where feasible, DPAPI-persisted, caps) + per-change accept/reject (Reject reverts that change only; no snapshot ⇒ disabled with reason); citations + target preview-diff generalized to general/capability writes; `=OMNIX()` researched and **decided against for now** with evidence + future design (`COMPETITOR-RESEARCH.md` §11.1). Real-Office revert behaviour UNPROVEN. |
 | 12 | Live test | DONE (docs/CI) / UNPROVEN | `LIVE-TEST-PLAN.md` honest ladder (Wine/QEMU/licensing), `windows-smoke.yml`, 5-prompt real-machine doc. |
-| 13 | Full Office access, screenshot/vision | DONE / UNPROVEN | 338 capabilities verified in registry (Excel 163/Word 96/PPT 79, zero dupes/orphans): pictures, pivots, charts, sparklines, transitions, sections, styles. Final capture + vision routing (override>flag>table>unknown=no-vision) + structural fallback with fa/en disclosure; budgets 3 captures/2 repairs enforced. Clipboard preserved around Excel/Word capture (snapshot/restore all formats, empty→clear, locked/unrestorable/oversized→skip to structural; pure decision tested). Structural adapter exposes real metrics per host (Excel widths/heights/merged/print-area/chart series, Word paragraph/table, PPT shape bounds/overflow/font). Real-Office capture/clipboard behaviour UNPROVEN. |
+| 13 | Full Office access, screenshot/vision | DONE / UNPROVEN | 340 capabilities verified in registry (Excel 163/Word 98/PPT 79, zero dupes/orphans): pictures, pivots, charts, sparklines, transitions, sections, styles. Final capture + vision routing (override>flag>table>unknown=no-vision) + structural fallback with fa/en disclosure; budgets 3 captures/2 repairs enforced. Clipboard preserved around Excel/Word capture (snapshot/restore all formats, empty→clear, locked/unrestorable/oversized→skip to structural; pure decision tested). Structural adapter exposes real metrics per host (Excel widths/heights/merged/print-area/chart series, Word paragraph/table, PPT shape bounds/overflow/font). Real-Office capture/clipboard behaviour UNPROVEN. |
 | 14 | Skills background, load_skill gate | DONE / UNPROVEN | 5 native packs, model-only (status leak fixed), ≤2600-char slice examples-first, mandatory gate + auto-load (2 rejections/gateway pre-load), Afghan requires afghan-business, small edits exempt, user-extensible folder, forbidden lists in all packs. |
 | 15 | Design system details | DONE / UNPROVEN | Alignment rules, palette contrast recomputed ≥4.5:1, borders, tab colours. Builder applies widths/RTL/print/footer/font plus subtitle row (split heading, Jalali/Gregorian date) and notes row from design object (hostile design re-validated). Word/PPT writers consume design constants (Word 22/16/11 plan + table shading/banding/repeat; PPT 32/20 plan, 18pt floor, accent bar/table). Remaining: totals medium border, Word footer field, sheet protection. |
 | 16 | Formula precision, examples honesty | DONE | Guarded arithmetic, unit-aware formats (فیصدی→%, گرام decimals, افغانی label), `AFGHAN-EXAMPLES.md` honest (zero downloadable Afghan templates; synthetic corpus counts updated to measured values). |

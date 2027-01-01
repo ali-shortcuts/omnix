@@ -9,7 +9,7 @@ After: **216** (92 Excel, 69 Word, 55 PowerPoint); subsequent Excel,
 Word (incl. `document.template_letter`/`document.template_minutes`/
 `document.template_cv`/`document.template_inquiry`/`document.template_proposal`/`document.template_certificate`/`document.template_contract`), PowerPoint and competitor lanes
 (`review.accept_one`/`review.reject_one`) brought the registry to:
-**338** (163 Excel, 96 Word, 79 PowerPoint), with 412 localization keys fa+en.
+**340** (163 Excel, 98 Word, 79 PowerPoint), with 412 localization keys fa+en.
 Counts are registry descriptors only;
 the separate bounded read tools, Vision captures, `create_data_table`, `write_to_cell`,
 `insert_formula`, `format_range`, `rewrite_selected_text`, `insert_slide`,
@@ -76,7 +76,7 @@ read-only capability (reads go through the bounded read tools).
 | What-if / analysis | Partial | `goal_seek` | No Solver (add-in), no scenarios, no data tables (What-If), no forecast/analysis toolpak |
 | Calculation | Partial | `workbook.calculate_full`, `worksheet.calculate`, `calc.mode` (manual preview warns formulas go stale) | No iterative-calc settings, no formula auditing (precedents/dependents) |
 
-## Word (96)
+## Word (98)
 
 | Area | Status | Covered | Partial / missing |
 |---|---|---|---|
@@ -95,7 +95,7 @@ read-only capability (reads go through the bounded read tools).
 | Page setup | Covered | `page.orientation/margins/columns/size/first_page_different/odd_even_headers/numbers` | No paper-source, gutter, line numbering, watermark |
 | Lists / numbering | Partial | `selection.bullets/numbering` | No multilevel list definition, no numbering restart/continue control, no list style creation |
 | Content controls | Partial | `content_control.add/delete/set_text` (single unambiguous title/tag match, read-back) | No dropdown item lists, no data binding (custom XML excluded) |
-| Document lifecycle / templates | Partial | `document.template_letter` (Afghan مکتوب رسمی / English letter, appended, placeholders never invented, journal-reversible), `document.template_minutes` (صورت‌جلسه / English minutes, فیصله‌ها with مسئول+مهلت), `document.template_cv` (خلص سوانح / English CV from the user's real details only, missing name/contact placeholders), `document.template_inquiry` (استعلام/استعلام قیمت with questions/items/reply-by deadline, placeholders never invented), `document.template_proposal` (پیشنهاد منظوری with justification and منظوری مقام block, cost only if user supplied), `document.template_certificate` (تقدیرنامه/تصدیق‌نامه with recipient/title/achievement, serial and achievement never invented), `document.template_contract` (قرارداد/توافق‌نامه with both parties, subject, amount, duration and witnesses, parties/amount/clauses never invented), `document.template_petition` (عریضه with petitioner details and اجراات space, subject and request never invented), `document.template_introduction` (معرفی‌نامه with purpose and validity window, purpose never invented), `document.template_leave` (درخواست رخصتی with type/dates/days/reason/substitute, reason never invented, end never before start), `document.template_invitation` (دعوت‌نامه/بلنلیک with host/guest/event/date/place/RSVP, event never invented), `document.template_notice` (اطلاعیه/اعلان with title/body/audience/effective+expiry dates, title/body never invented), `document.template_resignation` (استعفانامه with employee/reason/last working day/handover, reason never invented), `document.template_job_application` (درخواست وظیفه/عریضه استخدام with position/applicant/education/deadline/attachments, بست never invented), `document.template_commitment` (تعهدنامه with person/commitments/validity/witnesses, commitments never invented, no invented penalty clause), `selection.direction` (fa RTL/en LTR reading order + proofing + complex-script font), `footnote.delete/endnote.delete` | No open/save/close, no document properties, no protection (restrict editing) yet |
+| Document lifecycle / templates | Partial | `document.template_letter` (Afghan مکتوب رسمی / English letter, appended, placeholders never invented, journal-reversible), `document.template_minutes` (صورت‌جلسه / English minutes, فیصله‌ها with مسئول+مهلت), `document.template_cv` (خلص سوانح / English CV from the user's real details only, missing name/contact placeholders), `document.template_inquiry` (استعلام/استعلام قیمت with questions/items/reply-by deadline, placeholders never invented), `document.template_proposal` (پیشنهاد منظوری with justification and منظوری مقام block, cost only if user supplied), `document.template_certificate` (تقدیرنامه/تصدیق‌نامه with recipient/title/achievement, serial and achievement never invented), `document.template_contract` (قرارداد/توافق‌نامه with both parties, subject, amount, duration and witnesses, parties/amount/clauses never invented), `document.template_petition` (عریضه with petitioner details and اجراات space, subject and request never invented), `document.template_introduction` (معرفی‌نامه with purpose and validity window, purpose never invented), `document.template_leave` (درخواست رخصتی with type/dates/days/reason/substitute, reason never invented, end never before start), `document.template_invitation` (دعوت‌نامه/بلنلیک with host/guest/event/date/place/RSVP, event never invented), `document.template_notice` (اطلاعیه/اعلان with title/body/audience/effective+expiry dates, title/body never invented), `document.template_resignation` (استعفانامه with employee/reason/last working day/handover, reason never invented), `document.template_job_application` (درخواست وظیفه/عریضه استخدام with position/applicant/education/deadline/attachments, بست never invented), `document.template_commitment` (تعهدنامه with person/commitments/validity/witnesses, commitments never invented, no invented penalty clause), `document.template_receipt` (رسید پول with amount/currency/purpose/payer/receiver, مبلغ به عدد و حروف equal, amount/currency/purpose never invented), `document.template_guarantee` (ضمانت‌نامه with guarantor/person/obligation/validity/witnesses, obligation never invented, no added liability), `selection.direction` (fa RTL/en LTR reading order + proofing + complex-script font), `footnote.delete/endnote.delete` | No open/save/close, no document properties, no protection (restrict editing) yet |
 
 ## PowerPoint (79)
 
@@ -230,7 +230,7 @@ unproven until real Windows/Office testing.
 ## Registry guard and preview/confirm/read-back classes
 
 `tests/OMNIX.DatabaseTests/LaneCoverageTests.cs` pins this audit so it cannot
-silently drift: registry counts (338 = 163/96/79), no duplicate descriptor or
+silently drift: registry counts (340 = 163/98/79), no duplicate descriptor or
 dispatch case, registry == dispatch per host (no advertised-unimplemented and
 no implemented-unregistered capability; the one non-dotted id is Excel
 `goal_seek`), Prepare **and** Apply fail closed on unregistered ids in every
@@ -250,14 +250,14 @@ in this doc, and no doc advertises an unregistered capability.
   revision list, `paragraph.write` guard).
 - **Confirm class.** `execute_office_capability` is a write tool: blocked in
   Ask, confirmed in Plan, and in Edit the high-risk subset still confirms —
-  150 of 338 host entries (keys 412 fa+en), including every
-  delete/protect/clear/remove/reject capability. The other 188 are routine
+  150 of 340 host entries (keys 412 fa+en), including every
+  delete/protect/clear/remove/reject capability. The other 190 are routine
   in Edit only.
 - **Read-back class.** 21 host entries verify their own result and fail
   loudly instead of claiming success: the 14 media capabilities plus Excel
   `sheet.heading`, `page.setup` (per-property PageSetup guard), Word `paragraph.write` and `table.cell_text`, and
   PowerPoint `shape.text`, `table.cell_text`, `notes.set`. The remaining
-  317 have no in-Apply read-back; success means the COM call did not throw,
+  319 have no in-Apply read-back; success means the COM call did not throw,
   and the model is instructed to read the affected area back afterwards.
   This is a known honesty limit, not proof of effect on real Office.
 
@@ -266,8 +266,8 @@ in this doc, and no doc advertises an unregistered capability.
 `src/OMNIX.Core/Context/OfficeRibbonMap.cs` maps every core tab, group and
 principal control of the three hosts (165 entries: 59 Excel, 55 Word,
 51 PowerPoint; see `docs/OFFICE-MAP.md`, generated from the registry) with
-the properties/options each control sets and its wiring. All 338
-capabilities (163/96/79) are wired to a mapped control — no map entry is an
+the properties/options each control sets and its wiring. All 340
+capabilities (163/98/79) are wired to a mapped control — no map entry is an
 extra power, and controls without wiring stay labelled not-implemented or
 excluded. In tool-calling, `list_office_capabilities` now prints each
 capability's exact Ribbon location and matches tab/group/control names, and

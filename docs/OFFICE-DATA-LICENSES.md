@@ -15,7 +15,7 @@ facts are stored; Microsoft prose is not copied into the product.
 
 ## Honest counts
 
-- Native OMNIX Office capabilities: **338** (Excel 163, Word 96, PowerPoint 79).
+- Native OMNIX Office capabilities: **340** (Excel 163, Word 98, PowerPoint 79).
 - Composition primitives: **134** (34 core + 100 expanded domain digits).
 - Compositional operations: **13,965** = 133 entity primitives x 105
   workflows (triple wave: 30 -> 105 distinct workflows, 3.5x the previous
@@ -23,12 +23,12 @@ facts are stored; Microsoft prose is not copied into the product.
   a staged plan; **13,298 canonical operations** after deduping operation
   ids that build the same effective entity set (667 named duplicates).
   Counted separately from native capabilities; together >10x the native
-  338 operation surface.
+  340 operation surface.
 - Bundled skill packs: **165** (5 core + 160 domain/technique packs).
 - Training/knowledge corpus: **21,022 records** in
   `knowledge/excel-training-corpus.jsonl`, embedded in the program and
   searched by `search_office_reference` (521 functions, 126 formula
-  recipes, 183 Word/PowerPoint/Excel techniques, 338 capabilities,
+  recipes, 183 Word/PowerPoint/Excel techniques, 340 capabilities,
   134 primitives, 139 Dari lexicon, 165 skill-routing, 65 template
   entities, provinces/months/formats/tools), about 27.52 MB, SHA-256 in
   `docs/CAPABILITY-10X.md`. Every record sourced with expected

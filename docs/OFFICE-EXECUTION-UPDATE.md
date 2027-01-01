@@ -80,8 +80,8 @@ Settings has one simplified model flow for preset and Custom
 
 OMNIX now exposes a queryable, host-specific Object Model capability catalog through
 `list_office_capabilities` and a single validated mutation boundary
-`execute_office_capability`. The catalog now contains **338 implemented operations**:
-**163 Excel**, **96 Word**, and **79 PowerPoint** (including picture insertion in all
+`execute_office_capability`. The catalog now contains **340 implemented operations**:
+**163 Excel**, **98 Word**, and **79 PowerPoint** (including picture insertion in all
 three hosts, Excel pivot tables/sparklines/paper setup, Word/PowerPoint native charts,
 Word style creation, and PowerPoint sections/transitions; see
 `docs/CAPABILITY-COVERAGE.md`), in addition to the existing bounded read,

@@ -75,7 +75,7 @@ primitive, every primitive for `full_business` and for the new
 catalogue, and the employee/gov_employee sheet-collision pair in both
 orders.
 
-13,965 compositional operations is >10x the 338 native capability
+13,965 compositional operations is >10x the 340 native capability
 surface. Each operation id (`<primitive>.<workflow>`) compiles to a
 staged plan executed by the existing preview/confirm/live-build/verify
 path. Operations are not counted as native COM capabilities.

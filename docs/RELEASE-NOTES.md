@@ -10,7 +10,7 @@
 > progress shows the real sheet/cell/tool on Excel itself, long
 > prompts are handled as files, and a one-line PowerShell install
 > (`install.ps1`) verifies SHA-256 before running the installer.
-> Automated tests (89,680) pass locally; a full green Windows CI run
+> Automated tests (90,492) pass locally; a full green Windows CI run
 > for this build and real desktop Excel/Word/PowerPoint validation of
 > v0.4 are still pending — v0.4 is **not yet proven on real Excel**,
 > tracked in issue #53.
@@ -27,7 +27,7 @@
 - **پرامپت بلند و نصب یک‌خطی:** پرامپت بلند خودکار فایل متنی می‌شود و
   نصب با یک دستور PowerShell با بررسی SHA-256 انجام می‌شود؛ به‌روزرسانی
   بعدی از داخل خود OMNIX است.
-- تست خودکار (۸۹٬۶۸۰ تست) محلی سبز است؛ CI کامل ویندوز و آزمایش v0.4
+- تست خودکار (۹۰٬۴۹۲ تست) محلی سبز است؛ CI کامل ویندوز و آزمایش v0.4
   روی Excel واقعی هنوز انجام نشده و v0.4 روی Excel واقعی اثبات نشده است.
 
 ## English — v0.4
@@ -43,7 +43,7 @@
 - **Long prompts and one-line install:** long prompts are converted
   to a text file automatically, and the one-line PowerShell install
   verifies SHA-256 before running; later updates happen inside OMNIX.
-- Automated tests (89,680) pass locally; full Windows CI and testing
+- Automated tests (90,492) pass locally; full Windows CI and testing
   v0.4 on real Excel are still pending — v0.4 is not yet proven on
   real Excel.
 
@@ -61,7 +61,7 @@
 > and ribbon), the chat shows only elapsed seconds (no thinking box),
 > the installer is English-only, and the bug monitor captures the full
 > prompt/response with expected versus actual (keys redacted).
-> Automated tests (89,680) and the full Windows CI run are green for
+> Automated tests (90,492) and the full Windows CI run are green for
 > this build; real desktop Excel/Word/PowerPoint validation of v0.3 is
 > the next step, tracked in issue #53.
 
@@ -80,7 +80,7 @@
   هیچ‌چیز ساخته‌شده حساب نمی‌شود مگر در Excel بررسی شده باشد.
 - **نصاب فقط انگلیسی** و **مانیتور باگ کامل:** پرامپت و پاسخ کامل،
   مورد انتظار در برابر واقعی، و کلیدها پنهان‌شده ثبت می‌شود.
-- تست خودکار (۸۹٬۶۸۰ تست) و CI کامل ویندوز سبز است؛ آزمایش v0.3 روی
+- تست خودکار (۹۰٬۴۹۲ تست) و CI کامل ویندوز سبز است؛ آزمایش v0.3 روی
   Excel واقعی قدم بعدی است.
 
 ## English — v0.3
@@ -99,7 +99,7 @@
   nothing counts as built unless verified in Excel.
 - **English-only installer** and a **complete bug monitor:** full
   prompt/response, expected versus actual, keys redacted.
-- Automated tests (89,680) and full Windows CI are green; testing
+- Automated tests (90,492) and full Windows CI are green; testing
   v0.3 on real Excel is the next step.
 
 ---
@@ -134,7 +134,7 @@ OMNIX یک افزونهٔ هوش مصنوعی برای Microsoft Word، Excel و
 - **اسکیل ترکیبی:** ۱۳۴ قطعهٔ پایه مثل رقم‌های صفر تا نه؛ دیتابیس
   ناشناخته از ترکیب قطعه‌ها ساخته می‌شود (کرایهٔ موتر، خیاطی، هوتل…).
 - **لغت‌نامهٔ دری:** ۱۳۹ سرستون درست افغانی؛ کلمات غلط رد می‌شوند.
-- **۳۳۸ قابلیت Office** (Excel ‏۱۶۳، Word ‏۹۶، PowerPoint ‏۷۹) با
+- **۳۴۰ قابلیت Office** (Excel ‏۱۶۳، Word ‏۹۸، PowerPoint ‏۷۹) با
   پیش‌نمایش، تأیید، قبول/رد هر تغییر و دفتر برگشت. ۶۹ قابلیت تازهٔ
   Excel دو زبانه‌اند (توضیح و پیش‌نمایش فارسی/انگلیسی).
 - **فهرست بررسی تغییرات Word** در پنل: قبول/رد هر بازبینی یکی‌یکی
@@ -159,7 +159,7 @@ OMNIX یک افزونهٔ هوش مصنوعی برای Microsoft Word، Excel و
 
 ### صادقانه بدانید
 - رفتار واقعی داخل Windows/Office هنوز روی کامپیوتر واقعی آزمایش نهایی
-  نشده است؛ تست خودکار (۸۹٬۶۸۰ تست) و بیلد ویندوز در CI انجام شده، اما
+  نشده است؛ تست خودکار (۹۰٬۴۹۲ تست) و بیلد ویندوز در CI انجام شده، اما
   آزمایش پنج دستور روی Office واقعی قدم بعدی است.
 - نرخ‌ها و اعداد رسمی دولتی که از منبع مطمئن ثابت نشده، ساخته نشده‌اند؛
   فیلد قابل تنظیم‌اند.
@@ -186,7 +186,7 @@ and document building from Persian or English instructions.
 - **Compositional skill:** 134 primitives like digits 0–9; unknown
   databases are composed from pieces (car rental, tailoring, hotel…).
 - **Dari lexicon:** 139 canonical Afghan headings; wrong substitutes rejected.
-- **338 Office capabilities** (Excel 163, Word 96, PowerPoint 79) with
+- **340 Office capabilities** (Excel 163, Word 98, PowerPoint 79) with
   preview, confirmation, accept/reject per change and an undo journal.
   The 69 newest Excel capabilities are bilingual (fa/en descriptions and
   previews), validated before confirmation and read back after applying.
@@ -215,7 +215,7 @@ and document building from Persian or English instructions.
 
 ### Honest notes
 - Real Windows/Office behaviour has not yet had its final real-machine
-  validation; automated tests (89,680) and Windows CI builds pass, and the
+  validation; automated tests (90,492) and Windows CI builds pass, and the
   five-prompt real-Office test is the next step.
 - Official government rates that could not be verified from reliable
   sources were not invented; they are configurable fields.

@@ -21,7 +21,7 @@
 ---
 
 > [!IMPORTANT]
-> **Release status: v0.4.** OMNIX passes **89,680 tests** locally; a full green Windows CI run for this build and real desktop Excel, Word, and PowerPoint validation are still pending, tracked in [issue #53](https://github.com/ali-shortcuts/omnix/issues/53). Version numbers are always **exactly two numbers** — the version moves only on an owner-approved release, and v1.0 waits for complete real-Office proof.
+> **Release status: v0.4.** OMNIX passes **90,492 tests** locally; a full green Windows CI run for this build and real desktop Excel, Word, and PowerPoint validation are still pending, tracked in [issue #53](https://github.com/ali-shortcuts/omnix/issues/53). Version numbers are always **exactly two numbers** — the version moves only on an owner-approved release, and v1.0 waits for complete real-Office proof.
 
 ## ✨ What is OMNIX?
 
@@ -124,10 +124,10 @@ It handles Jalali dates, AFN and USD separation, local headings, right-to-left l
 
 | Measure | Current value |
 | --- | ---: |
-| Automated tests | **89,680 tests** |
-| Office capabilities | **338** |
+| Automated tests | **90,492 tests** |
+| Office capabilities | **340** |
 | Excel capabilities | **163** |
-| Word capabilities | **96** |
+| Word capabilities | **98** |
 | PowerPoint capabilities | **79** |
 | UI localization | **412 localization keys** |
 | UI languages | Persian RTL / English LTR |
@@ -202,7 +202,7 @@ Each Office window keeps its own workspace, provider state, cancellation token, 
 
 ## ✅ Honest status
 
-**Proven:** deterministic database logic, capability registry and dispatch, provider routing, installer lifecycle, packaging, security gates, localization parity, and **89,680 tests** in automated Windows and Linux CI.
+**Proven:** deterministic database logic, capability registry and dispatch, provider routing, installer lifecycle, packaging, security gates, localization parity, and **90,492 tests** in automated Windows and Linux CI.
 
 **Not yet proven:** the complete experience inside real desktop Microsoft Office on a user machine. That is exactly what [issue #53](https://github.com/ali-shortcuts/omnix/issues/53) tracks. OMNIX will not claim production proof from CI alone.
 

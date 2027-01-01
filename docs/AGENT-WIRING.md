@@ -190,7 +190,7 @@ sources and citations are computed by code.
   shapes feed back as LEARNING hints, and the model may only propose
   skill/standing-instruction changes — never self-modify skills,
   settings, permissions or guardrails.
-- **Capabilities: 338 registry descriptors** (Excel 163, Word 96,
+- **Capabilities: 340 registry descriptors** (Excel 163, Word 98,
   PowerPoint 79; zero duplicates per host), every one with a
   handler case reachable via `list_office_capabilities` →
   `execute_office_capability` (Engine → Extensions → Excel/Media dispatch,

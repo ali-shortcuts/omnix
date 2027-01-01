@@ -13,11 +13,11 @@
 | Item | Value |
 |---|---|
 | Release | v0.2 |
-| Automated tests | 89,680 |
+| Automated tests | 90,492 |
 | UI language keys | 412 fa/en keys |
-| Capabilities | 338 total |
+| Capabilities | 340 total |
 | Excel capabilities | 163 |
-| Word capabilities | 96 |
+| Word capabilities | 98 |
 | PowerPoint capabilities | 79 |
 | Real Office proof | **Unproven — issue #53** |
 

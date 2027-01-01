@@ -8,8 +8,8 @@ tables from that file when entries change, do not hand-edit rows.
 
 - **Full map, honest wiring.** Every core tab of Excel, Word and PowerPoint, its
   groups and principal controls, the properties/options each control sets, and
-  exactly how OMNIX is wired to it. All **338** catalogued capabilities
-  (**163** Excel, **96** Word, **79** PowerPoint) are wired to a mapped control;
+  exactly how OMNIX is wired to it. All **340** catalogued capabilities
+  (**163** Excel, **98** Word, **79** PowerPoint) are wired to a mapped control;
   controls without wiring are labelled `not-implemented` or `excluded`.
   No larger number is claimed anywhere: map entries are locations, not extra powers.
 - **Governed exact-tab access.** `show_office_tool {tab, control}` (or an exact

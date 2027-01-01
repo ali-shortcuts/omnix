@@ -87,7 +87,7 @@
   LoadBehavior/registry, Office/Windows/bitness/.NET/VSTO; logs-folder
   writability, free disk, corrupt-file recovery; assembly-vs-v0.4 version;
   capability completeness (duplicate/incomplete/shrunk surface vs the
-  163 Excel / 96 Word / 79 PowerPoint baselines; the audit report carries
+  163 Excel / 98 Word / 79 PowerPoint baselines; the audit report carries
   `capabilityBaselines` + `capabilityCounts`, or `not_run` when rows were
   not supplied); settings validity (agent mode, language, non-HTTPS or
   credential-embedded endpoints — values never recorded); skill-pack
