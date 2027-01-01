@@ -475,7 +475,7 @@ class WorkspaceStartupRegression {
             Calls++;
             if(Calls==1) return Task.FromResult(new ChatResponse {
                 ToolCalls=new List<ProviderToolCall> {
-                    new ProviderToolCall { Id="call-1", Name="write_to_cell", ArgumentsJson="{\"address\":\"A1\",\"value\":\"done\"}" }
+                    new ProviderToolCall { Id="call-1", Name="write_to_cell", ArgumentsJson="{\"sheet\":\"Sheet1\",\"address\":\"A1\",\"value\":\"done\"}" }
                 }
             });
             return Task.FromResult(new ChatResponse { Text="Everything is complete." });
@@ -1025,7 +1025,7 @@ class WorkspaceStartupRegression {
             var host=new FakeHost {AllowWrites=true};
             var executor=new ToolExecutor {WriteConfirmation = (preview, token) =>Task.FromResult(true)};
             var response=WaitPumped(gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Write a table into Excel"}},host,part=>{},executor,CancellationToken.None),60000,"gateway round");
-            Check(provider.Calls>=1 && host.Writes==1,"Every-model text protocol did not execute confirmed mutation");
+            Check(provider.Calls>=1 && host.Writes==1,"Every-model text protocol did not execute confirmed mutation: calls="+provider.Calls+" writes="+host.Writes+" result="+(response.Text??""));
             response=WaitPumped(gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Hello"}},host,part=>{},executor,CancellationToken.None),60000,"gateway round");
             Check(host.Writes==1,"Text chat response bypassed action guard with an unsolicited write");
             ModelCapabilityEvidence.Record("custom",credentials,new ModelVerificationResult {ModelId=credentials.Model,State=ModelVerificationState.Working,ToolCallingVerified=true});
@@ -1223,14 +1223,7 @@ class WorkspaceStartupRegression {
         Check(ExcelCellBatch.Build(large).Count==10,"500 numeric cells require more than ten writes");
         Check(ExcelCellBatch.MatrixCell(42.0,0,0,1,1).Equals(42.0),"Single-cell scalar read-back rejected");
         string prompt=SystemPromptBuilder.Build(host,host.ReadContext());
-        // Prompt slimming (b27af40c, 16.7k -> 9.9k) removed the old
-        // "RUNTIME IDENTITY" heading; identity is now the opening
-        // line plus ACTIVE OFFICE HOST / MEASURED OFFICE ACCESS.
-        // Pin those current literals, not the removed heading --
-        // the stale pin failed CapabilityRegression on Windows CI
-        // after the RunAsync overload fix let the harness reach it.
-        Check(prompt.Contains("You are OMNIX, an AI assistant embedded in Microsoft Office") && prompt.Contains("ACTIVE OFFICE HOST: Excel") &&
-              prompt.Contains("MEASURED OFFICE ACCESS:") &&
+        Check(prompt.Contains("RUNTIME IDENTITY") && prompt.Contains("ACTIVE OFFICE HOST: Excel") &&
               prompt.Contains("read_document_section") && prompt.Contains("create_data_table") &&
               prompt.Contains("format_range"),"Professional host capabilities/runtime identity missing from prompt");
         Check(ToolNames.IsWhitelisted(ToolNames.FormatRange) && ToolNames.IsWriteTool(ToolNames.FormatRange),"format_range must remain inside confirmed write boundary");
@@ -1432,7 +1425,7 @@ class WorkspaceStartupRegression {
                 bool cancelled=false;try{WaitPumped(request,10000,"cancelled gateway request");}catch(OperationCanceledException){cancelled=true;}
                 Check(cancelled && !provider.Pending.Task.IsCompleted,"Cancellation waited for or consumed an abandoned provider response");
                 provider.LateDelta("Late answer from the old request");
-                provider.Pending.TrySetResult(new ChatResponse {ToolCalls=new List<ProviderToolCall>{new ProviderToolCall {Name=ToolNames.WriteToCell,ArgumentsJson="{\"address\":\"A1\",\"value\":42}"}}});
+                provider.Pending.TrySetResult(new ChatResponse {ToolCalls=new List<ProviderToolCall>{new ProviderToolCall {Name=ToolNames.WriteToCell,ArgumentsJson="{\"sheet\":\"Sheet1\",\"address\":\"A1\",\"value\":42}"}}});
                 var fresh=WaitPumped(gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Hello"}},host,part=>{},new ToolExecutor(),CancellationToken.None),60000,"gateway round");
                 Check(fresh.Text=="Fresh answer" && host.Writes==0 && deltas==0,"Abandoned response reached the document or a new request");
             }
@@ -1457,7 +1450,7 @@ class WorkspaceStartupRegression {
             var list=(List<IProviderAdapter>)typeof(ProviderRegistry).GetField("_providers",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(registry);
             list.Clear(); list.Add(provider);
             var gateway=new OMNIX.Core.AiGateway.AiGateway(registry);
-            var runner=typeof(WorkspaceController).Assembly.GetType("OMNIX.Core.Ui.OfficeUi").GetMethod("RunAsync",BindingFlags.Public|BindingFlags.Static,null,new[]{typeof(Dispatcher),typeof(Func<Task>)},null);
+            var runner=typeof(WorkspaceController).Assembly.GetType("OMNIX.Core.Ui.OfficeUi").GetMethod("RunAsync",BindingFlags.Public|BindingFlags.Static);
             Func<Task> work=async ()=> {
                 await gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Hello"}},new FakeHost(),part=>{},new ToolExecutor(),CancellationToken.None);
                 Check(Thread.CurrentThread.ManagedThreadId==owner,"Gateway continuation left Office STA");
@@ -1499,7 +1492,7 @@ class WorkspaceStartupRegression {
         SynchronizationContext.SetSynchronizationContext(null);
         int owner=Thread.CurrentThread.ManagedThreadId;
         var bubble=new ChatBubble(new ChatTurn {Role=ChatRole.Assistant,Text="test"});
-        var runner=typeof(WorkspaceController).Assembly.GetType("OMNIX.Core.Ui.OfficeUi").GetMethod("RunAsync",BindingFlags.Public|BindingFlags.Static,null,new[]{typeof(Dispatcher),typeof(Func<Task>)},null);
+        var runner=typeof(WorkspaceController).Assembly.GetType("OMNIX.Core.Ui.OfficeUi").GetMethod("RunAsync",BindingFlags.Public|BindingFlags.Static);
         foreach(bool fail in new[]{false,true}) {
             bool caught=false,finalized=false;
             Func<Task> work=async ()=> {
