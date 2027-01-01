@@ -16,6 +16,7 @@ priority: 10
 - Amount in figures and words both shown and equal.
 - currency explicit, AFN/USD never ambiguous.
 - receipt numbers sequential, cancelled receipt kept marked لغو.
+- In Word, a single رسید پول is document.template_receipt (amount+currency+purpose from the user, مبلغ به عدد و حروف equal); this Excel skill is for a receipt register/design.
 - Tool: load_skill, then create_data_table; preview/confirm, read-back verify, exact report. Simple Dari/English; never invent names/rates/dates; AFN/USD separate.
 ## Checks
 - FORBIDDEN: reusing receipt number.
