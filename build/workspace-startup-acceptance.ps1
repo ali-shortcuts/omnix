@@ -1223,7 +1223,7 @@ class WorkspaceStartupRegression {
         Check(ExcelCellBatch.Build(large).Count==10,"500 numeric cells require more than ten writes");
         Check(ExcelCellBatch.MatrixCell(42.0,0,0,1,1).Equals(42.0),"Single-cell scalar read-back rejected");
         string prompt=SystemPromptBuilder.Build(host,host.ReadContext());
-        Check(prompt.Contains("RUNTIME IDENTITY") && prompt.Contains("ACTIVE OFFICE HOST: Excel") &&
+        Check(prompt.Contains("You are OMNIX, an AI assistant embedded in Microsoft Office") && prompt.Contains("ACTIVE OFFICE HOST: Excel") && prompt.Contains("MEASURED OFFICE ACCESS:") &&
               prompt.Contains("read_document_section") && prompt.Contains("create_data_table") &&
               prompt.Contains("format_range"),"Professional host capabilities/runtime identity missing from prompt");
         Check(ToolNames.IsWhitelisted(ToolNames.FormatRange) && ToolNames.IsWriteTool(ToolNames.FormatRange),"format_range must remain inside confirmed write boundary");
