@@ -32,6 +32,11 @@ namespace OMNIX.Core.Agent.Database
         /// verification-warning stage is Completed but never Verified;
         /// progress text must quote this count as "verified".</summary>
         public int Verified;
+        /// <summary>Stages whose checks were deferred to the one
+        /// final per-sheet verification pass (cosmetic/format/
+        /// validation stages). Completed but not yet Verified:
+        /// final VerifyAll must pass them before success.</summary>
+        public int Deferred;
         /// <summary>Stages whose write was attempted at least once,
         /// including a failed stage that may have partially applied
         /// before throwing (sheet created, then COM died writing
@@ -238,7 +243,12 @@ namespace OMNIX.Core.Agent.Database
                     string verification = Verify == null
                         ? ""
                         : await Verify(stage).ConfigureAwait(true) ?? "";
-                    if (Verify != null &&
+                    bool deferredNow = Verify != null &&
+                        verification.StartsWith(
+                            "POSTCONDITIONS DEFERRED",
+                            StringComparison.Ordinal);
+                    if (deferredNow) result.Deferred++;
+                    if (Verify != null && !deferredNow &&
                         !verification.StartsWith("POSTCONDITIONS PASSED", StringComparison.Ordinal))
                     {
                         // Bounded self-repair: idempotent stages
@@ -321,6 +331,7 @@ namespace OMNIX.Core.Agent.Database
                         if (OnStageEnd != null)
                             OnStageEnd(stage, stageWatch.ElapsedMilliseconds,
                                 verifiedNow ? "verified"
+                                : deferredNow ? "deferred"
                                 : Verify == null ? "unverified" : "warning");
                     }
                     catch { }
@@ -373,6 +384,105 @@ namespace OMNIX.Core.Agent.Database
             return result;
         }
 
+        /// <summary>Verify-once policy (312s build): cosmetic,
+        /// format and validation stages are NOT read back one by
+        /// one as they land — each such read-back was a COM round
+        /// trip plus a UiPump yield per column, and the final
+        /// VerifyAll then re-read every one of them anyway. Their
+        /// checks run exactly once, in the final pass, after the
+        /// whole sheet exists. Functional stages (create, fill,
+        /// totals, summary, aggregate) still verify immediately:
+        /// a wrong formula must surface before later stages build
+        /// on it. Validation checks are no_errors over the sample
+        /// range; the validation apply itself throws on COM
+        /// failure, so deferring its read-back loses no gate.</summary>
+        public static bool CanDeferVerification(CompiledStage stage)
+        {
+            if (stage == null) return false;
+            if (stage.Cosmetic) return true;
+            if (stage.Tool == "format_range") return true;
+            string id = stage.Id ?? "";
+            return id.StartsWith("db-validate-",
+                StringComparison.Ordinal);
+        }
+
+        /// <summary>Whether verifying this stage needs a
+        /// full-workbook calculation first (batch mode is
+        /// manual). The executor used to CalculateNow before
+        /// EVERY non-deferred stage — 35-68 full recalcs of a
+        /// growing SUMIFS workbook per build, defeating the
+        /// batch. Only checks that read computed state need
+        /// it: no_errors (error values surface on calc; a
+        /// passed stage is never rechecked by the final
+        /// onlyUnpassed pass, so this gate stays), cell_value
+        /// on anything but this stage's own literal write, and
+        /// unknown kinds (fail closed). Formula checks
+        /// range.Calculate() themselves in the postcondition,
+        /// and heading/table/format/text are structural.</summary>
+        public static bool NeedsFullCalculation(
+            CompiledStage stage)
+        {
+            if (stage == null || stage.Checks == null)
+                return false;
+            foreach (var token in stage.Checks)
+            {
+                var check = token as Newtonsoft.Json.Linq.JObject;
+                if (check == null) return true;
+                string kind = (string)check["kind"] ?? "";
+                switch (kind)
+                {
+                    case "heading":
+                    case "table":
+                    case "table_count":
+                    case "format":
+                    case "text":
+                    case "formula":
+                    case "page_setup":
+                        break;
+                    case "cell_value":
+                        // Totals-label stages write the literal
+                        // they then read back: fresh without calc.
+                        // Batched totals carry the label as a
+                        // literal cell beside the SUM formulas.
+                        if (stage.Tool == "insert_formula" &&
+                            stage.Args != null &&
+                            stage.Args["cells"] is
+                                Newtonsoft.Json.Linq.JArray cells)
+                        {
+                            bool literal = false;
+                            foreach (var cell in cells)
+                            {
+                                var cellObj = cell as
+                                    Newtonsoft.Json.Linq.JObject;
+                                if (cellObj != null &&
+                                    (string)cellObj["address"] ==
+                                        (string)check["address"] &&
+                                    cellObj["value"] != null &&
+                                    Newtonsoft.Json.Linq.JToken
+                                        .DeepEquals(cellObj["value"],
+                                            check["value"]))
+                                    literal = true;
+                            }
+                            if (!literal) return true;
+                            break;
+                        }
+                        if (stage.Tool != "write_to_cell")
+                            return true;
+                        var written = stage.Args == null
+                            ? null : stage.Args["value"];
+                        if (written != null &&
+                            written.Type ==
+                                Newtonsoft.Json.Linq.JTokenType
+                                    .Object)
+                            return true; // {formula} cell object
+                        break;
+                    default:
+                        return true;
+                }
+            }
+            return false;
+        }
+
         /// <summary>
         /// A stage may be re-applied (transient-failure retry or
         /// verification repair) only when applying it twice converges
@@ -404,9 +514,48 @@ namespace OMNIX.Core.Agent.Database
                         case "range.hide_columns": // set Hidden=true converges
                         case "validation.list":
                         case "validation.custom_formula":
+                        case "validation.decimal":
+                        case "validation.date":
+                        case "validation.text_length":
+                            // ReplaceValidation deletes then adds:
+                            // re-applying any typed validation
+                            // converges to the same rule.
+                            return true;
+                        case "validation.batch":
+                            // Replay-safe iff every item is a
+                            // typed validation (above); an unknown
+                            // item kind fails closed.
+                            var batchArgs = stage.Args["args"] as
+                                Newtonsoft.Json.Linq.JObject;
+                            var items = batchArgs == null ? null
+                                : batchArgs["items"] as
+                                    Newtonsoft.Json.Linq.JArray;
+                            if (items == null || items.Count == 0)
+                                return false;
+                            foreach (var item in items)
+                            {
+                                var itemObj = item as
+                                    Newtonsoft.Json.Linq.JObject;
+                                string itemCapability = itemObj == null
+                                    ? null
+                                    : (string)itemObj["capability"];
+                                switch (itemCapability)
+                                {
+                                    case "validation.list":
+                                    case "validation.custom_formula":
+                                    case "validation.decimal":
+                                    case "validation.date":
+                                    case "validation.text_length":
+                                        break;
+                                    default:
+                                        return false;
+                                }
+                            }
+                            return true;
                         case "window.freeze_panes":
                         case "worksheet.tab_color":
                         case "page.orientation":
+                        case "page.setup": // set-properties converge
                         // sheet.heading refuses a non-empty target:
                         // re-applying a landed heading always throws,
                         // so it is NOT replay-safe.

@@ -122,15 +122,39 @@ namespace OMNIX.Core.Agent
         // instead of pack trigger nouns, plus English concepts.
         private static readonly string[][] Concepts =
         {
-            new[] { "نامه رسمی", "مکتوب رسمی", "عریضه", "درخواست رسمی", "official letter", "petition" },
+            new[] { "نامه رسمی", "مکتوب رسمی", "درخواست رسمی", "official letter" },
+            new[] { "عریضه استخدام", "درخواست بست", "د دندې غوښتنلیک", "job application petition" },
+            new[] { "درخواست وظیفه", "درخواست کار", "نامه درخواست کار", "نامه همراه سی وی", "cover letter", "job application" },
+            new[] { "تعهدنامه", "تعهد نامه", "ژمنلیک", "commitment letter", "undertaking letter" },
+            new[] { "رسید پول", "رسید پرداخت", "د پیسو رسید", "money receipt", "payment receipt" },
+            new[] { "ضمانت‌نامه", "ضمانت نامه", "ضمانت‌لیک", "guarantee letter" },
+            new[] { "عریضه", "عریضه رسمی", "petition", "formal petition" },
+            new[] { "معرفی‌نامه", "معرفی نامه", "پېژندلیک", "introduction letter", "letter of introduction" },
+            new[] { "درخواست رخصتی", "فورم رخصتی", "د رخصتۍ غوښتنلیک", "leave request", "leave application" },
+            new[] { "دعوت‌نامه", "دعوت نامه", "کارت دعوت", "بلنلیک", "invitation letter" },
+            new[] { "اطلاعیه", "اعلان رسمی", "خبرتیا", "notice announcement", "official notice" },
+            new[] { "استعفانامه", "استعفا نامه", "د استعفا لیک", "resignation letter" },
             new[] { "صورتجلسه", "فیصله جلسه", "minutes", "meeting record" },
             new[] { "درس", "تدریس", "صنف", "lecture", "lesson", "classroom" },
+            new[] { "خلص سوانح", "خلاصه سوانح", "سی وی کاری", "سی وی", "رزومه", "سوانح", "curriculum vitae", "cv", "resume" },
+            new[] { "استعلام قیمت", "استعلام نرخ", "نرخ‌گیری", "استعلام", "د نرخ استعلام", "price inquiry", "request for quotation", "rfq", "official inquiry" },
+            new[] { "پیشنهاد رسمی", "پیشنهاد منظوری", "پیشنهاد اداری", "وړاندیزلیک", "وړاندیز", "official proposal", "approval proposal" },
+            new[] { "تقدیرنامه", "تصدیق‌نامه", "ستاینلیک", "certificate of appreciation", "appreciation certificate" },
+            new[] { "قرارداد کرایه", "قرارداد کار", "توافق‌نامه", "قرارداد", "تړون", "rental contract", "employment contract", "contract agreement" },
+            new[] { "یادداشت سخنران", "پریزنتیشن", "اسلاید", "سلاید", "speaker notes", "slide deck", "presentation slides" },
             new[] { "حساب کتاب", "دفتر حساب", "ledger", "bookkeeping" },
             new[] { "موجودی جنس", "گدامداری", "warehouse stock" },
             new[] { "قرضداری", "طلب مشتری", "receivables" },
         };
         private static readonly string[] ConceptTargets =
-            { "word-document", "word-document", "powerpoint-deck",
+            { "word-document", "job-application", "cover-letter",
+              "word-document", "word-document", "word-document",
+              "word-document", "word-document",
+              "word-document", "invitation-letter",
+              "notice-announcement", "word-document",
+              "word-document", "powerpoint-deck",
+              "cv-resume", "word-document", "word-document",
+              "word-document", "word-document", "powerpoint-deck",
               "excel-database", "afghan-business", "afghan-business" };
         // Normalized once: SemanticSelect/HasBuildVerb used to re-normalize
         // every concept/verb string on every request.

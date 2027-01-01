@@ -970,7 +970,8 @@ namespace OMNIX.Core.AiGateway.Http
                                        _providerDisplayName + "; category=native_tools_unsupported");
                         current = new ChatRequest
                         {
-                            SystemPrompt = current.SystemPrompt,
+                            SystemPrompt = (current.SystemPrompt ?? "") +
+                                ProviderProtocol.TextTransportNotice,
                             History = current.History,
                             UserTurn = current.UserTurn,
                             UseNativeTools = false,

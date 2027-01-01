@@ -52,13 +52,13 @@ namespace OMNIX.Core.Agent.Database
             E("fuel_station", "تانگ تیل", null,
                 "تانگ تیل", "تانک تیل", "تیل فروشی", "پمپ تیل", "ایستگاه تیل",
                 "فروش تیل", "پترول فروشی", "بنزین فروشی", "پمپ بنزین",
-                "گاز مایع", "پترول", "دیزل", "روغنیات", "د تیلو ټانک",
+                "گاز مایع", "پترول", "پطرول فروشی", "پطرول", "دیزل", "روغنیات", "د تیلو ټانک",
                 "tang tel", "tangtel", "tank tel", "tank e tel", "tel foroshi",
                 "petrol pump", "fuel station", "gas station", "filling station",
                 "petrol", "diesel", "lpg"),
             E("gold_shop", "طلا فروشی", null,
                 "طلا فروشی", "طلافروشی", "دکان طلا", "دوکان طلا", "فروش طلا", "خرید طلا",
-                "زرگری", "اجرت ساخت", "عیار طلا", "مثقال", "طلا", "زرګري",
+                "زرگری", "جواهرات فروشی", "جواهرات", "اجرت ساخت", "عیار طلا", "مثقال", "طلا", "زرګري",
                 "tala foroshi", "talaforoshi", "zargari", "gold shop",
                 "goldsmith", "jewellery shop", "jewelry shop", "gold"),
             E("grocery", "خوراکه فروشی", null,
@@ -72,7 +72,7 @@ namespace OMNIX.Core.Agent.Database
                 "chemist shop"),
             E("mobile_shop", "موبایل فروشی", null,
                 "موبایل فروشی", "فروش موبایل", "دکان موبایل", "دوکان موبایل", "ترمیم موبایل",
-                "موبایل", "mobile shop", "phone shop", "cell phone shop",
+                "مبایل فروشی", "فروش مبایل", "دکان مبایل", "موبایل", "مبایل", "mobile shop", "phone shop", "cell phone shop",
                 "mobile", "imei"),
             E("restaurant", "رستورانت", null,
                 "رستورانت", "رستوران", "هوتل", "چایخانه", "غذا فروشی",
@@ -106,7 +106,7 @@ namespace OMNIX.Core.Agent.Database
             // detected so load_skill/gate route to afghan-business +
             // composition instead of a generic table or wrong template.
             E(null, "خیاطی", null,
-                "خیاطی", "tailoring", "tailor shop"),
+                "خیاطی", "tailoring", "tailor shop", "khayat"),
             E(null, "کرایه موتر", null,
                 "کرایه موتر", "car rental", "موتر کرایه‌ای"),
             E(null, "کتابخانه", null,
@@ -155,16 +155,22 @@ namespace OMNIX.Core.Agent.Database
                 // Bare معاش is the domain noun users type ("معاش بساز"),
                 // like طلا/خوراکه/دوا for their domains; longer معاش دولتی
                 // still wins for gov_payroll.
-                "معاش",
+                "معاش", "تنخواه", "تنخوا",
                 "payroll", "attendance", "hazeri", "maash"),
             E("clinic", "کلینیک", null,
-                "کلینیک", "شفاخانه", "مریضان", "داکتر",
+                "کلینیک", "معاینه خانه", "شفاخانه", "روغتون", "مریضان", "داکتر",
                 "clinic", "hospital", "shifakhana", "daaktar"),
             E("school", "مکتب", null,
-                "مکتب", "لیسه", "شاگردان", "مدرسه",
+                "مکتب", "لیسه", "شاگردان", "مدرسه", "ښوونځی",
                 "school", "maktab", "madrasa"),
             E("shop", "دکان", null,
-                "دکان", "دوکان", "فروشگاه", "مغازه",
+                "دکان", "دوکان", "فروشگاه", "مغازه", "هټۍ", "پلورنځی",
+                // Bare selling suffixes: تحفه فروشی / د تحفو
+                // خرڅلاو name a shop whatever X is; longer
+                // specific aliases (طلا فروشی) still win, and
+                // the generic-alias guard below keeps فروشی
+                // from vetoing a specific template choice.
+                "فروشی", "خرڅلاو",
                 "shop", "store", "dokan", "dukaan"),
         };
 
@@ -259,6 +265,16 @@ namespace OMNIX.Core.Agent.Database
             if (string.IsNullOrWhiteSpace(text)) return result;
             string normalized = Normalize(text);
             if (normalized.Length == 0) return result;
+            // Lexicon collision: مسلمانی (being Muslim) contains
+            // the سلمانی barber alias as a joined substring, so a
+            // religion request detected the salon domain. Strip
+            // the مسلمان word family before scanning; a real
+            // سلمانی beside it still matches.
+            if (normalized.Contains("مسلمان"))
+                normalized = normalized
+                    .Replace("مسلمانی", " ")
+                    .Replace("مسلمانان", " ")
+                    .Replace("مسلمان", " ");
             // Aho-Corasick single pass per script class instead of one
             // substring scan per alias (~200 scans of the request):
             // ASCII aliases match as " alias " (+optional plural) in
@@ -349,12 +365,13 @@ namespace OMNIX.Core.Agent.Database
         private static readonly HashSet<string> GenericAliases =
             new HashSet<string>(StringComparer.Ordinal)
             {
-                "دکان", "دوکان", "فروشگاه", "مغازه", "shop", "store",
-                "dokan", "dukaan", "معاش",
+                "دکان", "دوکان", "فروشگاه", "مغازه", "هټۍ", "پلورنځی",
+                "فروشی", "خرڅلاو",
+                "shop", "store", "dokan", "dukaan", "معاش",
                 // Bare موبایل is usually a phone-number FIELD mention
                 // («حاضری بساز، نمبر موبایل هم باشد»), not a mobile
                 // shop; «موبایل فروشی» still detects and vetoes.
-                "موبایل"
+                "موبایل", "مبایل"
             };
 
         public static string TemplateMismatch(string requestText, string chosenTemplate)

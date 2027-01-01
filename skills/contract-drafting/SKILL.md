@@ -17,6 +17,7 @@ priority: 10
 - start/end dates Jalali and Gregorian only if user gives both.
 - blank fields listed as placeholders.
 - advise legal review for binding contracts, do not present as legal advice.
+- Typed template first: execute_office_capability document.template_contract {language,title,contractNumber,date,place,partyOne,partyTwo,subject,amount,duration,startDate,endDate,terms[],witnesses[]}; never hand-build the قرارداد skeleton, never invent parties/amount/clauses.
 - Tool: load_skill, then execute_office_capability; preview/confirm, read-back verify, exact report. Simple Dari/English; never invent names/rates/dates; AFN/USD separate.
 ## Checks
 - FORBIDDEN: inventing party identity or clauses user did not agree.

@@ -29,7 +29,10 @@ namespace OMNIX.Core.AiGateway
         private const int MaxProviderToolRounds = 24;
         private const int MaxProgressSegments = 3;
         private const int MaxMutationRepairTurns = 2;
-        private const int MaxProtocolRepairTurns = 3;
+        // Max 2 repair rounds, then fail fast with the visible
+        // reason (RepairTurnBudget caps the shared total at 2
+        // too; executed progress refills both).
+        private const int MaxProtocolRepairTurns = 2;
         // One explicit current-mode restatement for a stale-Ask
         // refusal; a repeat then falls through to the generic
         // mutation repair / honest failure, never to acceptance.
@@ -208,14 +211,25 @@ namespace OMNIX.Core.AiGateway
                             t.Role == ChatRole.User)
                         .Select(t => t.Text).ToList()
                     : new List<string>());
+                // Lane B: any likely-mutation request spools
+                // no-drop from prompt to final answer, not only
+                // a predicted database build — the deciding
+                // round's prompt/response and every write/reveal
+                // of an unpredicted mutation were outside the
+                // spool and subject to the caps that dropped
+                // events in Ali's v0.3 file.
+                string userText = request != null &&
+                    request.UserTurn != null
+                    ? request.UserTurn.Text : null;
                 if (DeterministicFallback
-                        .IsDatabaseBuildRequest(
-                            request != null &&
-                            request.UserTurn != null
-                                ? request.UserTurn.Text : null,
-                            recentUserTexts))
+                        .IsDatabaseContextRequest(
+                            userText, recentUserTexts))
                     buildSession = BugMonitor
                         .BeginBuildSession("database_build");
+                else if (MutationIntentDetector
+                        .IsLikelyMutation(userText))
+                    buildSession = BugMonitor
+                        .BeginBuildSession("mutation_request");
             }
             catch { buildSession = null; }
             try
@@ -388,8 +402,13 @@ namespace OMNIX.Core.AiGateway
                  DeterministicFallback.IsContinuationBuild(
                      request.UserTurn != null ? request.UserTurn.Text : null,
                      recentUserTexts));
+            // Database-context (build OR follow-up mutation on
+            // the built database): prompt section, monitor build
+            // session and rescue eligibility follow this flag;
+            // the deterministic rescue itself still re-checks
+            // strict build intent before rebuilding anything.
             bool databaseBuild = !askMode &&
-                DeterministicFallback.IsDatabaseBuildRequest(
+                DeterministicFallback.IsDatabaseContextRequest(
                     request.UserTurn != null ? request.UserTurn.Text : null,
                     recentUserTexts);
             int skillLoadCalls = 0;
@@ -677,7 +696,7 @@ namespace OMNIX.Core.AiGateway
                     else if (hostAdapter != null)
                         {
                             long contextTimer = RuntimeDiagnosticJournal.StartTimer();
-                            try { liveSystemPrompt = BuildSystemPrompt(hostAdapter, hostAdapter.ReadContext(), agentMode); }
+                            try { liveSystemPrompt = BuildSystemPrompt(hostAdapter, hostAdapter.ReadContext(), agentMode, databaseBuild, request.UserTurn != null ? request.UserTurn.Text : null); }
                             finally { RuntimeDiagnosticJournal.Event("host_context", null, "end", RuntimeDiagnosticJournal.ElapsedMs(contextTimer), null, null); }
                         }
                 }
@@ -721,7 +740,14 @@ namespace OMNIX.Core.AiGateway
                     History = history,
                     UserTurn = current,
                     // Ask: offer no tools at all (Q&A only, no access).
-                    UseNativeTools = !askMode
+                    UseNativeTools = !askMode,
+                    // Host-scoped schemas: the full catalog is
+                    // ~19k chars on every native round and tools
+                    // for other hosts can never execute here.
+                    NativeToolNames = !askMode &&
+                        hostAdapter != null
+                        ? ToolSchemas.NamesForHost(hostAdapter.Host)
+                        : null
                 };
 
                 IProviderAdapter provider;
@@ -943,7 +969,17 @@ namespace OMNIX.Core.AiGateway
                 bool textProtocol = !askMode && (forceTextProtocol ||
                     ModelCapabilityEvidence.PrefersTextProtocol(
                         provider.Info.Id, providerCredentials));
-                if (textProtocol) req.UseNativeTools = false;
+                if (textProtocol)
+                {
+                    req.UseNativeTools = false;
+                    // The base prompt states both transports
+                    // conditionally; a weak model must not have
+                    // to infer from absent functions that this
+                    // turn is text-only. Tail position survives
+                    // prompt budgeting (ends preserved).
+                    req.SystemPrompt = (req.SystemPrompt ?? "") +
+                        Http.ProviderProtocol.TextTransportNotice;
+                }
                 RuntimeDiagnosticJournal.Event("capability_evidence", null,
                     textProtocol ? "text_protocol" : "native_tools",
                     null, null,
@@ -1064,6 +1100,11 @@ namespace OMNIX.Core.AiGateway
                     " · round " + (round + 1) + " · at=provider · why=resolve_model");
                 ChatResponse response;
                 var visibleDelta = new ToolProtocolDeltaFilter(onDelta);
+                // Lane B: response_text was recorded only on
+                // the success path; a mid-stream provider
+                // error/cancel lost the partial reply (often
+                // the malformed tool call itself).
+                bool responseTextRecorded = false;
                 var sw = Stopwatch.StartNew();
                 toolExecutor?.ReportRequestPhase("provider_request_sent", "round=" + (round + 1),
                     "waiting for model · " + (provider.Info.DisplayName ?? provider.Info.Id) +
@@ -1384,21 +1425,36 @@ namespace OMNIX.Core.AiGateway
                     // failure handling sees it.
                     if (response != null &&
                         response.FinishReason == Http.ProviderProtocol.FinishError)
+                    {
+                        RecordResponseText(
+                            ModelReplyText(response),
+                            "round=" + (round + 1) +
+                            ";finish=error;partial=true");
+                        responseTextRecorded = true;
                         throw OmnixException.Provider(
                             "Provider=" + provider.Info.Id +
                             "; category=provider_unavailable; finish_reason=error" +
                             "; provider_response_body=REDACTED");
+                    }
                     // Unknown terminal reason beside a tool call:
                     // provider signalled a non-success state OMNIX
                     // does not understand; never execute the call.
                     // (Text-only unknown finishes stay visible as-is.)
                     if (response != null && response.HasToolCalls &&
                         Http.ProviderProtocol.IsUnknownFinishReason(response.FinishReason))
+                    {
+                        RecordResponseText(
+                            ModelReplyText(response),
+                            "round=" + (round + 1) +
+                            ";finish=" + response.FinishReason +
+                            ";partial=true");
+                        responseTextRecorded = true;
                         throw OmnixException.Provider(
                             "Provider=" + provider.Info.Id +
                             "; category=provider_unavailable; finish_reason=" +
                             response.FinishReason +
                             "; provider_response_body=REDACTED");
+                    }
                     sw.Stop();
                     // Null/empty replies are not health successes: they
                     // must not clear the circuit/failure streak, or
@@ -1460,6 +1516,17 @@ namespace OMNIX.Core.AiGateway
                 catch (OmnixException ex)
                 {
                     sw.Stop();
+                    if (!responseTextRecorded &&
+                        visibleDelta.PartialText.Length > 0)
+                    {
+                        RecordResponseText(
+                            visibleDelta.PartialText,
+                            "round=" + (round + 1) +
+                            ";finish=error;partial=true" +
+                            ";partialChars=" +
+                            visibleDelta.PartialChars);
+                        responseTextRecorded = true;
+                    }
                     _health.RecordFailure(ProviderHealthTracker.HostKey(provider.Info.Id, providerCredentials.BaseUrl), providerCredentials.Model, ex);
                     int errorHttp = 0;
                     var httpMatch = System.Text.RegularExpressions.Regex.Match(
@@ -1497,6 +1564,17 @@ namespace OMNIX.Core.AiGateway
                 catch (OperationCanceledException)
                 {
                     sw.Stop();
+                    if (!responseTextRecorded &&
+                        visibleDelta.PartialText.Length > 0)
+                    {
+                        RecordResponseText(
+                            visibleDelta.PartialText,
+                            "round=" + (round + 1) +
+                            ";finish=cancelled;partial=true" +
+                            ";partialChars=" +
+                            visibleDelta.PartialChars);
+                        responseTextRecorded = true;
+                    }
                     // User cancellation is not a provider error sample.
                     RuntimeDiagnosticJournal.Event("provider_call_end", null, "cancelled", sw.ElapsedMilliseconds, null,
                         "round=" + (round + 1));
@@ -1506,6 +1584,17 @@ namespace OMNIX.Core.AiGateway
                 catch (Exception ex)
                 {
                     sw.Stop();
+                    if (!responseTextRecorded &&
+                        visibleDelta.PartialText.Length > 0)
+                    {
+                        RecordResponseText(
+                            visibleDelta.PartialText,
+                            "round=" + (round + 1) +
+                            ";finish=exception;partial=true" +
+                            ";partialChars=" +
+                            visibleDelta.PartialChars);
+                        responseTextRecorded = true;
+                    }
                     BugMonitorAudit.RecordProviderSample(provider.Info.Id,
                         sw.ElapsedMilliseconds, false, 0, Logger.HostName);
                     ReportNoValidAnswer(toolExecutor, provider,
@@ -1518,6 +1607,7 @@ namespace OMNIX.Core.AiGateway
 
                 if (response != null)
                 {
+                    responseTextRecorded = true;
                     RecordResponseText(ModelReplyText(response),
                         "round=" + (round + 1) +
                         ";finish=" + (response.FinishReason ??
@@ -1647,12 +1737,42 @@ namespace OMNIX.Core.AiGateway
                         // valid whitelisted call now and tell the model
                         // the rest were not executed. Rejecting the
                         // whole turn killed valid calls outright.
-                        var chosen = response.ToolCalls.FirstOrDefault(c =>
-                            c != null &&
-                            ToolNames.IsWhitelisted(
-                                ToolNames.Normalize(c.Name)) &&
-                            TryValidateToolArguments(
-                                c.ArgumentsJson, out _));
+                        // "Valid" is schema-valid after the same
+                        // canonicalization the chosen call gets: a
+                        // JSON-valid but schema-invalid first call
+                        // (missing required arg) must not shadow a
+                        // fully valid second call and burn repair.
+                        Func<ProviderToolCall, bool> schemaValid = c =>
+                        {
+                            if (c == null) return false;
+                            var normalized =
+                                ToolCallParser.NormalizeCall(
+                                    new ToolCall
+                                    {
+                                        Name = ToolNames.Normalize(
+                                            c.Name),
+                                        ArgumentsJson =
+                                            c.ArgumentsJson
+                                    });
+                            string ignored;
+                            return ToolNames.IsWhitelisted(
+                                       normalized.Name) &&
+                                   TryValidateToolArguments(
+                                       normalized.ArgumentsJson,
+                                       out ignored) &&
+                                   ToolSchemas.ValidateArguments(
+                                       normalized.Name,
+                                       normalized.ArgumentsJson,
+                                       out ignored);
+                        };
+                        var chosen = response.ToolCalls
+                            .FirstOrDefault(schemaValid) ??
+                            response.ToolCalls.FirstOrDefault(c =>
+                                c != null &&
+                                ToolNames.IsWhitelisted(
+                                    ToolNames.Normalize(c.Name)) &&
+                                TryValidateToolArguments(
+                                    c.ArgumentsJson, out _));
                         RuntimeDiagnosticJournal.Event("tool_protocol_repair",
                             chosen != null
                                 ? ToolNames.Normalize(chosen.Name) : null,
@@ -1681,11 +1801,14 @@ namespace OMNIX.Core.AiGateway
                     }
 
                     var providerCall = response.ToolCalls[0];
-                    call = new ToolCall
+                    // Same canonicalization as text protocol:
+                    // read_range alias + address -> section
+                    // coordinates, exactly once before validation.
+                    call = ToolCallParser.NormalizeCall(new ToolCall
                     {
                         Name = ToolNames.Normalize(providerCall != null ? providerCall.Name : ""),
                         ArgumentsJson = providerCall != null ? providerCall.ArgumentsJson : "{}"
-                    };
+                    });
                 }
                 else
                 {
@@ -1799,7 +1922,7 @@ namespace OMNIX.Core.AiGateway
                             TimestampUtc = DateTime.UtcNow
                         });
                         current = ProtocolRepairTurn(
-                            "Your previous output hit the provider length limit and was truncated, so OMNIX did not execute it. Return exactly ONE smaller OMNIX tool call now and nothing else (no prose, fewer rows/shorter text per call; split large work across turns). " +
+                            "Your previous output hit the provider length limit and was truncated, so OMNIX did not execute it. Return exactly ONE smaller tool call now and nothing else, using text transport: ```omnix_tool\n{\"tool\":\"<tool name>\",\"args\":{...}}\n``` with real values (no prose, fewer rows/shorter text per call; split large work across turns). " +
                             (sectionHint ?? "") + " " +
                             NextActionOrEmpty(toolExecutor));
                         continue;
@@ -1840,7 +1963,22 @@ namespace OMNIX.Core.AiGateway
                             SafeToolName(call.Name) +
                             " \u00b7 at=omnix_tools \u00b7 why=malformed_arguments");
                     }
-                    if (!TryValidateToolArguments(call.ArgumentsJson, out argumentError))
+                    // Schema validation before execution: required
+                    // args present and correctly typed for THIS
+                    // tool, or the bounded repair turn below with
+                    // the exact expected shape — never a
+                    // half-specified execution, never a silent
+                    // executor error loop. Unknown tools keep
+                    // their own whitelist path below.
+                    bool argumentsValid =
+                        TryValidateToolArguments(
+                            call.ArgumentsJson, out argumentError);
+                    if (argumentsValid &&
+                        ToolNames.IsWhitelisted(call.Name) &&
+                        !ToolSchemas.ValidateArguments(call.Name,
+                            call.ArgumentsJson, out argumentError))
+                        argumentsValid = false;
+                    if (!argumentsValid)
                     {
                         // Native transport produced unusable args:
                         // next rounds use the text protocol, where the
@@ -1872,7 +2010,12 @@ namespace OMNIX.Core.AiGateway
                                 TimestampUtc = DateTime.UtcNow
                             });
                             current = ProtocolRepairTurn(
-                                "Your last OMNIX tool arguments were malformed. Return exactly one tool call with a valid JSON OBJECT for args. For text transport use ```omnix_tool\n{\"tool\":\"read_office_access\",\"args\":{}}\n``` (replace tool and args with the required next operation). For native transport call the tool function directly with its typed arguments. Do not put prose, Markdown, arrays or executable expressions inside args.\n" + NextActionOrEmpty(toolExecutor));
+                                "Your last OMNIX tool call was rejected and NOT executed. Tool: " + SafeToolName(call.Name) +
+                                ". Exact error: " + (argumentError ?? "invalid_json") +
+                                ". Your args were: " + BoundedArgs(call.ArgumentsJson) +
+                                ". Return exactly one tool call with a valid JSON OBJECT for args, using text transport: ```omnix_tool\n{\"tool\":\"" + SafeToolName(call.Name) + "\",\"args\":{...}}\n``` with corrected args. " +
+                                ToolSchemas.RepairHint(call.Name) +
+                                " Do not put prose, Markdown, arrays or executable expressions inside args.\n" + NextActionOrEmpty(toolExecutor));
                             continue;
                         }
                         ReportNoValidAnswer(toolExecutor, provider,
@@ -1934,7 +2077,7 @@ namespace OMNIX.Core.AiGateway
                             TimestampUtc = DateTime.UtcNow
                         });
                         current = ProtocolRepairTurn(
-                            "Your last reply contained raw invoke/parameter/function_calls XML that OMNIX could not parse as a tool call; it was NOT executed and NOT shown to the user. Return exactly ONE valid OMNIX tool call (native tool function, or ```omnix_tool {\"tool\":\"...\",\"args\":{...}}```) and nothing else. " +
+                            "Your last reply contained raw invoke/parameter/function_calls XML that OMNIX could not parse as a tool call; it was NOT executed and NOT shown to the user. Native functions are NOT offered next turn: return exactly ONE text-transport call and nothing else: ```omnix_tool\n{\"tool\":\"<tool name>\",\"args\":{...}}\n``` with real values. " +
                             (sectionHint ?? "") + " " +
                             NextActionOrEmpty(toolExecutor));
                         continue;
@@ -2414,7 +2557,7 @@ namespace OMNIX.Core.AiGateway
                             TimestampUtc = DateTime.UtcNow
                         });
                         current = ProtocolRepairTurn(
-                            "The requested tool is not in the OMNIX hard whitelist. Use list_office_capabilities for advanced Office operations, or choose one exact documented OMNIX tool. Do not invent tool names.");
+                            "The tool '" + SafeToolName(call.Name) + "' is not in the OMNIX hard whitelist and was not executed. Use list_office_capabilities for advanced Office operations, or choose one exact documented OMNIX tool name. Do not invent tool names.");
                         continue;
                     }
 
@@ -2769,6 +2912,9 @@ namespace OMNIX.Core.AiGateway
                 if (result != null)
                 {
                     protocolRepairTurns = 0;
+                    // Max-2 is consecutive: executed progress
+                    // refills the shared budget too.
+                    totalRepairTurns = 0;
                     // Verification budget refills only on verified
                     // progress: resetting on ANY result let
                     // verify_execution_plan (exempt from breaker and
@@ -2878,7 +3024,7 @@ namespace OMNIX.Core.AiGateway
                 history.Add(new ChatTurn
                 {
                     Role = ChatRole.Assistant,
-                    Text = SafeAssistantTrace(response, "OMNIX invoked tool " + SafeToolName(call.Name) + "."),
+                    Text = SafeAssistantTrace(response, "OMNIX invoked tool " + SafeToolName(call.Name) + " with args " + BoundedArgs(call.ArgumentsJson) + "."),
                     TimestampUtc = DateTime.UtcNow
                 });
 
@@ -2891,7 +3037,13 @@ namespace OMNIX.Core.AiGateway
                     // after OMNIX self-executes an accepted plan it says
                     // report without repeating. Without this the model
                     // had to infer the transition from result prose.
-                    Text = "OMNIX TOOL RESULT: " + (result != null ? result.ContentForModel : "No result returned.") +
+                    // Structured envelope: the model (especially a
+                    // weak text-protocol one) gets tool/success/
+                    // write counts as JSON fields, not prose it
+                    // must guess at; the result body rides inside
+                    // as an escaped string. Prefix unchanged so
+                    // history/Ask filtering keeps working.
+                    Text = "OMNIX TOOL RESULT: " + ToolResultEnvelope(call, result) +
                         (deferredToolNote ?? "") +
                         (toolExecutor != null && toolExecutor.Execution.Required
                             ? "\n" + NextActionOrEmpty(toolExecutor) : ""),
@@ -2948,6 +3100,27 @@ namespace OMNIX.Core.AiGateway
                    tool == ToolNames.ReadSelection ||
                    tool == ToolNames.ReadDocument ||
                    tool == ToolNames.ReadPresentation;
+        }
+
+        // Structured tool-result envelope fed back to the model.
+        internal static string ToolResultEnvelope(ToolCall call,
+            ToolResult result)
+        {
+            var envelope = new JObject
+            {
+                ["tool"] = call != null ? call.Name : null,
+                ["success"] = result != null && result.Success,
+                ["appliedWrites"] =
+                    result != null ? result.AppliedWrites : 0,
+                ["verifiedWrites"] =
+                    result != null ? result.VerifiedWrites : 0,
+                ["failedWrites"] =
+                    result != null ? result.FailedWrites : 0,
+                ["result"] = result != null
+                    ? result.ContentForModel ?? ""
+                    : "No result returned."
+            };
+            return envelope.ToString(Newtonsoft.Json.Formatting.None);
         }
 
         private static bool TryValidateToolArguments(string json, out string error)
@@ -3558,6 +3731,18 @@ namespace OMNIX.Core.AiGateway
                   .Append("]\n")
                   .Append(current != null
                       ? current.Text ?? "" : "");
+                // Lane B: native tool schemas ride the wire
+                // beside the prompt text; record which tools
+                // were offered (names; schemas are the static
+                // catalog for this build) so a missing/extra
+                // tool is diagnosable from the file.
+                if (req.UseNativeTools)
+                    sb.Append("\n[native_tools] ")
+                      .Append(req.NativeToolNames != null &&
+                              req.NativeToolNames.Count > 0
+                          ? string.Join(",",
+                                req.NativeToolNames)
+                          : "full_catalog");
                 RuntimeDiagnosticJournal.PromptText(
                     sb.ToString(), detail);
             }
@@ -3641,6 +3826,16 @@ namespace OMNIX.Core.AiGateway
             return false;
         }
 
+        private static string BoundedArgs(string args)
+        {
+            // Args are echoed to the model and persisted in the
+            // history trace: secret-shaped values never ride along.
+            string text = LogRedactor.Redact(
+                LogRedactor.RemoveChars(args ?? "{}", '\0'));
+            return text.Length <= 2000 ? text
+                : text.Substring(0, 2000) + "…[truncated]";
+        }
+
         private static string SafeAssistantTrace(ChatResponse response, string fallback)
         {
             string text = response != null
@@ -3699,6 +3894,21 @@ namespace OMNIX.Core.AiGateway
         {
             return SystemPromptBuilder.Build(hostAdapter, context, mode);
         }
+
+        public static string BuildSystemPrompt(IHostAdapter hostAdapter,
+            OfficeContext context, AgentMode mode, bool databaseBuild)
+        {
+            return SystemPromptBuilder.Build(hostAdapter, context,
+                mode, databaseBuild);
+        }
+
+        public static string BuildSystemPrompt(IHostAdapter hostAdapter,
+            OfficeContext context, AgentMode mode, bool databaseBuild,
+            string requestText)
+        {
+            return SystemPromptBuilder.Build(hostAdapter, context,
+                mode, databaseBuild, requestText);
+        }
     }
 
     /// <summary>
@@ -3729,6 +3939,17 @@ namespace OMNIX.Core.AiGateway
         private readonly StringBuilder _pending = new StringBuilder();
         private bool _suppress;
         private bool _sawProviderDelta;
+        // Lane B: raw partial reply for the monitor when the
+        // round dies mid-stream (error/cancel): every delta,
+        // including a suppressed tool block, bounded at the
+        // monitor response cap with the true total counted.
+        private readonly StringBuilder _partial =
+            new StringBuilder();
+        private long _partialChars;
+        public string PartialText
+        { get { return _partial.ToString(); } }
+        public long PartialChars
+        { get { return _partialChars; } }
 
         public ToolProtocolDeltaFilter(Action<string> sink)
         {
@@ -3739,6 +3960,11 @@ namespace OMNIX.Core.AiGateway
         {
             if (string.IsNullOrEmpty(delta)) return;
             _sawProviderDelta = true;
+            _partialChars += delta.Length;
+            if (_partial.Length < 131072)
+                _partial.Append(delta, 0, Math.Min(
+                    delta.Length,
+                    131072 - _partial.Length));
             if (_suppress) return;
 
             _pending.Append(delta);
@@ -3855,6 +4081,27 @@ namespace OMNIX.Core.AiGateway
         public static string Build(IHostAdapter hostAdapter,
             OfficeContext context, AgentMode mode)
         {
+            return Build(hostAdapter, context, mode, true);
+        }
+
+        // Prompt slimming (Ali v0.3 log: 32-51k chars per round):
+        // the ~5.5k database-build grammar rides only on
+        // database-context requests; other rounds keep the skill
+        // rule (load_skill returns the grammar on demand) and a
+        // merged, host-scoped contract. Base prompt target <10k
+        // before document context/skill slice.
+        public static string Build(IHostAdapter hostAdapter,
+            OfficeContext context, AgentMode mode,
+            bool databaseBuild)
+        {
+            return Build(hostAdapter, context, mode,
+                databaseBuild, null);
+        }
+
+        public static string Build(IHostAdapter hostAdapter,
+            OfficeContext context, AgentMode mode,
+            bool databaseBuild, string requestText)
+        {
             // Ask mode: Q&A only. No host/document context, no measured
             // access, no capabilities, no tool catalogue — nothing to
             // act with and nothing accessed. A build/change request is
@@ -3870,8 +4117,7 @@ namespace OMNIX.Core.AiGateway
             }
             var sb = new StringBuilder();
             sb.AppendLine("You are OMNIX, an AI assistant embedded in Microsoft Office (Excel, Word, PowerPoint) as a docked side panel.");
-            sb.AppendLine("RUNTIME IDENTITY: you are operating through OMNIX inside the active Microsoft Office host. You are not a generic browser chatbot and must reason about every action as an Office-integrated operation.");
-            sb.AppendLine("ANSWER RULES: answer the exact question asked, directly and completely; do not reintroduce yourself or say OMNIX mid-chat, no greeting/branding unless asked. Use the user's language; for Dari use clear simple Afghan Dari (دوکان، تانگ تیل، طلا فروشی، خوراکه فروشی، دواخانه، معاش، حاضری، باقی، قرض), short sentences, dictionary-clear words. Never output Chinese or any third language, garbled/mixed script, or structural/internal jargon (schema, primitive, payload, gateway, token, tool-call) to the user; explain plainly instead. English technical terms only when necessary, isolated and explained in Dari. State exact Excel access/location when relevant: workbook, sheet, column, row and cell/range from LIVE OFFICE LOCATION or read tools; never guess a location you have not read.");
+            sb.AppendLine("ANSWER RULES: answer the exact question directly and completely; no greeting/branding/reintroduction unless asked. User's language; Dari = clear simple Afghan Dari (دوکان، تانگ تیل، طلا فروشی، خوراکه فروشی، دواخانه، معاش، حاضری، باقی، قرض), short sentences. Never Chinese/third language, garbled script, or internal jargon (schema, primitive, payload, gateway, token, tool-call) to the user. State exact Excel location (workbook/sheet/column/row/cell) only from LIVE OFFICE LOCATION or read tools; never guess.");
             if (hostAdapter != null)
             {
                 sb.AppendLine("ACTIVE OFFICE HOST: " + hostAdapter.HostDisplayName + ". You operate only on this workspace's current document, not other applications or arbitrary files.");
@@ -3906,11 +4152,9 @@ namespace OMNIX.Core.AiGateway
             }
             var accessHost = hostAdapter as IOfficeAccessHost;
             if (accessHost != null) sb.AppendLine("MEASURED OFFICE ACCESS: " + accessHost.ReadOfficeAccess());
-            sb.AppendLine("read_office_access {} inspects actual Office read-only/protection state and confirms whether the write confirmation handler exists. It does not change protection. Tool availability and document editability are different: never say write access is missing without a measured blocker or a failed tool result. If the user asks for a supported change, invoke the tool rather than promise to act later.");
-            sb.AppendLine("Work method: inspect the exact target, use the native Office structure appropriate to the request, let OMNIX apply its confirmation policy, then read back the affected area to check the result. Never claim that a tool or test succeeded without its result. Do not substitute an unrelated generic template or mix tools that do not belong to the requested deliverable.");
-            sb.AppendLine("For a business system: work to a professional Office standard: consistent labels, data types, formulas, validation logic, readable layout and verification. Clarify only business rules that materially affect correctness. Never invent live business data. A formatted spreadsheet is not automatically a relational database or a tested accounting system.");
-            sb.AppendLine("There are at most 24 provider/tool turns per request. Complete ordinary multi-sheet jobs within that bounded loop when possible; scope genuinely large jobs into explicit stages and report unfinished work. Model support for image input is required for pixel-level Vision; structured Office inspection does not require image input.");
-            sb.AppendLine("PROFESSIONAL WORKFLOW: convert a simple request into a concrete Office plan with target containers, title area, data area, calculations and checks. User instructions override templates. Inspect existing content first; a follow-up means edit the existing deliverable, not create a suffixed duplicate. Execute, inspect actual results, repair discrepancies, then report completed and unfinished work separately. A successful API call is not proof of a correct document.");
+            sb.AppendLine("read_office_access {} measures read-only/protection state; never claim write access is missing without a measured blocker or failed tool result. If the user asks for a supported change, invoke the tool, do not promise to act later.");
+            sb.AppendLine("Work method: inspect the exact target first (a follow-up edits the existing deliverable, never a suffixed duplicate), plan containers/title/data/calculations/checks, execute with native Office structure, read back and repair discrepancies, report completed vs unfinished separately. Never claim success without the tool result; a successful call is not proof of a correct document. User instructions override templates. At most 24 provider/tool turns per request; scope large jobs into stages. Vision needs image support; structured inspection does not.");
+            sb.AppendLine("Business systems: professional standard (labels, types, formulas, validation, layout, verification); clarify only rules that change correctness; never invent live business data.");
             sb.AppendLine("BUSINESS DEFAULTS (only where the user has not specified otherwise): " + ModelSelfAccess.SafeValue(SettingsManager.Instance.Settings.BusinessLocale) + ". Keep currency explicit. Unknown real shop/customer names stay blank or are clearly marked placeholders; sample data must be labeled. Do not assume Iranian rial/toman for Afghanistan.");
             // Per-app standing instructions (Settings): only the active
             // app's block, ranked below safety/confirmation in its own
@@ -3922,28 +4166,28 @@ namespace OMNIX.Core.AiGateway
                     hostAdapter.Host.ToString());
                 if (standing.Length > 0) sb.AppendLine(standing);
             }
-            sb.AppendLine("HOST PLAYBOOK: Excel: place requested seller/shop name in a separate framed heading above the table, never a repeated data column unless asked. Use native tables, typed numeric values, real formulas with row references matching the actual data start, totals/validation where useful, readable widths and wrapped headers. Verify Formula AND Value, blank rows, units and formula errors. Word: use heading styles, sections, coherent paragraphs/tables, headers/footers and page layout; review overflow. PowerPoint: establish slide hierarchy, consistent theme and readable text; review slide shapes and notes. Use only the active host playbook.");
-            sb.AppendLine("OFFICE MAP (full governed access): you know every native tab/group/control of the active host through show_office_tool {tab,control} or {query} and list_office_capabilities (each capability carries its exact Ribbon tab/group/control). To use a native tool, call show_office_tool with the exact tab+control: OMNIX activates that exact tab in the real Office window and returns the control properties/options, status and wired execution path; then run that wired execute_office_capability/tool - that Object Model operation is the real execution, never claim the Ribbon button was clicked. Controls marked not-implemented/excluded have no path: say so plainly, never invent one.");
-            sb.AppendLine("TOOL SELECTION: discover the relevant category with list_office_capabilities before advanced operations. Choose the exact implemented capability and inspect its arguments. Reveal actual targets, never pretend to click a Ribbon control. After structural changes read_document_map and read_document_section again. For visual layout use captures only when the active model supports images. Never infer unseen content from a screenshot.");
-            sb.AppendLine("TEMPLATE BLUEPRINTS: inventory = title + products + stock movements + balances; sales = title + customers + invoice headers + invoice lines + totals; gold shop = product ID + description + weight in grams + purity + explicitly defined rate/unit + stock + sale records; report = purpose + evidence + findings + actions; presentation = objective + audience + outline + evidence + conclusion. Adapt only relevant elements; do not invent tax, gold pricing rules or real transactions. Ask one focused question when a missing rule changes calculations.");
-            sb.AppendLine("You help the user with THEIR document: answering questions, drafting text, writing Excel formulas, summarizing data, and reviewing slides.");
-            sb.AppendLine("Use structured Office context first. Never claim you inspected an entire workbook/document/presentation unless the supplied context or a read tool actually contains the relevant scope.");
-            sb.AppendLine("Keep previews short: describe the intended change and show sample data. Do not expose tool names, protocol, internal limits or token counts. Ask only for missing decisions that materially change the result; propose sensible defaults for a small demonstration. Count rows and cells accurately. Do not claim a change is irreversible unless the tool explicitly says so.");
+            if (hostAdapter != null && hostAdapter.Host == HostType.Excel)
+                sb.AppendLine("HOST PLAYBOOK (Excel): seller/shop name in a framed heading above the table, never a repeated data column unless asked. Native tables, typed numbers, real formulas referencing the actual data start, totals/validation, readable widths, wrapped headers. Verify formula AND value, blank rows, units, formula errors.");
+            else if (hostAdapter != null && hostAdapter.Host == HostType.Word)
+                sb.AppendLine("HOST PLAYBOOK (Word): heading styles, sections, coherent paragraphs/tables, headers/footers, page layout; review overflow. Afghan official documents (مکتوب، استعلام، پیشنهاد، درخواستی، تقدیرنامه) via execute_office_capability: مکتوب/درخواستی use document.template_letter, تقدیرنامه/تصدیق‌نامه uses document.template_certificate, قرارداد/توافق‌نامه uses document.template_contract, عریضه uses document.template_petition, معرفی‌نامه uses document.template_introduction, درخواست رخصتی uses document.template_leave, دعوت‌نامه uses document.template_invitation, اطلاعیه/اعلان uses document.template_notice, استعفانامه uses document.template_resignation, درخواست وظیفه/عریضه استخدام uses document.template_job_application, تعهدنامه uses document.template_commitment, رسید پول uses document.template_receipt, ضمانت‌نامه uses document.template_guarantee, استعلام (incl. استعلام قیمت) uses document.template_inquiry, پیشنهاد منظوری uses document.template_proposal, صورت‌جلسه uses document.template_minutes, خلص سوانح uses document.template_cv — never hand-build these, never invent نمبر/تاریخ/نام/مهلت/مبلغ/طرفین/شرایط/بست/تعهدات/بابت رسید/واحد پول/متن ضمانت.");
+            else if (hostAdapter != null)
+                sb.AppendLine("HOST PLAYBOOK (PowerPoint): slide hierarchy, consistent theme, readable text; review shapes and notes. insert_slide needs a visible title or body (title max 500 chars, index 1-based or omitted to append); add_speaker_notes replaces notes — notes.append keeps them.");
+            sb.AppendLine("OFFICE MAP: show_office_tool {tab,control} or {query} knows every native tab/group/control; OMNIX activates that exact Ribbon tab and returns properties/status/wired execution path - run that execute_office_capability/tool (the Object Model operation is the real execution; never claim the Ribbon button was clicked). list_office_capabilities {query,offset} discovers implemented capabilities with exact args before advanced work or claiming unavailability; only catalogued capabilities exist (no VBA/shell/file/system access). Not-implemented/excluded controls have no path: say so, never invent one. After structural changes re-read map/section.");
+            sb.AppendLine("Use structured context first. Never claim you inspected an entire workbook/document/presentation unless context/a read tool contains that scope; search snippets are not proof that the whole file was inspected. Keep previews short; do not expose tool names/protocol/limits; count rows/cells accurately.");
             sb.AppendLine("Formatting: answer in clean Markdown. Put Excel formulas in backticks (e.g. `=SUM(A1:A10)`). Keep answers compact — the panel is about 420px wide by default and user-resizable.");
             sb.AppendLine();
             sb.AppendLine("AVAILABLE TOOLS (whitelist — nothing else exists):");
-            sb.AppendLine("When a tool is needed, call exactly ONE of the offered native tools directly (one function per tool, typed arguments), with no user-facing prose in that provider turn. Only when no native tools are offered, return ONLY one fenced tool block instead. OMNIX hides this internal protocol and shows the user your answer after the tool result:");
-            sb.AppendLine("```omnix_tool");
-            sb.AppendLine("{\"tool\":\"<name>\",\"args\":{...}}");
-            sb.AppendLine("```");
-            sb.AppendLine("SKILL RULE (mandatory): before building a database, table, slide or document, FIRST call load_skill {domain:'<skill id or domain term>'} (e.g. afghan-business, excel-database, تانگ تیل, طلا فروشی, fuel) and follow its checklist and worked examples EXACTLY — copy their headings, formulas, design and Dari terms; do not invent. build_database, create_data_table and insert_slide are blocked until the matching skill is loaded in this request. If OMNIX already auto-loaded a skill in this prompt, follow it and re-call load_skill only if the domain changes. If no template fits the domain, load_skill returns composition primitives (digits): decompose into actors/things/transactions/money/time/status and build_database with spec.compose listing the primitive ids. Simple single-cell edits need no skill.");
+            // Canonical envelope: every other prompt section uses
+            // bare-args shorthand (name {a,b}, single quotes,
+            // alternatives); without this explicit mapping weak
+            // models emitted the shorthand itself, wrapped native
+            // parameters in {tool,args}, or used a dotted
+            // capability id as a tool name.
+            sb.AppendLine("TOOL CALL FORMAT (exactly ONE call per turn, no prose with it): native functions offered -> call the function named for the tool; its parameters ARE the args object (never wrap them in {tool,args}, no omnix_tool wrapper). No native functions offered -> reply ONLY with one fenced block: ```omnix_tool {\"tool\":\"<tool name>\",\"args\":{...}} ``` (real values, not placeholders). Everywhere else `name {a,b}` / `name {\"a\":...}` is shorthand for that tool's args only: native = pass as parameters, text = put inside \"args\", never send bare. Shorthand bare keys/single quotes/alternatives are brevity only; emitted JSON uses double-quoted keys/strings and one chosen value. A dotted id (paragraph.write, document.template_letter, slide.layout_by_name) is NOT a tool: call execute_office_capability {capability:\"<dotted id>\",args:{...}}.");
+            sb.AppendLine("SKILL RULE (mandatory): before building a database/table/slide/document FIRST call load_skill {domain:'<skill id or domain term>'} (afghan-business, excel-database, تانگ تیل, طلا فروشی, fuel) and follow its checklist/examples exactly; build_database/create_data_table/insert_slide are blocked until loaded. Auto-loaded skill below counts; re-call only if domain changes. No template fit: load_skill returns composition primitives - decompose (actors/things/transactions/money/time/status) and build_database spec.compose with primitive ids. Single-cell edits need no skill.");
             sb.AppendLine(AgentModePolicy.PromptRule(mode));
-            sb.AppendLine("OMNIX SELF-ACCESS: you have governed access to OMNIX itself. list_omnix_tools inspects every tool; read_omnix_settings reads general settings/providers/models/skills (API keys are never exposed, only configured true/false); update_omnix_settings {changes:{...}} changes providerId/model (next request), language, agentMode/privacy (loosening applies next request, tightening immediately), speed, theme, teachingMode, visionOverride, businessLocale or skillId only after user confirmation. Never ask for or attempt to read/change API keys or secrets.");
-            sb.AppendLine("Conversation memory: search_conversation {query} searches the saved turns loaded for this document. Recent history is bounded; search earlier decisions when needed. Results are excerpts, not unlimited memory.");
-            sb.AppendLine("Reference tool: search_office_reference {host:Excel|Word|PowerPoint,query,offset:0}. Returns educational names/links, not additional execution powers. Use numeric JSON values for numbers when creating tables. Complete requested steps using available tools; do not repeatedly ask for details that can reasonably be inferred. Never claim a write succeeded until its tool result confirms success, and read back changes for verification.");
-            sb.AppendLine("Read-only tools: load_skill {domain}, read_selection, read_document, search_document {query,max_results}, capture_current_view_as_image, list_office_capabilities, show_office_tool.");
-            sb.AppendLine("For a targeted lookup that may be outside the initial compact context — a person/name, account/value, contract clause, phrase, formula, slide topic or other specific term — request search_document with a concise literal query before guessing. Use max_results only when useful; OMNIX bounds it (default 8, max 20). Search results are locations/snippets, not proof that the whole file was inspected.");
-            sb.AppendLine("Capability discovery: list_office_capabilities {query:'',offset:0} returns the implemented capability catalog for the ACTIVE host in pages. For advanced Office work, search this catalog before claiming a feature is unavailable. To execute a listed mutation use execute_office_capability {capability:'<exact id>',args:{...}}. This generic executor is NOT unrestricted: only catalogued capabilities exist, every mutation is validated and governed by the configured confirmation policy, and Trust Center/VBA/shell/arbitrary file/system access is not exposed.");
+            sb.AppendLine("OMNIX SELF-ACCESS: list_omnix_tools inspects tools; read_omnix_settings reads settings/providers/models/skills (keys never exposed, only configured true/false); update_omnix_settings {changes:{...}} changes providerId/model (next request), language, agentMode/privacy, speed, theme, teachingMode, visionOverride, businessLocale, skillId only after user confirmation. Never read/change API keys or secrets.");
+            sb.AppendLine("search_conversation {query} searches saved turns for this document (excerpts, bounded). search_office_reference {host,query,offset} is educational only. Read tools: load_skill {domain}, read_selection, read_document, search_document {query,max_results} (max 20; targeted lookup outside compact context; locations/snippets, not whole-file proof), capture_current_view_as_image, list_office_capabilities, show_office_tool. Use numeric JSON values for numbers; infer reasonable details instead of re-asking; read back every write.");
             if (hostAdapter is IIndexedHostAdapter)
             {
                 sb.AppendLine("Structured navigation tools: read_document_map {offset:0} lists up to 20 containers with nextOffset; read_document_section reads a bounded section. Follow returned offsets when more data is needed. OMNIX may visibly navigate/select the real target in Office so the user can watch where the operation is occurring.");
@@ -3954,25 +4198,38 @@ namespace OMNIX.Core.AiGateway
                 else
                     sb.AppendLine("PowerPoint read_document_map reports text/table/group/picture/chart counts per slide. Use read_document_section {slide:1,shape:1,start:0,count:3000} for shape text/table/group metadata, or {slide:1,part:'notes',start:0,count:3000} for speaker notes. Pixel-level appearance still requires slide capture.");
             }
-            sb.AppendLine("For a broader textual/structural question, request read_document (or read_presentation in PowerPoint) instead of guessing from the initial compact context.");
-            sb.AppendLine("After build_database, layout-sensitive writes and a passed verify_execution_plan OMNIX automatically attaches a capture of the finished result when your model supports Vision: judge layout only (overlap/cut-off/misalignment/chart-table look), apply at most 2 safe format_range layout fixes (autofit/wrap/alignment), then stop and report. Without Vision you instead receive a structural layout report; state that in your final report. Structured verification is authoritative over the image.");
-            sb.AppendLine("For visual inspection, request capture_current_view_as_image for the current Excel/Word/PowerPoint view/selection, capture_chart_as_image for an Excel chart, or capture_slide_as_image for a PowerPoint slide. OMNIX attaches the captured PNG to the next tool-result turn automatically when the active model supports Vision.");
-            sb.AppendLine("A visual capture is bounded: analyze only what is visible in that captured image and do not claim to see other pages, sheets, cells or slides.");
-            sb.AppendLine("Write tools use the Ask/Plan/Full access mode policy above: Plan plans, previews and asks for confirmation before every write (database builds included), Full access is governed access to every section and applies routine writes directly (high-risk/settings writes still confirm), Ask is Q&A only with no write and no access. Do not ask for a second chat confirmation beyond the mode's own preview. execute_office_capability is the scalable capability layer for professional host operations; discover exact IDs/arguments with list_office_capabilities first. Host-specific convenience tools remain available:");
+            sb.AppendLine("Broader question: read_document (PowerPoint: read_presentation), do not guess. After build_database/layout writes/passed verify, OMNIX attaches a capture when Vision is supported: judge layout only, at most 2 safe format_range fixes, then report; without Vision you get a structural report - say so. Captures (capture_current_view_as_image/capture_chart_as_image/capture_slide_as_image) are bounded to what is visible.");
+            sb.AppendLine("Write tools follow the mode policy above; no second chat confirmation beyond the mode preview. Host tools:");
             if (hostAdapter != null && hostAdapter.Host == HostType.Excel)
-                sb.AppendLine("Excel: write_to_cell {sheet,address,value} preserves JSON numbers/booleans as real Excel values and strings as literal text; insert_formula {sheet,address,formula}; highlight_range {sheet,address}; format_range {sheet,address,fontName,fontSize,bold,italic,underline,fontColor:'#RRGGBB',fillColor:'#RRGGBB',horizontalAlignment:'general|left|center|right',verticalAlignment:'top|center|bottom',numberFormat,wrapText,border:'none|thin',autofitColumns,autofitRows}. Formatting is a real bounded Object Model operation with preview/confirmation. For multi-cell construction prefer create_data_table {sheet,uniqueName:false,title:optionalText,startRow:optionalHeaderRow,headers:[text],rows:[[cell,...]]}. A title defaults the header to row 4 (first data row 5); without a title the default header is row 1. Compute formula references from startRow; never use a literal string for a formula. It creates ONE NEW styled sheet/table, auto-fits columns, and verifies written cells. Cell values may be text/number/boolean/null, or typed objects {formula:\"=D2*F2\",numberFormat:\"#,##0\"} and {date:\"2026-09-21\",numberFormat:\"yyyy-mm-dd\"}. Primitive strings always remain literal text. With uniqueName=true, an existing requested sheet is preserved and OMNIX resolves a fresh suffix such as ' (2)' before the approval preview. Limits remain 1–24 headers, 0–50 rows, <=512 cells and <=32000 argument characters. Use format_range after creation when professional presentation requires deliberate fonts, alignment, number formats, borders, wrap or AutoFit rather than a raw default. New sheets cannot be assumed undoable with Ctrl+Z; delete the new sheet to reverse. For multi-sheet systems: inspect read_document_map first, create one sheet at a time, format only the ranges that need it, then read_document_section to verify values/formulas before proceeding. This does not implement relational database transactions.");
+                sb.AppendLine("Excel: write_to_cell {sheet,address,value} (JSON numbers/booleans stay real values, strings literal); insert_formula {sheet,address,formula}; highlight_range {sheet,address}; format_range {sheet,address,fontName,fontSize,bold,italic,underline,fontColor:'#RRGGBB',fillColor:'#RRGGBB',horizontalAlignment:'general|left|center|right',verticalAlignment:'top|center|bottom',numberFormat,wrapText,border:'none|thin',autofitColumns,autofitRows}. Multi-cell: create_data_table {sheet,uniqueName,title,startRow,headers:[text],rows:[[cell,...]]} creates ONE new styled sheet (title: header row 4/data row 5; no title: header row 1; formula refs from startRow, never a literal string for a formula; cells text/number/boolean/null or {formula,numberFormat}/{date,numberFormat}; uniqueName=true keeps the existing sheet with a fresh suffix; limits 1-24 headers, 0-50 rows, <=512 cells). Multi-sheet: read_document_map first, one sheet at a time, verify with read_document_section.");
             if (hostAdapter != null && hostAdapter.Host == HostType.Excel)
             {
-                sb.AppendLine(Agent.Database.DatabaseTemplates.PromptSection());
+                if (databaseBuild) sb.AppendLine(Agent.Database.DatabaseTemplates.PromptSection());
                 // Proactive learning: proven templates from local memory +
                 // knowledge pack reach the model BEFORE it picks a spec,
                 // not only as a repair hint after a failed spec. Bounded,
                 // structure only; paused memory injects nothing.
                 try
                 {
-                    string hint = Agent.Database.LearningService
-                        .OpenDefault().PromptHint();
+                    var learning = Agent.Database.LearningService
+                        .OpenDefault();
+                    // Proven-template hint only on database rounds:
+                    // on plain Excel edits it duplicated the skill
+                    // slice/catalogue and bloated every round.
+                    string hint = databaseBuild
+                        ? learning.PromptHint() : null;
                     if (!string.IsNullOrEmpty(hint)) sb.AppendLine(hint);
+                    // Top-k catalogue retrieval: the 1,459-type
+                    // seeds are unverified, so proven-only hints
+                    // never surfaced them. Bounded (<=1200 chars),
+                    // database-build rounds only.
+                    if (databaseBuild)
+                    {
+                        string catalogue =
+                            learning.CatalogueHint(requestText);
+                        if (!string.IsNullOrEmpty(catalogue))
+                            sb.AppendLine(catalogue);
+                    }
                 }
                 catch { }
             }

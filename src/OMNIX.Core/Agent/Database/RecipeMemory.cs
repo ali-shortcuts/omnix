@@ -524,6 +524,7 @@ namespace OMNIX.Core.Agent.Database
             string slug = (value ?? "").Trim().ToLowerInvariant()
                 .Replace('-', '_').Replace(' ', '_');
             if (KnownKinds.Contains(slug) ||
+                CatalogueRecipes.Kinds.Contains(slug) ||
                 DatabaseTemplates.Names.Contains(slug))
                 return slug;
             try

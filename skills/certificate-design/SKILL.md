@@ -17,6 +17,7 @@ priority: 10
 - course+date match records.
 - serial number unique when register exists.
 - border/design prints cleanly A4 landscape/portrait as chosen.
+- Typed template first: تقدیرنامه/تصدیق‌نامه -> execute_office_capability document.template_certificate {language,organization,certificateNumber,date,recipient,title,achievement,from,attachments} (title carries تصدیق‌نامه فراغت); never hand-build, never invent recipient/achievement/serial.
 - Tool: load_skill, then execute_office_capability; preview/confirm, read-back verify, exact report. Simple Dari/English; never invent names/rates/dates; AFN/USD separate.
 ## Checks
 - FORBIDDEN: certificate for uncompleted course.

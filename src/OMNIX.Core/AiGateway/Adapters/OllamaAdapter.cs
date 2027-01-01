@@ -241,7 +241,8 @@ namespace OMNIX.Core.AiGateway.Adapters
                     Logger.Gateway("Ollama rejected native tool schema; retrying this turn with OMNIX text-protocol fallback.");
                     var fallback = new ChatRequest
                     {
-                        SystemPrompt = request.SystemPrompt,
+                        SystemPrompt = (request.SystemPrompt ?? "") +
+                            ProviderProtocol.TextTransportNotice,
                         History = request.History,
                         UserTurn = request.UserTurn,
                         UseNativeTools = false,

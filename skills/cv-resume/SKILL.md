@@ -6,7 +6,7 @@ version: 1.0
 host: word
 title_en: CV and resume
 title_fa: سی‌وی
-triggers: cv resume writing, سی وی کاری, خلاصه سوانح
+triggers: cv resume writing, cv, resume, سی وی کاری, سی وی, رزومه, سوانح, خلاصه سوانح, خلص سوانح, خلص‌سوانح
 task_types: edit, format, report
 language: fa,en
 priority: 10
@@ -17,7 +17,7 @@ priority: 10
 - achievements quantified only with real numbers user gives.
 - one-two pages, readable font.
 - Dari/English version direction correct.
-- Tool: load_skill, then execute_office_capability; preview/confirm, read-back verify, exact report. Simple Dari/English; never invent names/rates/dates; AFN/USD separate.
+- Tool: load_skill, then execute_office_capability document.template_cv {language,name,profession,phone,email,city,summary,experience[{role,organization,dates,details}],education[{degree,school,dates,details}],skills[],languages[]} with only details the user gave (missing name/contact stay placeholders); preview/confirm, read-back verify, exact report. Simple Dari/English; never invent names/rates/dates; AFN/USD separate.
 ## Checks
 - FORBIDDEN: inventing experience/degrees.
 - photo/personal data user did not approve.

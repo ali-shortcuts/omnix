@@ -10,9 +10,9 @@ namespace OMNIX.Core.Agent
 {
     /// <summary>
     /// Bundled training/knowledge corpus (knowledge/excel-training-corpus.jsonl,
-    /// embedded as OMNIX.KnowledgeCorpus.jsonl): 19,557 structured records —
+    /// embedded as OMNIX.KnowledgeCorpus.jsonl): 21,022 structured records —
     /// Excel functions/shortcuts/techniques, formula recipes, Word/PowerPoint
-    /// techniques, the 323 implemented Office capabilities, 134 composition
+    /// techniques, the 324 implemented Office capabilities, 134 composition
     /// primitives, the Dari lexicon, skill routing, template entities,
     /// Afghan provinces, Jalali months, file formats and OMNIX tools. Every
     /// record carries prompt_en/prompt_fa, answer, guidance, source,
@@ -154,7 +154,7 @@ namespace OMNIX.Core.Agent
         // for EVERY match on EVERY query (a "SUM" query matches
         // ~2,700 records; Prelude runs three such searches
         // before any gateway phase). On-demand per record, not
-        // built for all 19,557 up front -- a narrow first query
+        // built for all 21,022 up front -- a narrow first query
         // (DSUM, 2 matches) must not pay for the whole corpus.
         // Concurrent searches may compute the same slot twice;
         // the value is identical and the reference write atomic.

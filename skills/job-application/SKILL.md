@@ -17,6 +17,7 @@ priority: 10
 - attachments list matches actual documents.
 - identity fields placeholders when missing.
 - formal عریضه structure.
+- Typed first: document.template_job_application {position,applicant,education,body,deadline,attachments}; بست exact, ضمایم match real documents.
 - Tool: load_skill, then execute_office_capability; preview/confirm, read-back verify, exact report. Simple Dari/English; never invent names/rates/dates; AFN/USD separate.
 ## Checks
 - FORBIDDEN: inventing تذکره/education.

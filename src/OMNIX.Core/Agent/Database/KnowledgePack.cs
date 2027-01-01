@@ -545,13 +545,15 @@ namespace OMNIX.Core.Agent.Database
 
         /// <summary>
         /// Pack shipped inside the app: the thirteen tested Afghan templates as seed
-        /// recipes plus their defaults, so learning works fully offline and a
+        /// recipes, one catalogue recipe per template category (from the
+        /// 1,459-type catalogue), plus their defaults, so learning works fully offline and a
         /// failed fetch changes nothing. Mirrors knowledge/knowledge-pack.json.
         /// </summary>
         public static KnowledgePack BundledPack()
         {
             const string stamp = "2026-12-21T00:00:00Z";
-            var pack = new KnowledgePack { Version = "1.2.0", GeneratedUtc = stamp };
+            const string catalogueStamp = "2026-12-31T00:00:00Z";
+            var pack = new KnowledgePack { Version = "1.3.0", GeneratedUtc = stamp };
             pack.TemplateDefaults["default.language"] = "fa";
             pack.TemplateDefaults["default.capacity"] = "200";
             foreach (string name in DatabaseTemplates.Names)
@@ -560,11 +562,13 @@ namespace OMNIX.Core.Agent.Database
                 var spec = DatabaseTemplates.Load(name, new JObject(), out errors);
                 if (spec == null) continue; // a broken template must not break the pack
                 pack.Recipes.Add(RecipeMemory.FromSpec(spec, name, verified: true,
-                    corrections: 0, stageCount: 0, appVersion: "0.3", utcStamp: stamp));
+                    corrections: 0, stageCount: 0, appVersion: "0.4", utcStamp: stamp));
                 pack.TemplateDefaults[name + ".language"] = spec.Language;
                 pack.TemplateDefaults[name + ".capacity"] =
                     spec.Capacity.ToString(CultureInfo.InvariantCulture);
             }
+            pack.GeneratedUtc = catalogueStamp;
+            pack.Recipes.AddRange(CatalogueRecipes.Seeds());
             pack.Recipes = pack.Recipes.OrderBy(r => r.Hash, StringComparer.Ordinal).ToList();
             return pack.StampChecksum();
         }

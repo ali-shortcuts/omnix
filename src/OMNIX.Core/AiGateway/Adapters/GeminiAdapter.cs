@@ -282,7 +282,8 @@ namespace OMNIX.Core.AiGateway.Adapters
                     Logger.Gateway("Gemini rejected native function declarations; retrying this provider turn with OMNIX text-protocol fallback.");
                     var fallback = new ChatRequest
                     {
-                        SystemPrompt = request.SystemPrompt,
+                        SystemPrompt = (request.SystemPrompt ?? "") +
+                            ProviderProtocol.TextTransportNotice,
                         History = request.History,
                         UserTurn = request.UserTurn,
                         UseNativeTools = false,

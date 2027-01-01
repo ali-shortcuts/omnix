@@ -136,6 +136,18 @@ namespace OMNIX.Core.Agent.Database
                     listsSheet = listsSheet.Substring(0, 30);
                 listsSheet = listsSheet.TrimEnd();
             }
+            // Workbook navigation tabs (top row of every sheet):
+            // lists, entities in dependency order, summary last.
+            // A summary whose every metric is zero filler is not
+            // built at all (no empty گزارش sheet, no tab to it).
+            int keptMetricCount = KeptSummaryMetrics(spec).Count;
+            bool hasSummary = spec.Summary != null &&
+                keptMetricCount > 0;
+            var navSheets = new List<string>();
+            if (listColumns.Count > 0) navSheets.Add(listsSheet);
+            navSheets.AddRange(ordered.Select(e => e.Sheet));
+            if (hasSummary)
+                navSheets.Add(spec.Summary.Sheet);
             if (listColumns.Count > 0)
             {
                 plan.Sheets.Add(listsSheet);
@@ -145,7 +157,7 @@ namespace OMNIX.Core.Agent.Database
                 // below a 34-row province list.
                 int listsEnd = HeaderRow +
                     listColumns.Max(c => c.Values.Count);
-                plan.Stages.Add(ListsStage(spec, listsSheet, listColumns, listsEnd));
+                plan.Stages.Add(ListsStage(spec, listsSheet, listColumns, listsEnd, navSheets));
                 designSheets.Add(new DesignSheet
                 {
                     Sheet = listsSheet, Title = spec.IsPersian ? "فهرست‌های مرجع" : "Reference lists",
@@ -155,24 +167,76 @@ namespace OMNIX.Core.Agent.Database
                 });
             }
 
+            var freezeItems = new List<SheetBatchItem>();
+            // Guard conditional-format stages batch ACROSS
+            // sheets by kind (cycle10 speed): blank-required,
+            // duplicate-IMEI, invalid-Jalali and leave-mismatch
+            // rules were one stage per entity run — 22 of
+            // fuel_station's 93 stages, each paying reveal +
+            // pace yield + journal + deferred-verify round
+            // trips for one FormatConditions.Add. They collect
+            // here and land as conditional.formula items stages
+            // once every sheet exists (below); the IMEI
+            // validation half (db-uniqval-*) is functional, not
+            // cosmetic, and stays inline per entity.
+            var reqGuardStages = new List<CompiledStage>();
+            var uniqGuardStages = new List<CompiledStage>();
+            var jalaliGuardStages = new List<CompiledStage>();
+            var leaveGuardStages = new List<CompiledStage>();
+            // Typed validation batches ACROSS sheets too
+            // (cycle12 speed): validation was one
+            // validation.batch stage per entity even though
+            // every item already names its own sheet and the
+            // apply path re-enters per item — fuel paid ~9
+            // stage round trips (reveal, pace yield, journal
+            // particles, deferred-verify bookkeeping) for
+            // items that pack into 12-check chunks. Collected
+            // here and landed once every sheet exists (lookup
+            // sources included), exactly like the guards.
+            var validationStages = new List<CompiledStage>();
             foreach (var entity in ordered)
             {
                 plan.Sheets.Add(entity.Sheet);
-                plan.Stages.Add(CreateTableStage(spec, entity, dataEnd));
+                plan.Stages.Add(CreateTableStage(spec, entity, dataEnd, navSheets));
                 plan.Stages.AddRange(FormatStages(spec, entity, dataEnd));
-                plan.Stages.AddRange(ValidationStages(spec, entity, dataEnd, listsSheet, listColumns, listColumnIndex));
-                plan.Stages.AddRange(RequiredMissingStages(spec, entity, dataEnd));
-                plan.Stages.AddRange(UniqueImeiStages(spec, entity, dataEnd));
-                plan.Stages.AddRange(JalaliHighlightStages(spec, entity, dataEnd));
-                plan.Stages.AddRange(LeaveMismatchStages(spec, entity, dataEnd));
+                validationStages.AddRange(ValidationStages(spec, entity, dataEnd, listsSheet, listColumns, listColumnIndex));
+                reqGuardStages.AddRange(RequiredMissingStages(spec, entity, dataEnd));
+                foreach (var imeiStage in UniqueImeiStages(spec, entity, dataEnd))
+                {
+                    if (imeiStage.Id.StartsWith("db-uniq-",
+                            StringComparison.Ordinal))
+                        uniqGuardStages.Add(imeiStage);
+                    else
+                        plan.Stages.Add(imeiStage);
+                }
+                jalaliGuardStages.AddRange(JalaliHighlightStages(spec, entity, dataEnd));
+                leaveGuardStages.AddRange(LeaveMismatchStages(spec, entity, dataEnd));
                 plan.Stages.AddRange(FillDownStages(spec, entity, dataEnd));
-                plan.Stages.Add(FreezeStage(spec, entity));
+                freezeItems.Add(FreezeBatchItem(spec, entity));
                 designSheets.Add(new DesignSheet
                 {
                     Sheet = entity.Sheet, Title = entity.Title, Role = "data",
                     Fields = entity.Fields, DataEnd = dataEnd, Entity = entity
                 });
             }
+            plan.Stages.AddRange(BatchValidationStages(
+                spec, validationStages));
+            plan.Stages.AddRange(BatchGuardStages(spec,
+                reqGuardStages, "db-req",
+                "برجسته‌کردن خانه‌های ضروری خالی در {0} برگ",
+                "Highlight blank required cells in {0} sheets"));
+            plan.Stages.AddRange(BatchGuardStages(spec,
+                uniqGuardStages, "db-uniq",
+                "برجسته‌کردن IMEI تکراری در {0} برگ",
+                "Highlight duplicate IMEI in {0} sheets"));
+            plan.Stages.AddRange(BatchGuardStages(spec,
+                jalaliGuardStages, "db-jalali",
+                "برجسته‌کردن تاریخ جلالی نامعتبر در {0} برگ",
+                "Highlight invalid Jalali dates in {0} sheets"));
+            plan.Stages.AddRange(BatchGuardStages(spec,
+                leaveGuardStages, "db-leave",
+                "برجسته‌کردن ناهماهنگی روزهای رخصتی در {0} برگ",
+                "Highlight leave-day mismatches in {0} sheets"));
 
             // Derived aggregate fields (stock) reference movement sheets
             // that may be created after their own sheet (sales lookup ->
@@ -180,16 +244,15 @@ namespace OMNIX.Core.Agent.Database
             // only once every entity sheet exists.
             plan.Stages.AddRange(AggregateStages(spec, ordered, dataEnd));
 
-            if (spec.Summary != null && spec.Summary.Metrics.Count > 0)
+            if (hasSummary)
             {
                 plan.Sheets.Add(spec.Summary.Sheet);
-                plan.Stages.Add(SummaryStage(spec, dataEnd));
-                plan.Stages.Add(FreezeStage(spec, null));
+                plan.Stages.Add(SummaryStage(spec, dataEnd, navSheets));
+                freezeItems.Add(FreezeBatchItem(spec, null));
                 designSheets.Add(new DesignSheet
                 {
                     Sheet = spec.Summary.Sheet, Title = spec.Summary.Title, Role = "summary",
-                    DataEnd = HeaderRow + spec.Summary.Metrics.Count +
-                              MissingCounterCount(spec) +
+                    DataEnd = HeaderRow + keptMetricCount +
                               (spec.SampleData ? 1 : 0),
                     Fields = new List<DbField>
                     {
@@ -200,6 +263,18 @@ namespace OMNIX.Core.Agent.Database
                     }
                 });
             }
+            // Freeze every sheet in ONE batched stage (cycle9):
+            // per-entity freeze stages were 5-9 stage round
+            // trips (reveal, pace yield, journal, deferred
+            // verify) for one Activate+FreezePanes each. The
+            // batch still activates each sheet in turn inside
+            // Apply and ends on the summary/last sheet, exactly
+            // where the per-sheet stages ended; it must wait
+            // until every sheet exists, so it lands here.
+            plan.Stages.AddRange(SheetBatchStages(spec,
+                "db-freeze", "window.freeze_panes", freezeItems,
+                "ثابت‌کردن سرستون‌ها در {0} برگ",
+                "Freeze headers in {0} sheets"));
             // Sheet collisions after suffix/truncation: the parser
             // checks uniqueness pre-suffix, but listsSuffix (" 2"
             // retry) or 31-char truncation can land the lists sheet
@@ -2264,6 +2339,35 @@ namespace OMNIX.Core.Agent.Database
         /// (255 cap) and format ranges previously compiled
         /// clean however Excel would refuse them mid-build.
         /// </summary>
+        private static void GuardCapabilityArgs(
+            string capability, JObject args)
+        {
+            string formula = (string)args["formula"];
+            if (capability == "conditional.formula")
+                OfficeWriteSafety.ValidateConditionalFormula(formula);
+            else if (capability == "validation.custom_formula")
+                OfficeWriteSafety.ValidateValidationCustomFormula(
+                    formula);
+            else if (capability == "validation.list")
+            {
+                string source = (string)args["source"];
+                if (source == null || source.Length > 255)
+                    throw new ArgumentException(
+                        "validation list source " +
+                        "exceeds Excel's 255-" +
+                        "character limit; put the " +
+                        "choices on the reference-" +
+                        "lists sheet.");
+            }
+            else if (formula != null)
+                OfficeWriteSafety.ValidateExcelFormula(formula);
+            var format = args["numberFormat"];
+            if (format != null &&
+                format.Type == JTokenType.String)
+                OfficeWriteSafety.ValidateNumberFormat(
+                    (string)format);
+        }
+
         private static void GuardStageFormulas(
             CompiledDatabasePlan plan)
         {
@@ -2274,19 +2378,39 @@ namespace OMNIX.Core.Agent.Database
                 {
                     if (stage.Tool == "insert_formula")
                     {
-                        string formula =
-                            (string)stage.Args["formula"];
-                        OfficeWriteSafety.ValidateExcelFormula(
-                            formula);
+                        // Batched cells stage: every cell formula
+                        // is guarded, not only a top-level one.
+                        var cells = stage.Args["cells"] as JArray;
+                        if (cells != null)
+                        {
+                            foreach (var cell in
+                                     cells.OfType<JObject>())
+                                if (cell["formula"] != null)
+                                    OfficeWriteSafety
+                                        .ValidateExcelFormula(
+                                            (string)cell["formula"]);
+                        }
+                        else
+                            OfficeWriteSafety.ValidateExcelFormula(
+                                (string)stage.Args["formula"]);
                     }
                     else if (stage.Tool == "format_range")
                     {
-                        var format = stage.Args["numberFormat"];
-                        if (format != null &&
-                            format.Type == JTokenType.String)
-                            OfficeWriteSafety
-                                .ValidateNumberFormat(
-                                    (string)format);
+                        // Batched ranges stage: guard every item's
+                        // number format.
+                        var ranges = stage.Args["ranges"] as JArray;
+                        var formatObjects = ranges != null
+                            ? ranges.OfType<JObject>().ToList()
+                            : new List<JObject> { stage.Args };
+                        foreach (var formatObject in formatObjects)
+                        {
+                            var format = formatObject["numberFormat"];
+                            if (format != null &&
+                                format.Type == JTokenType.String)
+                                OfficeWriteSafety
+                                    .ValidateNumberFormat(
+                                        (string)format);
+                        }
                     }
                     else if (stage.Tool ==
                              "execute_office_capability")
@@ -2295,41 +2419,39 @@ namespace OMNIX.Core.Agent.Database
                             (string)stage.Args["capability"];
                         var args = stage.Args["args"] as JObject;
                         if (args == null) continue;
-                        string formula =
-                            (string)args["formula"];
-                        if (capability ==
-                            "conditional.formula")
-                            OfficeWriteSafety
-                                .ValidateConditionalFormula(
-                                    formula);
-                        else if (capability ==
-                                 "validation.custom_formula")
-                            OfficeWriteSafety
-                                .ValidateValidationCustomFormula(
-                                    formula);
-                        else if (capability ==
-                                 "validation.list")
+                        // validation.batch: guard each item under
+                        // its own capability (custom formula,
+                        // list source 255 cap, number format).
+                        var batchItems = args["items"] as JArray;
+                        if (capability == "validation.batch" &&
+                            batchItems != null)
                         {
-                            string source =
-                                (string)args["source"];
-                            if (source == null ||
-                                source.Length > 255)
-                                throw new ArgumentException(
-                                    "validation list source " +
-                                    "exceeds Excel's 255-" +
-                                    "character limit; put the " +
-                                    "choices on the reference-" +
-                                    "lists sheet.");
+                            foreach (var item in
+                                     batchItems.OfType<JObject>())
+                                GuardCapabilityArgs(
+                                    (string)item["capability"], item);
+                            continue;
                         }
-                        else if (formula != null)
-                            OfficeWriteSafety
-                                .ValidateExcelFormula(formula);
-                        var format = args["numberFormat"];
-                        if (format != null &&
-                            format.Type == JTokenType.String)
-                            OfficeWriteSafety
-                                .ValidateNumberFormat(
-                                    (string)format);
+                        // Sheet-batch finishers (tab/freeze/
+                        // print/banding) and guard CF batches:
+                        // guard each item under the stage
+                        // capability (banding/guard formulas
+                        // live in the items now, not top level).
+                        if (batchItems != null &&
+                            (capability == "worksheet.tab_color" ||
+                             capability == "window.freeze_panes" ||
+                             capability == "page.setup" ||
+                             capability == "conditional.formula" ||
+                             capability ==
+                                 "conditional.cell_value"))
+                        {
+                            foreach (var item in
+                                     batchItems.OfType<JObject>())
+                                GuardCapabilityArgs(
+                                    capability, item);
+                            continue;
+                        }
+                        GuardCapabilityArgs(capability, args);
                     }
                 }
                 catch (ArgumentException ex)
@@ -2607,7 +2729,7 @@ namespace OMNIX.Core.Agent.Database
             return columns;
         }
 
-        private static CompiledStage ListsStage(DatabaseSpec spec, string sheet, List<ListColumn> columns, int dataEnd)
+        private static CompiledStage ListsStage(DatabaseSpec spec, string sheet, List<ListColumn> columns, int dataEnd, List<string> navSheets)
         {
             int rowCount = columns.Max(c => c.Values.Count);
             var headers = new JArray(columns.Select(c => (JToken)c.Header));
@@ -2628,7 +2750,8 @@ namespace OMNIX.Core.Agent.Database
                 Tool = "create_data_table",
                 Args = TableArgs(sheet, title, headers, rows, DesignSystem.SheetDesign(spec,
                     "reference", title, columns.Select(c => new DbField
-                        { Key = c.Keys[0], Label = c.Header, Type = "text" }).ToList(), dataEnd)),
+                        { Key = c.Keys[0], Label = c.Header, Type = "text" }).ToList(), dataEnd,
+                    navSheets, sheet)),
                 Checks = new JArray(
                     HeadingCheck(sheet, title, lastCol, rowCount),
                     TableCheck(sheet, headers, rowCount, lastCol)),
@@ -2639,7 +2762,7 @@ namespace OMNIX.Core.Agent.Database
 
         // ---------- entity table ----------
 
-        private static CompiledStage CreateTableStage(DatabaseSpec spec, DbEntity entity, int dataEnd)
+        private static CompiledStage CreateTableStage(DatabaseSpec spec, DbEntity entity, int dataEnd, List<string> navSheets)
         {
             var headers = new JArray(entity.Fields.Select(f => (JToken)f.Label));
             var rows = new JArray();
@@ -2689,7 +2812,8 @@ namespace OMNIX.Core.Agent.Database
                               (spec.IsPersian ? "»" : "\""),
                 Tool = "create_data_table",
                 Args = TableArgs(entity.Sheet, entity.Title, headers, rows,
-                    DesignSystem.SheetDesign(spec, "data", entity.Title, entity.Fields, dataEnd)),
+                    DesignSystem.SheetDesign(spec, "data", entity.Title, entity.Fields, dataEnd,
+                        navSheets, entity.Sheet)),
                 Checks = checks,
                 RevealSheet = entity.Sheet,
                 RevealAddress = "A1:" + lastCol + (HeaderRow + tableRows)
@@ -3372,49 +3496,140 @@ namespace OMNIX.Core.Agent.Database
         private static IEnumerable<CompiledStage> AggregateStages(
             DatabaseSpec spec, List<DbEntity> ordered, int dataEnd)
         {
+            // Seeds batch per entity into insert_formula cells
+            // stages (checks: no_errors + exact formula/value per
+            // field, so chunk 6); contiguous aggregate columns
+            // fill in ONE range.fill_down like FillDownStages.
+            // Per-field seed+fill pairs were 2 stages per derived
+            // stock column.
             foreach (var entity in ordered)
-                for (int c = 0; c < entity.Fields.Count; c++)
+            {
+                var aggregates = entity.Fields
+                    .Select((f, i) => new { Field = f, Index = i })
+                    .Where(x => x.Field.IsAggregate).ToList();
+                if (aggregates.Count == 0) continue;
+                for (int chunk = 0; chunk < aggregates.Count;
+                     chunk += 6)
                 {
-                    var field = entity.Fields[c];
-                    if (!field.IsAggregate) continue;
-                    string column = ColumnLetter(c + 1);
-                    string cell = column + DataStartRow;
-                    string formula = FormulaFor(spec, entity, field, DataStartRow, dataEnd);
-                    var checks = new JArray(new JObject
+                    int chunkLast = Math.Min(aggregates.Count - 1,
+                        chunk + 5);
+                    var cells = new JArray();
+                    var checks = new JArray();
+                    for (int k = chunk; k <= chunkLast; k++)
                     {
-                        ["kind"] = "no_errors", ["sheet"] = entity.Sheet,
-                        ["address"] = cell
-                    });
-                    double expected;
-                    if (entity.Rows.Count > 0 &&
-                        TryEvaluateFormula(spec, entity, field, entity.Rows[0], out expected))
+                        var field = aggregates[k].Field;
+                        string cell = ColumnLetter(
+                            aggregates[k].Index + 1) + DataStartRow;
+                        string formula = FormulaFor(spec, entity,
+                            field, DataStartRow, dataEnd);
+                        cells.Add(new JObject
+                        {
+                            ["address"] = cell,
+                            ["field"] = field.Key,
+                            ["formula"] = formula
+                        });
                         checks.Add(new JObject
                         {
-                            ["kind"] = "formula", ["sheet"] = entity.Sheet,
-                            ["address"] = cell, ["formula"] = formula,
-                            ["value"] = expected
+                            ["kind"] = "no_errors",
+                            ["sheet"] = entity.Sheet,
+                            ["address"] = cell
                         });
+                        double expected;
+                        if (entity.Rows.Count > 0 &&
+                            TryEvaluateFormula(spec, entity, field,
+                                entity.Rows[0], out expected))
+                            checks.Add(new JObject
+                            {
+                                ["kind"] = "formula",
+                                ["sheet"] = entity.Sheet,
+                                ["address"] = cell,
+                                ["formula"] = formula,
+                                ["value"] = expected
+                            });
+                    }
+                    string labels = string.Join(", ",
+                        aggregates.Skip(chunk)
+                            .Take(chunkLast - chunk + 1)
+                            .Select(x => x.Field.Label).ToArray());
                     yield return new CompiledStage
                     {
-                        Id = "db-aggregate-" + entity.Key + "-" + field.Key,
+                        Id = "db-aggregate-" + entity.Key + "-" +
+                            aggregates[chunk].Field.Key,
                         Description = spec.IsPersian
-                            ? "موجودی محاسبه‌شده ستون «" + field.Label + "» در «" + entity.Sheet + "»"
-                            : "Derived stock formula for \"" + field.Label + "\" in \"" + entity.Sheet + "\"",
+                            ? "موجودی محاسبه‌شده ستون «" + labels +
+                              "» در «" + entity.Sheet + "»"
+                            : "Derived stock formula for \"" + labels +
+                              "\" in \"" + entity.Sheet + "\"",
                         Tool = "insert_formula",
                         Args = new JObject
                         {
-                            ["sheet"] = entity.Sheet, ["address"] = cell,
-                            ["formula"] = formula
+                            ["sheet"] = entity.Sheet,
+                            ["address"] = ColumnLetter(
+                                aggregates[chunk].Index + 1) +
+                                DataStartRow,
+                            ["cells"] = cells
                         },
                         Checks = checks,
-                        RevealSheet = entity.Sheet, RevealAddress = cell
+                        RevealSheet = entity.Sheet,
+                        RevealAddress = ColumnLetter(
+                            aggregates[chunk].Index + 1) + DataStartRow
                     };
+                }
+                int rows = Math.Max(1, dataEnd - DataStartRow + 1);
+                int chunkCols = Math.Max(1,
+                    Math.Min(12, 10000 / rows));
+                for (int chunk = 0; chunk < aggregates.Count;
+                     chunk += chunkCols)
+                {
+                    int chunkLast = Math.Min(aggregates.Count - 1,
+                        chunk + chunkCols - 1);
+                    var items = new JArray();
+                    for (int k = chunk; k <= chunkLast;)
+                    {
+                        int runLast = k;
+                        while (runLast + 1 <= chunkLast &&
+                               aggregates[runLast + 1].Index ==
+                                   aggregates[runLast].Index + 1)
+                            runLast++;
+                        items.Add(new JObject
+                        {
+                            ["address"] = ColumnLetter(
+                                    aggregates[k].Index + 1) +
+                                DataStartRow + ":" + ColumnLetter(
+                                    aggregates[runLast].Index + 1) +
+                                dataEnd
+                        });
+                        k = runLast + 1;
+                    }
+                    var checks = new JArray();
+                    for (int k = chunk; k <= chunkLast; k++)
+                    {
+                        string column = ColumnLetter(
+                            aggregates[k].Index + 1);
+                        checks.Add(new JObject
+                        {
+                            ["kind"] = "no_errors",
+                            ["sheet"] = entity.Sheet,
+                            ["address"] = column + DataStartRow +
+                                ":" + column +
+                                Math.Min(dataEnd, DataStartRow +
+                                    Math.Max(1,
+                                        entity.Rows.Count) - 1)
+                        });
+                    }
+                    string labels = string.Join(", ",
+                        aggregates.Skip(chunk)
+                            .Take(chunkLast - chunk + 1)
+                            .Select(x => x.Field.Label).ToArray());
+                    string firstAddress =
+                        (string)items[0]["address"];
                     yield return new CompiledStage
                     {
-                        Id = "db-aggregate-fill-" + entity.Key + "-" + field.Key,
+                        Id = "db-aggregate-fill-" + entity.Key +
+                            "-" + aggregates[chunk].Field.Key,
                         Description = spec.IsPersian
-                            ? "فرمول خودکار ستون «" + field.Label + "»"
-                            : "Auto formula for \"" + field.Label + "\"",
+                            ? "فرمول خودکار ستون «" + labels + "»"
+                            : "Auto formula for \"" + labels + "\"",
                         Tool = "execute_office_capability",
                         Args = new JObject
                         {
@@ -3422,19 +3637,16 @@ namespace OMNIX.Core.Agent.Database
                             ["args"] = new JObject
                             {
                                 ["sheet"] = entity.Sheet,
-                                ["address"] = column + DataStartRow + ":" + column + dataEnd
+                                ["address"] = firstAddress,
+                                ["items"] = items
                             }
                         },
-                        Checks = new JArray(new JObject
-                        {
-                            ["kind"] = "no_errors", ["sheet"] = entity.Sheet,
-                            ["address"] = column + DataStartRow + ":" + column +
-                                Math.Min(dataEnd, DataStartRow + Math.Max(1, entity.Rows.Count) - 1)
-                        }),
+                        Checks = checks,
                         RevealSheet = entity.Sheet,
-                        RevealAddress = column + DataStartRow + ":" + column + dataEnd
+                        RevealAddress = firstAddress
                     };
                 }
+            }
         }
 
         /// <summary>Excel key equality for MATCH/SUMIFS: text compares
@@ -3756,13 +3968,23 @@ namespace OMNIX.Core.Agent.Database
 
         private static IEnumerable<CompiledStage> FormatStages(DatabaseSpec spec, DbEntity entity, int dataEnd)
         {
-            // Number format + design-system alignment, wrap, font and
-            // thin grid per column; derived columns are marked
-            // pale-yellow italic so nobody types over a formula.
-            // Adjacent columns with identical formatting merge into
-            // one range stage, keeping large templates inside the
-            // compiled-plan bound now that every typed column also
-            // carries a validation stage.
+            // Batch per sheet, not per column (stage explosion:
+            // fuel_station compiled 63 per-column format stages of
+            // its 240-stage cap, starving design tiers). The shared
+            // body properties (font, size, ink, vertical centring,
+            // thin grid) and every column's differing part
+            // (alignment, wrap, number format, derived marking)
+            // ride ONE format_range stage per sheet chunk as a
+            // ranges array the executor applies in order, body
+            // first. Adjacent columns whose differing part is
+            // identical still merge into one range item. Checks
+            // stay per column (plus the body font check), chunked
+            // to the 12-check stage bound and the executor's
+            // 10,000-cell format cap (body + column items overlap,
+            // so a chunk covers at most 10000/(2*rows) columns).
+            int rows = Math.Max(1, dataEnd - DataStartRow + 1);
+            int chunkCols = Math.Max(1,
+                Math.Min(11, 10000 / (2 * rows)));
             var entries = new List<Tuple<int, DbField, JObject, JObject>>();
             for (int c = 0; c < entity.Fields.Count; c++)
             {
@@ -3773,14 +3995,8 @@ namespace OMNIX.Core.Agent.Database
                 bool wrap = DesignSystem.WrapFor(field);
                 var args = new JObject
                 {
-                    ["sheet"] = entity.Sheet,
-                    ["fontName"] = DesignSystem.FontFor(spec.IsPersian),
-                    ["fontSize"] = DesignSystem.BodyFontSize,
-                    ["fontColor"] = DesignSystem.Ink,
                     ["horizontalAlignment"] = alignment,
-                    ["verticalAlignment"] = "center",
-                    ["wrapText"] = wrap,
-                    ["border"] = "thin"
+                    ["wrapText"] = wrap
                 };
                 if (format != null) args["numberFormat"] = format;
                 if (field.IsComputed)
@@ -3788,7 +4004,6 @@ namespace OMNIX.Core.Agent.Database
                     args["fillColor"] = DesignSystem.DerivedFill;
                     args["italic"] = true;
                 }
-                var checks = new JArray();
                 var check = new JObject
                 {
                     ["kind"] = "format", ["sheet"] = entity.Sheet,
@@ -3799,48 +4014,65 @@ namespace OMNIX.Core.Agent.Database
                 if (format != null) check["numberFormat"] = format;
                 entries.Add(Tuple.Create(c, field, args, check));
             }
-            int rows = Math.Max(1, dataEnd - DataStartRow + 1);
-            int chunkCols = Math.Max(1, Math.Min(12, 10000 / rows));
-            for (int i = 0; i < entries.Count;)
+            for (int chunkStart = 0; chunkStart < entries.Count;
+                 chunkStart += chunkCols)
             {
-                int j = i;
-                while (j + 1 < entries.Count &&
-                       entries[j + 1].Item1 == entries[j].Item1 + 1 &&
-                       JToken.DeepEquals(entries[j + 1].Item3, entries[i].Item3))
-                    j++;
-                for (int chunkStart = i; chunkStart <= j;
-                     chunkStart += chunkCols)
+                int chunkEnd = Math.Min(entries.Count - 1,
+                    chunkStart + chunkCols - 1);
+                string bodyAddress = ColumnLetter(chunkStart + 1) +
+                    DataStartRow + ":" + ColumnLetter(chunkEnd + 1) +
+                    dataEnd;
+                var ranges = new JArray(new JObject
                 {
-                    int chunkEnd = Math.Min(j,
-                        chunkStart + chunkCols - 1);
-                    string address = ColumnLetter(
-                            entries[chunkStart].Item1 + 1) +
-                        DataStartRow + ":" + ColumnLetter(
-                            entries[chunkEnd].Item1 + 1) + dataEnd;
-                    var args = (JObject)entries[chunkStart].Item3
-                        .DeepClone();
-                    args["address"] = address;
-                    string labels = string.Join(", ",
-                        entries.Skip(chunkStart)
-                               .Take(chunkEnd - chunkStart + 1)
-                               .Select(e => e.Item2.Label).ToArray());
-                    yield return new CompiledStage
-                    {
-                        Id = "db-format-" + entity.Key + "-" +
-                             entries[chunkStart].Item2.Key,
-                        Cosmetic = true,
-                        Description = (spec.IsPersian ? "قالب‌بندی ستون «" : "Format column \"") + labels +
-                                      (spec.IsPersian ? "» در «" : "\" in \"") + entity.Sheet + (spec.IsPersian ? "»" : "\""),
-                        Tool = "format_range",
-                        Args = args,
-                        Checks = new JArray(entries.Skip(chunkStart)
-                            .Take(chunkEnd - chunkStart + 1)
-                            .Select(e => (object)e.Item4).ToArray()),
-                        RevealSheet = entity.Sheet,
-                        RevealAddress = address
-                    };
+                    ["address"] = bodyAddress,
+                    ["fontName"] = DesignSystem.FontFor(spec.IsPersian),
+                    ["fontSize"] = DesignSystem.BodyFontSize,
+                    ["fontColor"] = DesignSystem.Ink,
+                    ["verticalAlignment"] = "center",
+                    ["border"] = "thin"
+                });
+                for (int i = chunkStart; i <= chunkEnd;)
+                {
+                    int j = i;
+                    while (j + 1 <= chunkEnd &&
+                           JToken.DeepEquals(entries[j + 1].Item3,
+                               entries[i].Item3))
+                        j++;
+                    var item = (JObject)entries[i].Item3.DeepClone();
+                    item["address"] = ColumnLetter(entries[i].Item1 + 1) +
+                        DataStartRow + ":" +
+                        ColumnLetter(entries[j].Item1 + 1) + dataEnd;
+                    ranges.Add(item);
+                    i = j + 1;
                 }
-                i = j + 1;
+                var checks = new JArray(new JObject
+                {
+                    ["kind"] = "format", ["sheet"] = entity.Sheet,
+                    ["address"] = ColumnLetter(chunkStart + 1) +
+                        DataStartRow,
+                    ["fontSize"] = DesignSystem.BodyFontSize
+                });
+                for (int i = chunkStart; i <= chunkEnd; i++)
+                    checks.Add(entries[i].Item4);
+                yield return new CompiledStage
+                {
+                    Id = "db-format-" + entity.Key +
+                         (chunkStart == 0 ? "" : "-" + chunkStart),
+                    Cosmetic = true,
+                    Description = (spec.IsPersian
+                        ? "قالب‌بندی «" + entity.Sheet + "»"
+                        : "Format \"" + entity.Sheet + "\""),
+                    Tool = "format_range",
+                    Args = new JObject
+                    {
+                        ["sheet"] = entity.Sheet,
+                        ["address"] = bodyAddress,
+                        ["ranges"] = ranges
+                    },
+                    Checks = checks,
+                    RevealSheet = entity.Sheet,
+                    RevealAddress = bodyAddress
+                };
             }
         }
 
@@ -3944,11 +4176,17 @@ namespace OMNIX.Core.Agent.Database
                 entries.Add(Tuple.Create(c, field, capability, capArgs));
             }
             // Merge adjacent columns carrying identical validation
-            // into one range stage: typed validation for every
-            // column otherwise adds dozens of stages and pushes
-            // design/totals tiers out of the compiled-plan bound.
-            // Custom-formula validations stay per-column (their
-            // formula names the column's own first cell).
+            // into one range item, then batch every item of the
+            // sheet into validation.batch stages (stage explosion:
+            // fuel_station compiled 49 per-column validation
+            // stages). The executor applies each item through the
+            // same single-range capability path with its read-back
+            // verification, so no validation semantics change;
+            // only the stage/verify/pacing overhead collapses.
+            // Custom-formula items stay per-column (their formula
+            // names the column's own first cell). Checks stay one
+            // no_errors per item, chunked to the 12-check bound.
+            var items = new List<Tuple<JObject, JObject, string>>();
             for (int i = 0; i < entries.Count;)
             {
                 int j = i;
@@ -3962,65 +4200,54 @@ namespace OMNIX.Core.Agent.Database
                 string lastColumn = ColumnLetter(entries[j].Item1 + 1);
                 string address = firstColumn + DataStartRow + ":" +
                                  lastColumn + dataEnd;
-                var capArgs = (JObject)entries[i].Item4.DeepClone();
-                capArgs["address"] = address;
-                string labels = string.Join(", ",
-                    entries.Skip(i).Take(j - i + 1)
-                           .Select(e => e.Item2.Label).ToArray());
+                var item = (JObject)entries[i].Item4.DeepClone();
+                item["capability"] = entries[i].Item3;
+                item["address"] = address;
+                var check = new JObject
+                {
+                    ["kind"] = "no_errors", ["sheet"] = entity.Sheet,
+                    ["address"] = firstColumn + DataStartRow + ":" +
+                                  lastColumn +
+                                  Math.Min(dataEnd, DataStartRow + Math.Max(1, entity.Rows.Count) - 1)
+                };
+                items.Add(Tuple.Create(item, check, address));
+                i = j + 1;
+            }
+            for (int chunkStart = 0; chunkStart < items.Count;
+                 chunkStart += 12)
+            {
+                int chunkEnd = Math.Min(items.Count - 1,
+                    chunkStart + 11);
+                var batch = new JArray();
+                var checks = new JArray();
+                for (int i = chunkStart; i <= chunkEnd; i++)
+                {
+                    batch.Add(items[i].Item1);
+                    checks.Add(items[i].Item2);
+                }
                 yield return new CompiledStage
                 {
-                    Id = "db-validate-" + entity.Key + "-" +
-                         entries[i].Item2.Key,
-                    Description = (spec.IsPersian ? "اعتبارسنجی ستون «" : "Validation for column \"") + labels +
-                                  (spec.IsPersian ? "» در «" : "\" in \"") + entity.Sheet + (spec.IsPersian ? "»" : "\""),
+                    Id = "db-validate-" + entity.Key +
+                         (chunkStart == 0 ? "" : "-" + chunkStart),
+                    Description = (spec.IsPersian
+                        ? "اعتبارسنجی «" + entity.Sheet + "»"
+                        : "Validation for \"" + entity.Sheet + "\""),
                     Tool = "execute_office_capability",
                     Args = new JObject
                     {
-                        ["capability"] = entries[i].Item3,
-                        ["args"] = capArgs
+                        ["capability"] = "validation.batch",
+                        ["args"] = new JObject
+                        {
+                            ["sheet"] = entity.Sheet,
+                            ["address"] = items[chunkStart].Item3,
+                            ["items"] = batch
+                        }
                     },
-                    Checks = new JArray(new JObject
-                    {
-                        ["kind"] = "no_errors", ["sheet"] = entity.Sheet,
-                        ["address"] = firstColumn + DataStartRow + ":" +
-                                      lastColumn +
-                                      Math.Min(dataEnd, DataStartRow + Math.Max(1, entity.Rows.Count) - 1)
-                    }),
+                    Checks = checks,
                     RevealSheet = entity.Sheet,
-                    RevealAddress = address
+                    RevealAddress = items[chunkStart].Item3
                 };
-                i = j + 1;
             }
-        }
-
-        /// <summary>Entities that get a missing-required counter row
-        /// in the summary: at least one required typed field AND at
-        /// least one other typed field (a lone required column cannot
-        /// be "started but missing" — filling it is the only start).
-        /// All-or-nothing against the 50-row create_data_table bound
-        /// so SummaryStage and the design DataEnd always agree.</summary>
-        private static List<DbEntity> MissingCounterEntities(
-            DatabaseSpec spec)
-        {
-            var result = new List<DbEntity>();
-            if (spec.Summary == null) return result;
-            foreach (var entity in spec.Entities)
-            {
-                int typed = entity.Fields.Count(f => !f.IsComputed);
-                int required = entity.Fields.Count(
-                    f => f.Required && !f.IsComputed);
-                if (required > 0 && typed > 1)
-                    result.Add(entity);
-            }
-            if (spec.Summary.Metrics.Count + result.Count +
-                    (spec.SampleData ? 1 : 0) > 50)
-                result.Clear();
-            return result;
-        }
-
-        private static int MissingCounterCount(DatabaseSpec spec)
-        {
-            return MissingCounterEntities(spec).Count;
         }
 
         /// <summary>Duplicate-IMEI highlight: paste bypasses data
@@ -4162,46 +4389,80 @@ namespace OMNIX.Core.Agent.Database
         private static IEnumerable<CompiledStage> JalaliHighlightStages(
             DatabaseSpec spec, DbEntity entity, int dataEnd)
         {
-            for (int c = 0; c < entity.Fields.Count; c++)
+            // Contiguous jalali-date columns share ONE rule: the
+            // own-cell reference is column-relative, so Excel
+            // shifts it per column (the row reference already
+            // shifted per row). Checks stay per column.
+            int c = 0;
+            while (c < entity.Fields.Count)
             {
                 var field = entity.Fields[c];
                 if (field.IsComputed || field.Type != "jalali-date")
-                    continue;
-                string column = ColumnLetter(c + 1);
-                string address = column + DataStartRow + ":" +
-                                 column + dataEnd;
-                yield return new CompiledStage
                 {
-                    Id = "db-jalali-" + entity.Key + "-" + field.Key,
-                    Cosmetic = true,
-                    Description = (spec.IsPersian
-                        ? "برجسته‌کردن تاریخ جلالی نامعتبر «" + field.Label +
-                          "» در «" + entity.Sheet + "»"
-                        : "Highlight invalid Jalali date \"" + field.Label +
-                          "\" in \"" + entity.Sheet + "\""),
-                    Tool = "execute_office_capability",
-                    Args = new JObject
+                    c++;
+                    continue;
+                }
+                int last = c;
+                while (last + 1 < entity.Fields.Count &&
+                       !entity.Fields[last + 1].IsComputed &&
+                       entity.Fields[last + 1].Type == "jalali-date")
+                    last++;
+                for (int chunk = c; chunk <= last; chunk += 12)
+                {
+                    int chunkLast = Math.Min(last, chunk + 11);
+                    string firstColumn = ColumnLetter(chunk + 1);
+                    string lastColumn = ColumnLetter(chunkLast + 1);
+                    string address = firstColumn + DataStartRow + ":" +
+                                     lastColumn + dataEnd;
+                    var checks = new JArray();
+                    for (int k = chunk; k <= chunkLast; k++)
                     {
-                        ["capability"] = "conditional.formula",
-                        ["args"] = new JObject
+                        string column = ColumnLetter(k + 1);
+                        checks.Add(new JObject
                         {
+                            ["kind"] = "no_errors",
                             ["sheet"] = entity.Sheet,
-                            ["address"] = address,
-                            ["formula"] =
-                                FormulaCatalog.JalaliInvalidHighlightRule(
-                                    column, DataStartRow),
-                            ["fillColor"] = DesignSystem.DangerFill
-                        }
-                    },
-                    Checks = new JArray(new JObject
+                            ["address"] = column + DataStartRow + ":" +
+                                column +
+                                Math.Min(dataEnd, DataStartRow + 1)
+                        });
+                    }
+                    string labels = string.Join(", ",
+                        entity.Fields.Skip(chunk)
+                            .Take(chunkLast - chunk + 1)
+                            .Select(f => f.Label).ToArray());
+                    yield return new CompiledStage
                     {
-                        ["kind"] = "no_errors", ["sheet"] = entity.Sheet,
-                        ["address"] = column + DataStartRow + ":" + column +
-                                      Math.Min(dataEnd, DataStartRow + 1)
-                    }),
-                    RevealSheet = entity.Sheet,
-                    RevealAddress = address
-                };
+                        Id = "db-jalali-" + entity.Key + "-" +
+                             entity.Fields[chunk].Key,
+                        Cosmetic = true,
+                        Description = (spec.IsPersian
+                            ? "برجسته‌کردن تاریخ جلالی نامعتبر «" + labels +
+                              "» در «" + entity.Sheet + "»"
+                            : "Highlight invalid Jalali date \"" + labels +
+                              "\" in \"" + entity.Sheet + "\""),
+                        Tool = "execute_office_capability",
+                        Args = new JObject
+                        {
+                            ["capability"] = "conditional.formula",
+                            ["args"] = new JObject
+                            {
+                                ["sheet"] = entity.Sheet,
+                                ["address"] = address,
+                                ["formula"] =
+                                    FormulaCatalog
+                                        .JalaliInvalidHighlightRule(
+                                            firstColumn, DataStartRow,
+                                            chunkLast > chunk),
+                                ["fillColor"] = DesignSystem.DangerFill
+                            }
+                        },
+                        Checks = checks,
+                        RevealSheet = entity.Sheet,
+                        RevealAddress = address
+                    };
+                }
+                c = last + 1;
             }
         }
 
@@ -4279,169 +4540,538 @@ namespace OMNIX.Core.Agent.Database
             var typed = entity.Fields
                 .Select((f, i) => new { Field = f, Index = i })
                 .Where(x => !x.Field.IsComputed).ToList();
-            foreach (var item in typed.Where(x => x.Field.Required))
+            if (typed.Count < 2) yield break;
+            var required = typed.Where(x => x.Field.Required).ToList();
+            // Contiguous required columns share ONE rule: the
+            // own-cell reference is column-relative and the
+            // started-row anchors are ALL typed columns (the own
+            // column contributes 0 exactly when it is blank, so
+            // the sum is positive iff some other typed cell is
+            // filled — identical verdict per column). This is
+            // the only blank-required highlight; the design guard
+            // tier used to emit a second, weaker copy per column
+            // (ds-required-*) doubling these stages.
+            int r = 0;
+            while (r < required.Count)
             {
-                var others = typed.Where(x => x.Index != item.Index)
-                    .Select(x => ColumnLetter(x.Index + 1)).ToList();
-                if (others.Count == 0) continue;
-                string column = ColumnLetter(item.Index + 1);
-                string address = column + DataStartRow + ":" +
-                                 column + dataEnd;
-                yield return new CompiledStage
+                int last = r;
+                while (last + 1 < required.Count &&
+                       required[last + 1].Index ==
+                           required[last].Index + 1)
+                    last++;
+                for (int chunk = r; chunk <= last; chunk += 12)
                 {
-                    Id = "db-req-" + entity.Key + "-" + item.Field.Key,
-                    Cosmetic = true,
-                    Description = (spec.IsPersian
-                        ? "برجسته‌کردن «" + item.Field.Label +
-                          "» خالی در ردیف‌های ناقص «" + entity.Sheet + "»"
-                        : "Highlight blank required \"" +
-                          item.Field.Label + "\" in started rows of \"" +
-                          entity.Sheet + "\""),
-                    Tool = "execute_office_capability",
-                    Args = new JObject
+                    int chunkLast = Math.Min(last, chunk + 11);
+                    bool merged = chunkLast > chunk;
+                    string firstColumn = ColumnLetter(
+                        required[chunk].Index + 1);
+                    string lastColumn = ColumnLetter(
+                        required[chunkLast].Index + 1);
+                    string address = firstColumn + DataStartRow +
+                        ":" + lastColumn + dataEnd;
+                    var anchors = merged
+                        ? typed.Select(x =>
+                              ColumnLetter(x.Index + 1)).ToList()
+                        : typed.Where(x =>
+                              x.Index != required[chunk].Index)
+                          .Select(x => ColumnLetter(x.Index + 1))
+                          .ToList();
+                    var checks = new JArray();
+                    for (int k = chunk; k <= chunkLast; k++)
                     {
-                        ["capability"] = "conditional.formula",
-                        ["args"] = new JObject
+                        string column = ColumnLetter(
+                            required[k].Index + 1);
+                        checks.Add(new JObject
                         {
+                            ["kind"] = "no_errors",
                             ["sheet"] = entity.Sheet,
-                            ["address"] = address,
-                            ["formula"] =
-                                FormulaCatalog.RequiredMissingRule(
-                                    column, others, DataStartRow),
-                            ["fillColor"] = DesignSystem.DangerFill
-                        }
-                    },
-                    Checks = new JArray(new JObject
+                            ["address"] = column + DataStartRow +
+                                ":" + column +
+                                Math.Min(dataEnd, DataStartRow + 1)
+                        });
+                    }
+                    string labels = string.Join(", ",
+                        required.Skip(chunk)
+                            .Take(chunkLast - chunk + 1)
+                            .Select(x => x.Field.Label).ToArray());
+                    yield return new CompiledStage
                     {
-                        ["kind"] = "no_errors", ["sheet"] = entity.Sheet,
-                        ["address"] = column + DataStartRow + ":" + column +
-                                      Math.Min(dataEnd, DataStartRow + 1)
-                    }),
-                    RevealSheet = entity.Sheet,
-                    RevealAddress = address
-                };
+                        Id = "db-req-" + entity.Key + "-" +
+                             required[chunk].Field.Key,
+                        Cosmetic = true,
+                        Description = (spec.IsPersian
+                            ? "برجسته‌کردن «" + labels +
+                              "» خالی در ردیف‌های ناقص «" +
+                              entity.Sheet + "»"
+                            : "Highlight blank required \"" + labels +
+                              "\" in started rows of \"" +
+                              entity.Sheet + "\""),
+                        Tool = "execute_office_capability",
+                        Args = new JObject
+                        {
+                            ["capability"] = "conditional.formula",
+                            ["args"] = new JObject
+                            {
+                                ["sheet"] = entity.Sheet,
+                                ["address"] = address,
+                                ["formula"] =
+                                    FormulaCatalog.RequiredMissingRule(
+                                        firstColumn, anchors,
+                                        DataStartRow, merged),
+                                ["fillColor"] = DesignSystem.DangerFill
+                            }
+                        },
+                        Checks = checks,
+                        RevealSheet = entity.Sheet,
+                        RevealAddress = address
+                    };
+                }
+                r = last + 1;
             }
         }
 
         private static IEnumerable<CompiledStage> FillDownStages(DatabaseSpec spec, DbEntity entity, int dataEnd)
         {
-            // Contiguous computed columns fill in ONE range.fill_down
-            // (Excel fills each column from its own top cell): per-
-            // column fill stages pushed large templates over the
-            // stage bound. Seed stages stay per column (each
-            // formula differs); checks stay per column.
-            int c = 0;
-            while (c < entity.Fields.Count)
+            // Every computed run of the sheet fills in ONE
+            // range.fill_down items stage per chunk (Excel fills
+            // each column from its own top cell): per-run fill
+            // stages were 18 of fuel_station's stages. Seed
+            // formulas batch per run (below); checks stay per
+            // column, chunked to the 12-check bound and the
+            // executor's 10,000-cell batch cap.
+            var computed = entity.Fields
+                .Select((f, i) => new { Field = f, Index = i })
+                .Where(x => x.Field.IsComputed &&
+                            !x.Field.IsAggregate).ToList();
+            if (computed.Count == 0) yield break;
+            if (entity.Rows.Count == 0)
             {
-                var field = entity.Fields[c];
-                if (!field.IsComputed || field.IsAggregate) { c++; continue; }
-                int last = c;
-                while (last + 1 < entity.Fields.Count &&
-                       entity.Fields[last + 1].IsComputed &&
-                       !entity.Fields[last + 1].IsAggregate)
-                    last++;
-                if (entity.Rows.Count == 0)
+                // No sample row means the create stage wrote no
+                // formula cell for FillDown to copy: sampleData=
+                // false left id/formula/autoFrom columns blank
+                // forever. Seed row 5 first, exactly as
+                // AggregateStages does for derived stock. Seeds
+                // batch into insert_formula cells stages (each
+                // formula differs, checks stay per column).
+                for (int chunk = 0; chunk < computed.Count;
+                     chunk += 12)
                 {
-                    // No sample row means the create stage wrote no
-                    // formula cell for FillDown to copy: sampleData=
-                    // false left id/formula/autoFrom columns blank
-                    // forever. Seed row 5 first, exactly as
-                    // AggregateStages does for derived stock.
-                    for (int k = c; k <= last; k++)
+                    int chunkLast = Math.Min(computed.Count - 1,
+                        chunk + 11);
+                    var cells = new JArray();
+                    var seedChecks = new JArray();
+                    for (int k = chunk; k <= chunkLast; k++)
                     {
-                        var seedField = entity.Fields[k];
-                        string cell = ColumnLetter(k + 1) + DataStartRow;
-                        yield return new CompiledStage
+                        var seedField = computed[k].Field;
+                        string cell = ColumnLetter(
+                            computed[k].Index + 1) + DataStartRow;
+                        cells.Add(new JObject
                         {
-                            Id = "db-seed-" + entity.Key + "-" + seedField.Key,
-                            Description = (spec.IsPersian ? "فرمول آغازین ستون «" : "Seed formula for \"") + seedField.Label +
-                                          (spec.IsPersian ? "» در «" : "\" in \"") + entity.Sheet + (spec.IsPersian ? "»" : "\""),
-                            Tool = "insert_formula",
-                            Args = new JObject
-                            {
-                                ["sheet"] = entity.Sheet, ["address"] = cell,
-                                ["formula"] = FormulaFor(spec, entity, seedField, DataStartRow, dataEnd)
-                            },
-                            Checks = new JArray(new JObject
-                            {
-                                ["kind"] = "no_errors", ["sheet"] = entity.Sheet,
-                                ["address"] = cell
-                            }),
-                            RevealSheet = entity.Sheet, RevealAddress = cell
-                        };
+                            ["address"] = cell,
+                            ["field"] = seedField.Key,
+                            ["formula"] = FormulaFor(spec, entity,
+                                seedField, DataStartRow, dataEnd)
+                        });
+                        seedChecks.Add(new JObject
+                        {
+                            ["kind"] = "no_errors",
+                            ["sheet"] = entity.Sheet,
+                            ["address"] = cell
+                        });
                     }
+                    string seedLabels = string.Join(", ",
+                        computed.Skip(chunk)
+                            .Take(chunkLast - chunk + 1)
+                            .Select(x => x.Field.Label).ToArray());
+                    yield return new CompiledStage
+                    {
+                        Id = "db-seed-" + entity.Key + "-" +
+                            computed[chunk].Field.Key,
+                        Description = (spec.IsPersian
+                            ? "فرمول آغازین ستون «" + seedLabels +
+                              "» در «" + entity.Sheet + "»"
+                            : "Seed formula for \"" + seedLabels +
+                              "\" in \"" + entity.Sheet + "\""),
+                        Tool = "insert_formula",
+                        Args = new JObject
+                        {
+                            ["sheet"] = entity.Sheet,
+                            ["address"] = ColumnLetter(
+                                computed[chunk].Index + 1) +
+                                DataStartRow,
+                            ["cells"] = cells
+                        },
+                        Checks = seedChecks,
+                        RevealSheet = entity.Sheet,
+                        RevealAddress = ColumnLetter(
+                            computed[chunk].Index + 1) + DataStartRow
+                    };
                 }
-                // Chunk like FormatStages: >12 computed columns
-                // broke the 12-check stage bound (and wide x
-                // tall the 10,000-cell cap) after confirmation.
-                int rows = Math.Max(1, dataEnd - DataStartRow + 1);
-                int chunkCols = Math.Max(1,
-                    Math.Min(12, 10000 / rows));
-                for (int chunk = c; chunk <= last;
-                     chunk += chunkCols)
-                {
-                int chunkLast = Math.Min(last,
+            }
+            int rows = Math.Max(1, dataEnd - DataStartRow + 1);
+            int chunkCols = Math.Max(1,
+                Math.Min(12, 10000 / rows));
+            for (int chunk = 0; chunk < computed.Count;
+                 chunk += chunkCols)
+            {
+                int chunkLast = Math.Min(computed.Count - 1,
                     chunk + chunkCols - 1);
-                string address = ColumnLetter(chunk + 1) +
-                    DataStartRow + ":" +
-                    ColumnLetter(chunkLast + 1) + dataEnd;
+                var items = new JArray();
                 var checks = new JArray();
+                for (int k = chunk; k <= chunkLast;)
+                {
+                    int runLast = k;
+                    while (runLast + 1 <= chunkLast &&
+                           computed[runLast + 1].Index ==
+                               computed[runLast].Index + 1)
+                        runLast++;
+                    items.Add(new JObject
+                    {
+                        ["address"] = ColumnLetter(
+                                computed[k].Index + 1) + DataStartRow +
+                            ":" + ColumnLetter(
+                                computed[runLast].Index + 1) + dataEnd
+                    });
+                    k = runLast + 1;
+                }
                 for (int k = chunk; k <= chunkLast; k++)
+                {
+                    string column = ColumnLetter(
+                        computed[k].Index + 1);
                     checks.Add(new JObject
                     {
-                        ["kind"] = "no_errors", ["sheet"] = entity.Sheet,
-                        ["address"] = ColumnLetter(k + 1) + DataStartRow + ":" +
-                                      ColumnLetter(k + 1) +
-                                      Math.Min(dataEnd, DataStartRow + Math.Max(1, entity.Rows.Count) - 1)
+                        ["kind"] = "no_errors",
+                        ["sheet"] = entity.Sheet,
+                        ["address"] = column + DataStartRow + ":" +
+                            column +
+                            Math.Min(dataEnd, DataStartRow +
+                                Math.Max(1, entity.Rows.Count) - 1)
                     });
-                string labels = string.Join("، ",
-                    entity.Fields.Skip(chunk)
+                }
+                string labels = string.Join(", ",
+                    computed.Skip(chunk)
                         .Take(chunkLast - chunk + 1)
-                        .Select(f => f.Label));
+                        .Select(x => x.Field.Label).ToArray());
+                string firstAddress = (string)items[0]["address"];
                 yield return new CompiledStage
                 {
                     Id = "db-fill-" + entity.Key + "-" +
-                        entity.Fields[chunk].Key,
-                    Description = (spec.IsPersian ? "فرمول خودکار ستون «" : "Auto formula for \"") + labels +
-                                  (spec.IsPersian ? "» در «" : "\" in \"") + entity.Sheet + (spec.IsPersian ? "»" : "\""),
+                        computed[chunk].Field.Key,
+                    Description = (spec.IsPersian
+                        ? "فرمول خودکار ستون «" + labels + "» در «" +
+                          entity.Sheet + "»"
+                        : "Auto formula for \"" + labels +
+                          "\" in \"" + entity.Sheet + "\""),
                     Tool = "execute_office_capability",
                     Args = new JObject
                     {
                         ["capability"] = "range.fill_down",
-                        ["args"] = new JObject { ["sheet"] = entity.Sheet, ["address"] = address }
+                        ["args"] = new JObject
+                        {
+                            ["sheet"] = entity.Sheet,
+                            ["address"] = firstAddress,
+                            ["items"] = items
+                        }
                     },
                     Checks = checks,
                     RevealSheet = entity.Sheet,
-                    RevealAddress = address
+                    RevealAddress = firstAddress
                 };
-                }
-                c = last + 1;
             }
         }
 
-        private static CompiledStage FreezeStage(DatabaseSpec spec, DbEntity entity)
+        // One sheet's slice of a batched cosmetic finisher
+        // stage (cycle9 speed): tab colour, freeze, print
+        // setup and banding were one stage PER SHEET — 39 of
+        // fuel_station's 128 stages, each paying reveal +
+        // pace yield + journal + deferred-verify round trips
+        // for a single-sheet paint. They batch across sheets
+        // in items=[{sheet,...}] chunks of the 12-check bound
+        // (fuel 128 -> ~93, shop 65 -> ~46); every item keeps
+        // its exact args and its own check, Apply re-enters
+        // the standalone path per item, and a failed sheet
+        // warns without stranding the rest. Top-level
+        // sheet/address mirror the first item so reveal and
+        // the monitor journal name the exact start target.
+        private sealed class SheetBatchItem
         {
-            string sheet = entity != null ? entity.Sheet : spec.Summary.Sheet;
-            string title = entity != null ? entity.Title : spec.Summary.Title;
-            return new CompiledStage
+            public string Sheet;
+            public JObject Args;
+            public JObject Check;
+            public string Reveal;
+        }
+
+        private static List<CompiledStage> SheetBatchStages(
+            DatabaseSpec spec, string idPrefix,
+            string capability, List<SheetBatchItem> items,
+            string descriptionFa, string descriptionEn)
+        {
+            var stages = new List<CompiledStage>();
+            if (items == null) return stages;
+            for (int start = 0; start < items.Count; start += 12)
             {
-                Id = "db-freeze-" + (entity != null ? entity.Key : "summary"), Cosmetic = true,
-                Description = (spec.IsPersian ? "ثابت‌کردن سرستون‌ها در «" : "Freeze headers in \"") + sheet +
-                              (spec.IsPersian ? "»" : "\""),
-                Tool = "execute_office_capability",
+                var chunk = items.Skip(start).Take(12).ToList();
+                var checks = new JArray();
+                var itemArgs = new JArray();
+                foreach (var item in chunk)
+                {
+                    itemArgs.Add(item.Args);
+                    checks.Add(item.Check);
+                }
+                stages.Add(new CompiledStage
+                {
+                    Id = idPrefix + "-" + start,
+                    Cosmetic = true,
+                    Description = string.Format(
+                        CultureInfo.InvariantCulture,
+                        spec.IsPersian ? descriptionFa
+                                       : descriptionEn,
+                        chunk.Count),
+                    Tool = "execute_office_capability",
+                    Args = new JObject
+                    {
+                        ["capability"] = capability,
+                        ["args"] = new JObject
+                        {
+                            ["sheet"] = chunk[0].Sheet,
+                            ["address"] = chunk[0].Reveal,
+                            ["items"] = itemArgs
+                        }
+                    },
+                    Checks = checks,
+                    RevealSheet = chunk[0].Sheet,
+                    RevealAddress = chunk[0].Reveal
+                });
+            }
+            return stages;
+        }
+
+        // Pack per-entity validation.batch stages across
+        // sheets (cycle12 speed). Items already carry their
+        // own sheet/address/capability and one no_errors
+        // check each, so packing is a pure flatten under
+        // the 12-check stage bound (items cap is 32);
+        // authored order is preserved, every item and check
+        // is kept byte-for-byte, and a single original stage
+        // (single-entity spec) compiles exactly as before.
+        // Ids keep the db-validate- prefix, so deferred
+        // verify-once and every id-keyed policy are
+        // unchanged. Apply is per-item best effort with an
+        // aggregate failure naming sheet!address, so one
+        // sheet's COM failure cannot strand the rest
+        // unattempted or hide which target failed.
+        private static List<CompiledStage>
+            BatchValidationStages(DatabaseSpec spec,
+                List<CompiledStage> perEntity)
+        {
+            var stages = new List<CompiledStage>();
+            if (perEntity == null || perEntity.Count == 0)
+                return stages;
+            if (perEntity.Count == 1)
+            {
+                stages.Add(perEntity[0]);
+                return stages;
+            }
+            var items = new List<JObject>();
+            var checks = new List<JToken>();
+            foreach (var stage in perEntity)
+            {
+                var batch = stage.Args["args"]["items"]
+                    as JArray;
+                if (batch == null) continue;
+                for (int i = 0; i < batch.Count; i++)
+                {
+                    items.Add((JObject)batch[i].DeepClone());
+                    if (stage.Checks != null &&
+                        i < stage.Checks.Count)
+                        checks.Add(
+                            stage.Checks[i].DeepClone());
+                }
+            }
+            for (int start = 0; start < items.Count;
+                 start += 12)
+            {
+                int count = Math.Min(12,
+                    items.Count - start);
+                var chunkItems = new JArray();
+                var chunkChecks = new JArray();
+                var sheets = new HashSet<string>(
+                    StringComparer.OrdinalIgnoreCase);
+                for (int i = start; i < start + count; i++)
+                {
+                    chunkItems.Add(items[i]);
+                    if (i < checks.Count)
+                        chunkChecks.Add(checks[i]);
+                    string sheet =
+                        (string)items[i]["sheet"];
+                    if (!string.IsNullOrEmpty(sheet))
+                        sheets.Add(sheet);
+                }
+                string firstSheet =
+                    (string)items[start]["sheet"];
+                string firstAddress =
+                    (string)items[start]["address"];
+                stages.Add(new CompiledStage
+                {
+                    Id = "db-validate-batch-" + start,
+                    Description = string.Format(
+                        CultureInfo.InvariantCulture,
+                        spec.IsPersian
+                            ? "اعتبارسنجی {0} برگ"
+                            : "Validation for {0} sheets",
+                        sheets.Count),
+                    Tool = "execute_office_capability",
+                    Args = new JObject
+                    {
+                        ["capability"] = "validation.batch",
+                        ["args"] = new JObject
+                        {
+                            ["sheet"] = firstSheet,
+                            ["address"] = firstAddress,
+                            ["items"] = chunkItems
+                        }
+                    },
+                    Checks = chunkChecks,
+                    RevealSheet = firstSheet,
+                    RevealAddress = firstAddress
+                });
+            }
+            return stages;
+        }
+
+        // Batch same-kind guard CF stages across sheets
+        // (cycle10 speed). Unlike the cycle9 finishers, a
+        // guard stage carries up to 12 checks (one per
+        // column) and one sheet can own several runs of the
+        // same kind, so packing is greedy in authored order
+        // under BOTH bounds the apply path enforces: total
+        // checks <= 12 (stage bound) and no sheet twice in
+        // one items batch (sheet-batch validation refuses a
+        // repeated sheet instead of guessing). A chunk of
+        // one keeps the original stage byte-for-byte (id,
+        // args, checks), so single-entity specs compile
+        // exactly as before. Every item keeps its exact
+        // args and checks; Apply re-enters the standalone
+        // capability path per item and a failed sheet warns
+        // without stranding the rest, exactly like the
+        // finishers. Ids keep the kind prefix, so the
+        // stage-cap drop order (typeval, req, uniq, jalali,
+        // leave) is unchanged — it now sheds a whole chunk
+        // at once, which the far lower stage count makes
+        // correspondingly rarer.
+        private static List<CompiledStage> BatchGuardStages(
+            DatabaseSpec spec, List<CompiledStage> guards,
+            string idPrefix, string descriptionFa,
+            string descriptionEn)
+        {
+            var stages = new List<CompiledStage>();
+            if (guards == null || guards.Count == 0)
+                return stages;
+            // First-fit bin packing in authored order:
+            // sequential chunking flushed a nearly-empty
+            // chunk whenever one sheet owned two runs of the
+            // same kind (fuel req: 9 rules/9 checks landed
+            // in 3 stages instead of 2).
+            var chunks = new List<List<CompiledStage>>();
+            var chunkSheets = new List<HashSet<string>>();
+            var chunkChecks = new List<int>();
+            foreach (var guard in guards)
+            {
+                int guardChecks = guard.Checks == null
+                    ? 0 : guard.Checks.Count;
+                int placed = -1;
+                for (int c = 0; c < chunks.Count; c++)
+                {
+                    if (chunkChecks[c] + guardChecks <= 12 &&
+                        !chunkSheets[c].Contains(
+                            guard.RevealSheet ?? ""))
+                    { placed = c; break; }
+                }
+                if (placed < 0)
+                {
+                    placed = chunks.Count;
+                    chunks.Add(new List<CompiledStage>());
+                    chunkSheets.Add(new HashSet<string>(
+                        StringComparer.OrdinalIgnoreCase));
+                    chunkChecks.Add(0);
+                }
+                chunks[placed].Add(guard);
+                chunkSheets[placed].Add(
+                    guard.RevealSheet ?? "");
+                chunkChecks[placed] += guardChecks;
+            }
+            for (int chunkIndex = 0;
+                 chunkIndex < chunks.Count; chunkIndex++)
+            {
+                var chunk = chunks[chunkIndex];
+                if (chunk.Count == 1)
+                {
+                    stages.Add(chunk[0]);
+                    continue;
+                }
+                var items = new JArray();
+                var checks = new JArray();
+                foreach (var guard in chunk)
+                {
+                    items.Add(((JObject)guard.Args["args"])
+                        .DeepClone());
+                    foreach (var check in guard.Checks)
+                        checks.Add(check.DeepClone());
+                }
+                stages.Add(new CompiledStage
+                {
+                    Id = idPrefix + "-batch-" + chunkIndex,
+                    Cosmetic = true,
+                    Description = string.Format(
+                        CultureInfo.InvariantCulture,
+                        spec.IsPersian ? descriptionFa
+                                       : descriptionEn,
+                        chunk.Count),
+                    Tool = "execute_office_capability",
+                    Args = new JObject
+                    {
+                        ["capability"] =
+                            (string)chunk[0].Args["capability"],
+                        ["args"] = new JObject
+                        {
+                            ["sheet"] = chunk[0].RevealSheet,
+                            ["address"] =
+                                chunk[0].RevealAddress,
+                            ["items"] = items
+                        }
+                    },
+                    Checks = checks,
+                    RevealSheet = chunk[0].RevealSheet,
+                    RevealAddress = chunk[0].RevealAddress
+                });
+            }
+            return stages;
+        }
+
+        private static SheetBatchItem FreezeBatchItem(
+            DatabaseSpec spec, DbEntity entity)
+        {
+            string sheet = entity != null ? entity.Sheet
+                : spec.Summary.Sheet;
+            string title = entity != null ? entity.Title
+                : spec.Summary.Title;
+            int fields = entity != null ? entity.Fields.Count : 2;
+            string address = DesignSystem.FreezeAddress(fields);
+            return new SheetBatchItem
+            {
+                Sheet = sheet,
                 Args = new JObject
                 {
-                    ["capability"] = "window.freeze_panes",
-                    ["args"] = new JObject { ["sheet"] = sheet, ["address"] = DesignSystem.FreezeAddress(entity != null ? entity.Fields.Count : 2) }
+                    ["sheet"] = sheet, ["address"] = address
                 },
-                Checks = new JArray(new JObject
+                Check = new JObject
                 {
                     ["kind"] = "heading", ["sheet"] = sheet,
-                    ["address"] = "A1:" + ColumnLetter(entity != null ? entity.Fields.Count : 2) + "1",
+                    ["address"] = "A1:" +
+                        ColumnLetter(fields) + "1",
                     ["text"] = title
-                }),
-                RevealSheet = sheet,
-                RevealAddress = DesignSystem.FreezeAddress(entity != null ? entity.Fields.Count : 2)
+                },
+                Reveal = address
             };
         }
 
@@ -4889,13 +5519,50 @@ namespace OMNIX.Core.Agent.Database
             return "=SUMPRODUCT(--" + product + ")";
         }
 
-        private static CompiledStage SummaryStage(DatabaseSpec spec, int dataEnd)
+        /// <summary>Summary metrics actually shown on the dashboard.
+        /// A metric whose expected value over the sample rows is
+        /// zero is filler and is dropped — including a UNIQUE label:
+        /// per-currency/per-unit variants carry unique labels
+        /// ("مبلغ [دالر] (فروش)"), so the old duplicate-label-only
+        /// rule kept every empty variant as a 0.00 row in Ali's
+        /// v0.3 photo. Two safeguards keep real dashboards: a
+        /// metric whose entity has NO sample rows stays (zero is
+        /// just the empty start of a system the user is about to
+        /// fill, not filler), and an unevaluable metric stays
+        /// (no evidence it is zero). Incomplete-row counters are
+        /// not dashboard rows at all.</summary>
+        internal static List<DbMetric> KeptSummaryMetrics(DatabaseSpec spec)
+        {
+            var kept = new List<DbMetric>();
+            if (spec == null || spec.Summary == null ||
+                spec.Summary.Metrics == null) return kept;
+            foreach (var metric in spec.Summary.Metrics)
+            {
+                if (metric == null) continue;
+                var entity = spec.Entity(metric.Entity);
+                bool hasSamples = entity != null &&
+                    entity.Rows != null && entity.Rows.Count > 0;
+                JToken expected;
+                bool zero = hasSamples &&
+                    TryExpectedMetric(spec, metric, out expected) &&
+                    (expected.Type == JTokenType.Integer ||
+                     expected.Type == JTokenType.Float) &&
+                    Math.Abs(Convert.ToDouble(expected,
+                        CultureInfo.InvariantCulture)) == 0;
+                if (zero) continue;
+                kept.Add(metric);
+            }
+            return kept;
+        }
+
+        private static CompiledStage SummaryStage(DatabaseSpec spec, int dataEnd, List<string> navSheets)
         {
             var headers = new JArray(
                 spec.IsPersian ? "شاخص" : "Metric",
                 spec.IsPersian ? "مقدار" : "Value");
             var rows = new JArray();
-            foreach (var metric in spec.Summary.Metrics)
+            var keptMetrics = KeptSummaryMetrics(spec);
+            foreach (var metric in keptMetrics)
             {
                 var entity = spec.Entity(metric.Entity);
                 string formula;
@@ -5003,33 +5670,6 @@ namespace OMNIX.Core.Agent.Database
                 rows.Add(new JArray(metric.Label,
                     new JObject { ["formula"] = formula, ["numberFormat"] = format }));
             }
-            foreach (var entity in MissingCounterEntities(spec))
-            {
-                var typedCols = entity.Fields
-                    .Select((f, i) => new { Field = f, Index = i })
-                    .Where(x => !x.Field.IsComputed)
-                    .Select(x => ColumnLetter(x.Index + 1)).ToList();
-                var requiredCols = entity.Fields
-                    .Select((f, i) => new { Field = f, Index = i })
-                    .Where(x => x.Field.Required && !x.Field.IsComputed)
-                    .Select(x => ColumnLetter(x.Index + 1)).ToList();
-                rows.Add(new JArray(
-                    (spec.IsPersian
-                        ? "ردیف ناقص (فیلد اجباری خالی) — "
-                        : "Incomplete rows (blank required) — ") +
-                        // Sheet, not Title: sheet names are unique,
-                        // titles may repeat across entities.
-                        entity.Sheet,
-                    new JObject
-                    {
-                        ["formula"] =
-                            FormulaCatalog.MissingRequiredCount(
-                                entity.Sheet, typedCols, requiredCols,
-                                DataStartRow, dataEnd,
-                                ExclusionCriteria(entity)),
-                        ["numberFormat"] = AfghanReference.NumberFormat
-                    }));
-            }
             if (spec.SampleData)
                 rows.Add(new JArray(
                     spec.IsPersian ? "یادداشت" : "Note",
@@ -5050,7 +5690,7 @@ namespace OMNIX.Core.Agent.Database
                     ["kind"] = "no_errors", ["sheet"] = spec.Summary.Sheet,
                     ["address"] = "A" + HeaderRow + ":B" + (HeaderRow + tableRows)
                 });
-            for (int i = 0; i < spec.Summary.Metrics.Count && i < 9; i++)
+            for (int i = 0; i < keptMetrics.Count && i < 9; i++)
             {
                 var cell = rows[i][1] as JObject;
                 if (cell == null || cell["formula"] == null) continue;
@@ -5060,7 +5700,7 @@ namespace OMNIX.Core.Agent.Database
                 // regression). Carry the exact expected value computed
                 // from the sample rows, or no check at all.
                 JToken expected;
-                if (!TryExpectedMetric(spec, spec.Summary.Metrics[i], out expected))
+                if (!TryExpectedMetric(spec, keptMetrics[i], out expected))
                     continue;
                 checks.Add(new JObject
                 {
@@ -5081,7 +5721,8 @@ namespace OMNIX.Core.Agent.Database
                         {
                             new DbField { Key = "metric", Type = "text", Label = (string)headers[0] },
                             new DbField { Key = "value", Type = "formula", Label = (string)headers[1] }
-                        }, HeaderRow + tableRows)),
+                        }, HeaderRow + tableRows, navSheets,
+                        spec.Summary.Sheet)),
                 Checks = checks,
                 RevealSheet = spec.Summary.Sheet,
                 RevealAddress = "A1:B" + (HeaderRow + tableRows)
@@ -5179,8 +5820,29 @@ namespace OMNIX.Core.Agent.Database
                         "would be dropped. Fix: fewer " +
                         "entities/fields, or split the system.");
             }
-            var headerTier = sheets.Select(
-                (sh, i) => HeaderDesignStage(spec, sh, i)).ToList();
+            // Merged design-format stage per sheet (header +
+            // title + totals style + summary styling; see
+            // HeaderDesignStage). Extras past the check bound
+            // keep their own single-stage tiers below.
+            var designLeftover = new List<CompiledStage>();
+            var headerStages = new List<CompiledStage>();
+            for (int i = 0; i < sheets.Count; i++)
+            {
+                var sh = sheets[i];
+                var extras = totalsStyleStages.Where(st =>
+                    string.Equals(st.RevealSheet, sh.Sheet,
+                        StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                if (sh.Role == "summary")
+                {
+                    extras.AddRange(
+                        SummaryValueStages(spec, sheets));
+                    extras.AddRange(
+                        SummaryNoteStages(spec, sheets));
+                }
+                headerStages.Add(HeaderDesignStage(
+                    spec, sh, i, extras, designLeftover));
+            }
             // Guard CF (duplicate IMEI, blank required, low/negative
             // stock, status mismatch) outranks cosmetic tiers: at the
             // stage cap the old order silently dropped the whole guard
@@ -5188,58 +5850,154 @@ namespace OMNIX.Core.Agent.Database
             // Split per stage like tab/print: a whole-sheet guard tier
             // that misses the cap by one stage dropped every guard
             // for that sheet (fuel: totals landed, guards vanished).
-            for (int i = 0; i < sheets.Count; i++)
+            // Cycle10: same-kind guards batch across sheets
+            // (unique/negative-stock/status-mismatch/low-stock
+            // were one stage per sheet); each batched chunk is
+            // still its own tier, unique guards first within
+            // the guard band (blank-required lives in the base
+            // db-req stages).
             {
-                // Required/unique guards first within the guard band.
-                var guard = GuardCfStages(spec, sheets[i], i)
-                    .OrderBy(st => st.Id.StartsWith("ds-required-",
-                                 StringComparison.Ordinal) ? 0
-                             : st.Id.StartsWith("ds-unique-",
-                                 StringComparison.Ordinal) ? 1 : 2)
-                    .ToList();
-                foreach (var guardStage in guard)
-                    tiers.Add(new List<CompiledStage> { guardStage });
+                var guardKinds = new[]
+                {
+                    new { Prefix = "ds-unique-",
+                          Fa = "برجسته‌کردن مقدار تکراری در {0} برگ",
+                          En = "Highlight duplicate values in {0} sheets" },
+                    new { Prefix = "ds-negative-",
+                          Fa = "برجسته‌کردن موجودی منفی در {0} برگ",
+                          En = "Highlight negative stock in {0} sheets" },
+                    new { Prefix = "ds-status-mismatch-",
+                          Fa = "برجسته‌کردن ناسازگاری وضعیت در {0} برگ",
+                          En = "Highlight status mismatches in {0} sheets" },
+                    new { Prefix = "ds-low-stock-",
+                          Fa = "برجسته‌کردن کمبود موجودی در {0} برگ",
+                          En = "Highlight low stock in {0} sheets" }
+                };
+                var allGuards = new List<CompiledStage>();
+                for (int i = 0; i < sheets.Count; i++)
+                    allGuards.AddRange(
+                        GuardCfStages(spec, sheets[i], i));
+                foreach (var kind in guardKinds)
+                {
+                    var kindStages = allGuards.Where(st =>
+                        st.Id.StartsWith(kind.Prefix,
+                            StringComparison.Ordinal)).ToList();
+                    foreach (var stage in BatchGuardStages(spec,
+                                 kindStages,
+                                 kind.Prefix.TrimEnd('-'),
+                                 kind.Fa, kind.En))
+                        tiers.Add(new List<CompiledStage>
+                            { stage });
+                }
+                // Any future guard kind not named above keeps
+                // its own per-stage tier instead of vanishing.
+                foreach (var guardStage in allGuards.Where(st =>
+                             !guardKinds.Any(kind =>
+                                 st.Id.StartsWith(kind.Prefix,
+                                     StringComparison.Ordinal))))
+                    tiers.Add(new List<CompiledStage>
+                        { guardStage });
             }
-            tiers.Add(headerTier);
-            foreach (var styleStage in totalsStyleStages)
-                tiers.Add(new List<CompiledStage> { styleStage });
-            tiers.Add(SummaryValueStages(spec, sheets));
-            // Tab/print also split per sheet so a large template keeps
-            // some of each instead of losing the whole tier.
-            for (int i = 0; i < sheets.Count; i++)
-            {
-                var sh = sheets[i];
-                tiers.Add(new List<CompiledStage> { CapabilityStage(spec, sh, "ds-tab-" + i,
-                    "worksheet.tab_color",
-                    new JObject { ["sheet"] = sh.Sheet, ["color"] = DesignSystem.TabColorFor(sh.Role) },
-                    spec.IsPersian ? "رنگ زبانهٔ «" + sh.Sheet + "»" : "Tab colour for \"" + sh.Sheet + "\"",
-                    "A1:" + sh.LastCol + "2") });
-            }
-            // No ds-print stage: print setup (orientation, paper,
-            // fit, repeat rows, footer, gridlines) is applied ONCE
-            // per sheet from the design object inside the create
-            // stage (ExcelTableBuilder.ApplyDesign, batched cosmetic
-            // PageSetup). The old per-sheet page.orientation stage
-            // re-applied the same orientation late in the build —
-            // one extra stage and one extra PageSetup particle
-            // group per sheet (506 page_setup events in Ali's
-            // two-build log) — and its only check was the heading,
-            // so it verified nothing about print setup.
-            tiers.Add(sheets.Select((sh, i) => TitleDesignStage(spec, sh, i)).ToList());
-            tiers.Add(sheets.Select((sh, i) => BandingStage(spec, sh, i)).ToList());
-            tiers.Add(sheets.SelectMany((sh, i) => NegativeStages(spec, sh, i)).ToList());
-            tiers.Add(SummaryNoteStages(spec, sheets));
+            // Header design batches ACROSS sheets (cycle13):
+            // the per-sheet ds-hdr stage was the last
+            // one-stage-per-sheet cosmetic band (fuel 10,
+            // shop 6), each paying reveal + pace yield +
+            // journal + deferred-verify for two one-row
+            // paints. Ranges items now name their sheet and
+            // pack greedily under the 12-check / 32-item /
+            // 10,000-cell bounds the apply path enforces;
+            // design leftovers (extras past a sheet's check
+            // bound) pack into the same chunks instead of
+            // their own stages. Each chunk is its own tier,
+            // so at the cap a later chunk can drop without
+            // losing the earlier sheets — and one stage fits
+            // where several per-sheet stages could not.
+            var headerBatchStages = BatchHeaderStages(spec,
+                headerStages, designLeftover);
+            int precedingTierStages = tiers.Sum(t => t.Count);
+            foreach (var headerStage in headerBatchStages)
+                tiers.Add(new List<CompiledStage> { headerStage });
+            // Tab/print/banding batch ACROSS sheets (cycle9):
+            // one items stage per 12-sheet chunk instead of
+            // one stage per sheet (fuel: tab+print+band
+            // 30 stages -> 3). Each chunk is its own tier, so
+            // at the cap a later chunk can drop without losing
+            // the earlier sheets — and one stage fits where
+            // ten per-sheet stages could not. Print setup
+            // still runs once per sheet at the END of the
+            // build (create stages carry deferPrint), so
+            // PageSetup COM (printer driver) is paid once per
+            // finished sheet, never per create and never for
+            // a build that stops early.
+            foreach (var stage in SheetBatchStages(spec,
+                         "ds-tab", "worksheet.tab_color",
+                         sheets.Select(sh => new SheetBatchItem
+                         {
+                             Sheet = sh.Sheet,
+                             Args = new JObject
+                             {
+                                 ["sheet"] = sh.Sheet,
+                                 ["color"] = DesignSystem
+                                     .TabColorFor(sh.Role)
+                             },
+                             Check = HeadingCheckFor(sh),
+                             Reveal = "A1:" + sh.LastCol + "2"
+                         }).ToList(),
+                         "رنگ زبانهٔ {0} برگ",
+                         "Tab colours for {0} sheets"))
+                tiers.Add(new List<CompiledStage> { stage });
+            foreach (var stage in SheetBatchStages(spec,
+                         "ds-print", "page.setup",
+                         sheets.Select(sh => new SheetBatchItem
+                         {
+                             Sheet = sh.Sheet,
+                             Args = new JObject
+                             {
+                                 ["sheet"] = sh.Sheet,
+                                 ["orientation"] = DesignSystem
+                                     .OrientationFor(sh.Fields),
+                                 ["fitWide"] = 1,
+                                 ["fitTall"] = 0,
+                                 ["repeatRows"] = "$" + HeaderRow +
+                                     ":$" + HeaderRow,
+                                 ["footer"] = spec.IsPersian
+                                     ? "&A — صفحه &P از &N"
+                                     : "&A — Page &P of &N",
+                                 ["gridlines"] = false
+                             },
+                             Check = HeadingCheckFor(sh),
+                             Reveal = "A1:" + sh.LastCol + "2"
+                         }).ToList(),
+                         "تنظیم چاپ {0} برگ",
+                         "Print setup for {0} sheets"))
+                tiers.Add(new List<CompiledStage> { stage });
+            foreach (var stage in SheetBatchStages(spec,
+                         "ds-band", "conditional.formula",
+                         sheets.Select(sh =>
+                             BandingBatchItem(sh)).ToList(),
+                         "ردیف‌های یکی‌درمیان {0} برگ",
+                         "Banded rows of {0} sheets"))
+                tiers.Add(new List<CompiledStage> { stage });
+            // Negative-balance highlights batch across sheets
+            // too (cycle10): ds-neg was 9 of fuel's stages and
+            // one all-or-nothing tier at the cap; each
+            // conditional.cell_value items chunk is now its
+            // own tier, so a later chunk can drop without
+            // losing the earlier sheets.
+            foreach (var stage in BatchGuardStages(spec,
+                         sheets.SelectMany((sh, i) =>
+                             NegativeStages(spec, sh, i)).ToList(),
+                         "ds-neg",
+                         "برجسته‌کردن باقی منفی در {0} برگ",
+                         "Highlight negative balances in {0} sheets"))
+                tiers.Add(new List<CompiledStage> { stage });
             // Header design is the visible face of the build; typed
             // validation stages are droppable additions. On a large
             // template (fuel: 28 typeval stages) they starved the
             // whole header tier while 1-stage tab tiers landed.
             // Yield typeval/req/uniq from the end until headers fit.
-            int precedingTierStages = tiers
-                .TakeWhile(t => !object.ReferenceEquals(t, headerTier))
-                .Sum(t => t.Count);
-            while (headerTier.Count > 0 &&
+            while (headerBatchStages.Count > 0 &&
                    plan.Stages.Count + precedingTierStages +
-                       headerTier.Count + 1 > MaxCompiledStages)
+                       headerBatchStages.Count + 1 > MaxCompiledStages)
             {
                 int drop = plan.Stages.FindLastIndex(st =>
                     st.Id.StartsWith("db-typeval-", StringComparison.Ordinal));
@@ -5321,10 +6079,22 @@ namespace OMNIX.Core.Agent.Database
                 var entity = spec.Entities.FirstOrDefault(e =>
                     string.Equals(e.Sheet, plan.Sheets[sheetIndex],
                         StringComparison.OrdinalIgnoreCase));
-                var field = entity == null ? null
-                    : entity.Fields.FirstOrDefault(f =>
-                        f.Key == fieldKey);
-                if (field != null && field.IsAggregate)
+                if (entity == null) continue;
+                // Batched totals stage: the id names only the
+                // first cell's field, so scan every cell's field
+                // key — a row summing an aggregate in any cell
+                // must wait for the aggregate fill.
+                var keys = new List<string> { fieldKey };
+                var cells = stage.Args == null ? null
+                    : stage.Args["cells"] as JArray;
+                if (cells != null)
+                    foreach (var cell in cells.OfType<JObject>())
+                    {
+                        string key = (string)cell["field"];
+                        if (!string.IsNullOrEmpty(key)) keys.Add(key);
+                    }
+                if (keys.Any(key => entity.Fields.Any(f =>
+                        f.Key == key && f.IsAggregate)))
                     aggregateTotalsGroups.Add(group);
             }
 
@@ -5491,15 +6261,31 @@ namespace OMNIX.Core.Agent.Database
             };
         }
 
-        private static CompiledStage HeaderDesignStage(DatabaseSpec spec, DesignSheet sh, int i)
+        // One design-format stage per sheet (cycle8 speed):
+        // header, title banner, totals-row style and (on the
+        // summary sheet) value/label/note styling were five
+        // separate format_range stages per sheet — half the
+        // design band of a fuel build (10 sheets x hdr/title/
+        // totals-style) paid a full stage round trip (reveal,
+        // pace yield, apply, journal, deferred verify) each
+        // for a one-row paint. They ride ONE ranges stage now,
+        // exactly like db-format: executor validates every
+        // item before the first write, checks stay exact per
+        // item, and the merged items land at header priority
+        // instead of dropping at the cap while paint landed.
+        // Extras that would break the 12-check stage bound
+        // stay separate stages (leftover), never dropped here.
+        private static CompiledStage HeaderDesignStage(
+            DatabaseSpec spec, DesignSheet sh, int i,
+            List<CompiledStage> extras,
+            List<CompiledStage> leftover)
         {
-            string address = "A" + HeaderRow + ":" + sh.LastCol + HeaderRow;
-            return FormatStage(sh, "ds-hdr-" + i,
-                spec.IsPersian ? "طراحی سرستون‌های «" + sh.Sheet + "»"
-                               : "Design headers of \"" + sh.Sheet + "\"",
-                address,
+            string headerAddress = "A" + HeaderRow + ":" +
+                sh.LastCol + HeaderRow;
+            var ranges = new JArray(
                 new JObject
                 {
+                    ["address"] = headerAddress,
                     ["fontName"] = DesignSystem.FontFor(spec.IsPersian),
                     ["fontSize"] = DesignSystem.HeaderFontSize, ["bold"] = true,
                     ["fillColor"] = DesignSystem.Accent, ["fontColor"] = DesignSystem.AccentInk,
@@ -5508,26 +6294,19 @@ namespace OMNIX.Core.Agent.Database
                 },
                 new JObject
                 {
-                    ["kind"] = "format", ["sheet"] = sh.Sheet, ["address"] = "A" + HeaderRow,
-                    ["bold"] = true, ["fontSize"] = DesignSystem.HeaderFontSize,
-                    ["horizontalAlignment"] = "center", ["wrapText"] = true
-                });
-        }
-
-        private static CompiledStage TitleDesignStage(DatabaseSpec spec, DesignSheet sh, int i)
-        {
-            string address = "A1:" + sh.LastCol + "1";
-            return FormatStage(sh, "ds-title-" + i,
-                spec.IsPersian ? "طراحی عنوان «" + sh.Sheet + "»"
-                               : "Design title of \"" + sh.Sheet + "\"",
-                address,
-                new JObject
-                {
+                    ["address"] = "A1:" + sh.LastCol + "1",
                     ["fontName"] = DesignSystem.FontFor(spec.IsPersian),
                     ["fontSize"] = DesignSystem.TitleFontSize, ["bold"] = true,
                     ["fillColor"] = DesignSystem.AccentTint, ["fontColor"] = DesignSystem.Accent,
                     ["horizontalAlignment"] = "center", ["verticalAlignment"] = "center",
                     ["border"] = "thin"
+                });
+            var checks = new JArray(
+                new JObject
+                {
+                    ["kind"] = "format", ["sheet"] = sh.Sheet, ["address"] = "A" + HeaderRow,
+                    ["bold"] = true, ["fontSize"] = DesignSystem.HeaderFontSize,
+                    ["horizontalAlignment"] = "center", ["wrapText"] = true
                 },
                 new JObject
                 {
@@ -5535,6 +6314,205 @@ namespace OMNIX.Core.Agent.Database
                     ["bold"] = true, ["fontSize"] = DesignSystem.TitleFontSize,
                     ["horizontalAlignment"] = "center"
                 });
+            if (extras != null)
+                foreach (var extra in extras)
+                {
+                    int extraChecks = extra.Checks == null
+                        ? 0 : extra.Checks.Count;
+                    if (checks.Count + extraChecks > 12 ||
+                        ranges.Count >= 32)
+                    {
+                        leftover.Add(extra);
+                        continue;
+                    }
+                    var item = (JObject)extra.Args.DeepClone();
+                    item.Remove("sheet");
+                    ranges.Add(item);
+                    foreach (var check in extra.Checks)
+                        checks.Add(check.DeepClone());
+                }
+            return new CompiledStage
+            {
+                Id = "ds-hdr-" + i,
+                Description = spec.IsPersian
+                    ? "طراحی عنوان و سرستون‌های «" + sh.Sheet + "»"
+                    : "Design title and headers of \"" +
+                      sh.Sheet + "\"",
+                Tool = "format_range",
+                Cosmetic = true,
+                Args = new JObject
+                {
+                    ["sheet"] = sh.Sheet,
+                    ["address"] = headerAddress,
+                    ["ranges"] = ranges
+                },
+                Checks = checks,
+                RevealSheet = sh.Sheet,
+                RevealAddress = headerAddress
+            };
+        }
+
+        // Pack per-sheet header-design stages (and design
+        // leftovers) across sheets (cycle13 speed). A unit
+        // is one original stage: its ranges items (sheet
+        // injected per item) and its checks move together,
+        // authored order is preserved, and first-fit bin
+        // packing under checks<=12, items<=32 and an
+        // estimated 10,000-cell ceiling (the apply cap)
+        // keeps every chunk applicable exactly as the
+        // per-sheet stages were. A single-unit chunk keeps
+        // the original stage byte-for-byte, so a
+        // single-sheet spec compiles exactly as before.
+        // Ids keep the ds-hdr- prefix.
+        private static List<CompiledStage> BatchHeaderStages(
+            DatabaseSpec spec,
+            List<CompiledStage> headerStages,
+            List<CompiledStage> leftover)
+        {
+            var units = new List<CompiledStage>();
+            if (headerStages != null) units.AddRange(headerStages);
+            if (leftover != null) units.AddRange(leftover);
+            var stages = new List<CompiledStage>();
+            if (units.Count == 0) return stages;
+            var unitItems = new List<List<JObject>>();
+            var unitCells = new List<long>();
+            foreach (var unit in units)
+            {
+                var items = new List<JObject>();
+                long cells = 0;
+                var ranges = unit.Args == null ? null
+                    : unit.Args["ranges"] as JArray;
+                if (ranges != null)
+                    foreach (var token in ranges)
+                    {
+                        var item = token as JObject;
+                        if (item == null) continue;
+                        var clone = (JObject)item.DeepClone();
+                        if (clone["sheet"] == null)
+                            clone["sheet"] =
+                                (string)unit.Args["sheet"];
+                        items.Add(clone);
+                        cells += RangeCellEstimate(
+                            (string)clone["address"]);
+                    }
+                else if (unit.Args != null)
+                {
+                    // Leftover FormatStage: args ARE the item.
+                    items.Add((JObject)unit.Args.DeepClone());
+                    cells += RangeCellEstimate(
+                        (string)unit.Args["address"]);
+                }
+                unitItems.Add(items);
+                unitCells.Add(cells);
+            }
+            var chunks = new List<List<int>>();
+            var chunkChecks = new List<int>();
+            var chunkItems = new List<int>();
+            var chunkCells = new List<long>();
+            for (int u = 0; u < units.Count; u++)
+            {
+                int checks = units[u].Checks == null
+                    ? 0 : units[u].Checks.Count;
+                int placed = -1;
+                for (int c = 0; c < chunks.Count; c++)
+                    if (chunkChecks[c] + checks <= 12 &&
+                        chunkItems[c] + unitItems[u].Count <= 32 &&
+                        chunkCells[c] + unitCells[u] <= 10000)
+                    { placed = c; break; }
+                if (placed < 0)
+                {
+                    placed = chunks.Count;
+                    chunks.Add(new List<int>());
+                    chunkChecks.Add(0);
+                    chunkItems.Add(0);
+                    chunkCells.Add(0);
+                }
+                chunks[placed].Add(u);
+                chunkChecks[placed] += checks;
+                chunkItems[placed] += unitItems[u].Count;
+                chunkCells[placed] += unitCells[u];
+            }
+            for (int c = 0; c < chunks.Count; c++)
+            {
+                var chunk = chunks[c];
+                if (chunk.Count == 1)
+                {
+                    stages.Add(units[chunk[0]]);
+                    continue;
+                }
+                var ranges = new JArray();
+                var checks = new JArray();
+                var sheets = new HashSet<string>(
+                    StringComparer.OrdinalIgnoreCase);
+                foreach (int u in chunk)
+                {
+                    foreach (var item in unitItems[u])
+                    {
+                        ranges.Add(item);
+                        string sheet = (string)item["sheet"];
+                        if (!string.IsNullOrEmpty(sheet))
+                            sheets.Add(sheet);
+                    }
+                    if (units[u].Checks != null)
+                        foreach (var check in units[u].Checks)
+                            checks.Add(check.DeepClone());
+                }
+                string firstSheet =
+                    (string)ranges[0]["sheet"];
+                string firstAddress =
+                    (string)ranges[0]["address"];
+                stages.Add(new CompiledStage
+                {
+                    Id = "ds-hdr-batch-" + c,
+                    Description = string.Format(
+                        CultureInfo.InvariantCulture,
+                        spec.IsPersian
+                            ? "طراحی عنوان و سرستون‌های {0} برگ"
+                            : "Design title and headers of {0} sheets",
+                        sheets.Count),
+                    Tool = "format_range",
+                    Cosmetic = true,
+                    Args = new JObject
+                    {
+                        ["sheet"] = firstSheet,
+                        ["address"] = firstAddress,
+                        ["ranges"] = ranges
+                    },
+                    Checks = checks,
+                    RevealSheet = firstSheet,
+                    RevealAddress = firstAddress
+                });
+            }
+            return stages;
+        }
+
+        // Cells in an A1 range estimate for batch packing;
+        // an unparseable address estimates at the whole
+        // apply cap so it never packs beside anything.
+        private static long RangeCellEstimate(string address)
+        {
+            if (string.IsNullOrEmpty(address)) return 10000;
+            string[] parts = address.Trim().Trim('$')
+                .Split(':');
+            long total = 1;
+            int firstCol = -1, firstRow = -1;
+            for (int p = 0; p < parts.Length && p < 2; p++)
+            {
+                string part = parts[p].Replace("$", "");
+                int i = 0, col = 0;
+                while (i < part.Length &&
+                       part[i] >= 'A' && part[i] <= 'Z')
+                { col = col * 26 + (part[i] - 'A' + 1); i++; }
+                int row;
+                if (col == 0 || i >= part.Length ||
+                    !int.TryParse(part.Substring(i), out row))
+                    return 10000;
+                if (p == 0) { firstCol = col; firstRow = row; }
+                else
+                    total = (long)(Math.Abs(col - firstCol) + 1) *
+                            (Math.Abs(row - firstRow) + 1);
+            }
+            return total;
         }
 
         private static List<CompiledStage> SummaryValueStages(DatabaseSpec spec,
@@ -5543,7 +6521,12 @@ namespace OMNIX.Core.Agent.Database
             var stages = new List<CompiledStage>();
             var sh = sheets.FirstOrDefault(x => x.Role == "summary");
             if (sh == null || spec.Summary == null) return stages;
-            int lastMetric = HeaderRow + spec.Summary.Metrics.Count;
+            int kept = KeptSummaryMetrics(spec).Count;
+            if (kept == 0) return stages;
+            // Kept rows only: formatting to Metrics.Count painted
+            // the note row (and rows past the table) as values
+            // whenever zero-filler metrics were dropped.
+            int lastMetric = HeaderRow + kept;
             string address = "B" + DataStartRow + ":B" + lastMetric;
             stages.Add(FormatStage(sh, "ds-summary-value",
                 spec.IsPersian ? "برجسته‌کردن مقدارهای گزارش" : "Highlight summary values",
@@ -5587,7 +6570,7 @@ namespace OMNIX.Core.Agent.Database
             var stages = new List<CompiledStage>();
             var sh = sheets.FirstOrDefault(x => x.Role == "summary");
             if (sh == null || spec.Summary == null || !spec.SampleData) return stages;
-            int noteRow = HeaderRow + spec.Summary.Metrics.Count + 1;
+            int noteRow = HeaderRow + KeptSummaryMetrics(spec).Count + 1;
             string address = "A" + noteRow + ":B" + noteRow;
             stages.Add(FormatStage(sh, "ds-summary-note",
                 spec.IsPersian ? "طراحی یادداشت گزارش" : "Design summary note",
@@ -5598,12 +6581,17 @@ namespace OMNIX.Core.Agent.Database
                     ["fontSize"] = DesignSystem.SmallFontSize, ["italic"] = true,
                     ["fontColor"] = DesignSystem.Muted,
                     ["horizontalAlignment"] = DesignSystem.StartAlignment(spec.IsPersian),
-                    ["verticalAlignment"] = "center", ["wrapText"] = true
+                    ["verticalAlignment"] = "center", ["wrapText"] = true,
+                    // Long Persian note in a narrow value column:
+                    // AutoFit the row to its wrapped height instead
+                    // of clipping at the default row height.
+                    ["autofitRows"] = true
                 },
                 new JObject
                 {
                     ["kind"] = "format", ["sheet"] = sh.Sheet, ["address"] = "A" + noteRow,
-                    ["italic"] = true, ["fontSize"] = DesignSystem.SmallFontSize
+                    ["italic"] = true, ["fontSize"] = DesignSystem.SmallFontSize,
+                    ["wrapText"] = true
                 }));
             return stages;
         }
@@ -5698,12 +6686,13 @@ namespace OMNIX.Core.Agent.Database
                             "currency", choice });
                     // Blank واحد پول rows belong to no per-currency
                     // total; without this row their money vanished
-                    // from every total (DesignSystem's contract
-                    // already counted this row).
-                    rowSpecs.Add(new[] {
-                        (spec.IsPersian ? "مجموع واحد پول خالی"
-                                        : "Total currency blank"),
-                        "currency", "" });
+                    // from every total. A required currency can
+                    // never be blank: that row is zero filler.
+                    if (!currency.Required)
+                        rowSpecs.Add(new[] {
+                            (spec.IsPersian ? "مجموع واحد پول خالی"
+                                            : "Total currency blank"),
+                            "currency", "" });
                 }
                 if (splitUnit)
                 {
@@ -5711,10 +6700,11 @@ namespace OMNIX.Core.Agent.Database
                         rowSpecs.Add(new[] {
                             (spec.IsPersian ? "مجموع " : "Total ") + choice,
                             "unit", choice });
-                    rowSpecs.Add(new[] {
-                        (spec.IsPersian ? "مجموع واحد خالی"
-                                        : "Total unit blank"),
-                        "unit", "" });
+                    if (!unit.Required)
+                        rowSpecs.Add(new[] {
+                            (spec.IsPersian ? "مجموع واحد خالی"
+                                            : "Total unit blank"),
+                            "unit", "" });
                 }
             }
 
@@ -5789,23 +6779,32 @@ namespace OMNIX.Core.Agent.Database
                 var stages = new List<CompiledStage>();
                 int totalsRow = sh.DataEnd + 2 + r;
                 string suffix = rowSpecs.Count > 1 ? "-" + r : "";
+                // Label + every SUM of the row batch into ONE
+                // insert_formula cells stage (per-field totals
+                // stages were 41 of fuel_station's 240): checks
+                // stay exact per cell (label value, formula +
+                // expected value), chunked to the 12-check bound.
+                // Each cell carries its field key so the
+                // early-formulas reorder can still tell a row
+                // summing an aggregate column (must wait for the
+                // aggregate fill) from a plain row.
+                var rowCells = new List<Tuple<JObject, JObject, string>>();
                 if (labelField != null)
                 {
                     string cell = ColumnLetter(entity.FieldIndex(labelField.Key) + 1) + totalsRow;
-                    stages.Add(new CompiledStage
-                    {
-                        Id = "ds-totals-label-" + i + suffix,
-                        Description = spec.IsPersian ? "ردیف مجموع «" + sh.Sheet + "»"
-                                                     : "Totals row of \"" + sh.Sheet + "\"",
-                        Tool = "write_to_cell",
-                        Args = new JObject { ["sheet"] = sh.Sheet, ["address"] = cell, ["value"] = rowSpecs[r][0] },
-                        Checks = new JArray(new JObject
+                    rowCells.Add(Tuple.Create(
+                        new JObject
+                        {
+                            ["address"] = cell,
+                            ["field"] = labelField.Key,
+                            ["value"] = rowSpecs[r][0]
+                        },
+                        new JObject
                         {
                             ["kind"] = "cell_value", ["sheet"] = sh.Sheet,
                             ["address"] = cell, ["value"] = rowSpecs[r][0]
-                        }),
-                        RevealSheet = sh.Sheet, RevealAddress = cell
-                    });
+                        },
+                        labelField.Label));
                 }
                 foreach (var field in totalFields)
                 {
@@ -5830,19 +6829,58 @@ namespace OMNIX.Core.Agent.Database
                         // Excel normalizes it away in Range.Formula read-back,
                         // so the exact-formula postcondition could never pass.
                         : FormulaCatalog.SumIfsLocal(col, DataStartRow, sh.DataEnd, criteria);
-                    stages.Add(new CompiledStage
-                    {
-                        Id = "ds-totals-" + i + "-" + field.Key + suffix,
-                        Description = (spec.IsPersian ? "مجموع «" : "Total of \"") + field.Label +
-                                      (spec.IsPersian ? "»" : "\""),
-                        Tool = "insert_formula",
-                        Args = new JObject { ["sheet"] = sh.Sheet, ["address"] = cell, ["formula"] = formula },
-                        Checks = new JArray(new JObject
+                    rowCells.Add(Tuple.Create(
+                        new JObject
+                        {
+                            ["address"] = cell,
+                            ["field"] = field.Key,
+                            ["formula"] = formula
+                        },
+                        new JObject
                         {
                             ["kind"] = "formula", ["sheet"] = sh.Sheet, ["address"] = cell,
                             ["formula"] = formula, ["value"] = want
-                        }),
-                        RevealSheet = sh.Sheet, RevealAddress = cell
+                        },
+                        field.Label));
+                }
+                for (int chunk = 0; chunk < rowCells.Count; chunk += 12)
+                {
+                    int chunkLast = Math.Min(rowCells.Count - 1,
+                        chunk + 11);
+                    var cells = new JArray();
+                    var checks = new JArray();
+                    for (int k = chunk; k <= chunkLast; k++)
+                    {
+                        cells.Add(rowCells[k].Item1);
+                        checks.Add(rowCells[k].Item2);
+                    }
+                    string firstField = (string)rowCells[chunk]
+                        .Item1["field"];
+                    string labels = string.Join(", ",
+                        rowCells.Skip(chunk)
+                            .Take(chunkLast - chunk + 1)
+                            .Select(x => x.Item3).ToArray());
+                    stages.Add(new CompiledStage
+                    {
+                        Id = "ds-totals-" + i + "-" + firstField +
+                             suffix +
+                             (chunk == 0 ? "" : "-" + chunk),
+                        Description = spec.IsPersian
+                            ? "ردیف مجموع «" + sh.Sheet + "»: " + labels
+                            : "Totals row of \"" + sh.Sheet +
+                              "\": " + labels,
+                        Tool = "insert_formula",
+                        Args = new JObject
+                        {
+                            ["sheet"] = sh.Sheet,
+                            ["address"] = (string)rowCells[chunk]
+                                .Item1["address"],
+                            ["cells"] = cells
+                        },
+                        Checks = checks,
+                        RevealSheet = sh.Sheet,
+                        RevealAddress = (string)rowCells[chunk]
+                            .Item1["address"]
                     });
                 }
                 // One style stage for all totals rows (per-unit
@@ -5894,59 +6932,109 @@ namespace OMNIX.Core.Agent.Database
             return rows;
         }
 
-        private static CompiledStage BandingStage(DatabaseSpec spec, DesignSheet sh, int i)
+        private static SheetBatchItem BandingBatchItem(
+            DesignSheet sh)
         {
             // Conditional banding extends past the native table (capacity rows)
             // and follows rows when the user inserts/deletes.
-            string address = "A" + DataStartRow + ":" + sh.LastCol + sh.DataEnd;
-            var stage = CapabilityStage(spec, sh, "ds-band-" + i, "conditional.formula",
-                new JObject
-                {
-                    ["sheet"] = sh.Sheet, ["address"] = address,
-                    ["formula"] = "=ROW()/2=ROUND(ROW()/2,0)", ["fillColor"] = DesignSystem.BandFill
-                },
-                spec.IsPersian ? "ردیف‌های یکی‌درمیان «" + sh.Sheet + "»"
-                               : "Banded rows of \"" + sh.Sheet + "\"",
-                address);
-            stage.Checks = new JArray(new JObject
+            string address = "A" + DataStartRow + ":" +
+                sh.LastCol + sh.DataEnd;
+            return new SheetBatchItem
             {
-                ["kind"] = "no_errors", ["sheet"] = sh.Sheet,
-                ["address"] = "A" + HeaderRow + ":" + sh.LastCol +
-                              Math.Min(sh.DataEnd, DataStartRow + 1)
-            });
-            return stage;
+                Sheet = sh.Sheet,
+                Args = new JObject
+                {
+                    ["sheet"] = sh.Sheet,
+                    ["address"] = address,
+                    ["formula"] = "=ROW()/2=ROUND(ROW()/2,0)",
+                    ["fillColor"] = DesignSystem.BandFill
+                },
+                Check = new JObject
+                {
+                    ["kind"] = "no_errors",
+                    ["sheet"] = sh.Sheet,
+                    ["address"] = "A" + HeaderRow + ":" +
+                        sh.LastCol + Math.Min(sh.DataEnd,
+                            DataStartRow + 1)
+                },
+                Reveal = address
+            };
         }
 
         private static List<CompiledStage> NegativeStages(DatabaseSpec spec, DesignSheet sh, int i)
         {
             // Negative computed balances (overpaid / owing) get the danger tint;
             // the red-parentheses number format carries the same signal in print.
+            // stock/remaining/book_stock are excluded: the guard
+            // tier's ds-negative-* rule already highlights exactly
+            // those columns (ISNUMBER-guarded), so a second
+            // cell_value rule on the same range was a duplicate
+            // stage. Contiguous formula columns share one
+            // cell_value rule over the run (identical operator).
             var stages = new List<CompiledStage>();
             if (sh.Entity == null) return stages;
-            for (int c = 0; c < sh.Fields.Count; c++)
+            int c = 0;
+            while (c < sh.Fields.Count)
             {
                 var field = sh.Fields[c];
-                if (field.Type != "formula") continue;
-                string col = ColumnLetter(c + 1);
-                string address = col + DataStartRow + ":" + col + sh.DataEnd;
-                var stage = CapabilityStage(spec, sh, "ds-neg-" + i + "-" + field.Key,
-                    "conditional.cell_value",
-                    new JObject
-                    {
-                        ["sheet"] = sh.Sheet, ["address"] = address,
-                        ["operator"] = "lessThan", ["minOrValue"] = "0",
-                        ["fillColor"] = DesignSystem.DangerFill
-                    },
-                    (spec.IsPersian ? "برجسته‌کردن باقی منفی «" : "Highlight negative \"") +
-                        field.Label + (spec.IsPersian ? "»" : "\""),
-                    address);
-                stage.Checks = new JArray(new JObject
+                if (field.Type != "formula" ||
+                    field.Key == "stock" || field.Key == "remaining" ||
+                    field.Key == "book_stock")
                 {
-                    ["kind"] = "no_errors", ["sheet"] = sh.Sheet,
-                    ["address"] = col + DataStartRow + ":" + col +
-                                  Math.Min(sh.DataEnd, DataStartRow + 1)
-                });
-                stages.Add(stage);
+                    c++;
+                    continue;
+                }
+                int last = c;
+                while (last + 1 < sh.Fields.Count &&
+                       sh.Fields[last + 1].Type == "formula" &&
+                       sh.Fields[last + 1].Key != "stock" &&
+                       sh.Fields[last + 1].Key != "remaining" &&
+                       sh.Fields[last + 1].Key != "book_stock")
+                    last++;
+                for (int chunk = c; chunk <= last; chunk += 12)
+                {
+                    int chunkLast = Math.Min(last, chunk + 11);
+                    string firstCol = ColumnLetter(chunk + 1);
+                    string lastCol = ColumnLetter(chunkLast + 1);
+                    string address = firstCol + DataStartRow + ":" +
+                                     lastCol + sh.DataEnd;
+                    string labels = string.Join(", ",
+                        sh.Fields.Skip(chunk)
+                            .Take(chunkLast - chunk + 1)
+                            .Select(f => f.Label).ToArray());
+                    var stage = CapabilityStage(spec, sh,
+                        "ds-neg-" + i + "-" + sh.Fields[chunk].Key,
+                        "conditional.cell_value",
+                        new JObject
+                        {
+                            ["sheet"] = sh.Sheet,
+                            ["address"] = address,
+                            ["operator"] = "lessThan",
+                            ["minOrValue"] = "0",
+                            ["fillColor"] = DesignSystem.DangerFill
+                        },
+                        (spec.IsPersian
+                            ? "برجسته‌کردن باقی منفی «"
+                            : "Highlight negative \"") +
+                            labels + (spec.IsPersian ? "»" : "\""),
+                        address);
+                    var checks = new JArray();
+                    for (int k = chunk; k <= chunkLast; k++)
+                    {
+                        string col = ColumnLetter(k + 1);
+                        checks.Add(new JObject
+                        {
+                            ["kind"] = "no_errors",
+                            ["sheet"] = sh.Sheet,
+                            ["address"] = col + DataStartRow + ":" +
+                                col +
+                                Math.Min(sh.DataEnd, DataStartRow + 1)
+                        });
+                    }
+                    stage.Checks = checks;
+                    stages.Add(stage);
+                }
+                c = last + 1;
             }
             return stages;
         }
@@ -5962,21 +7050,54 @@ namespace OMNIX.Core.Agent.Database
             var stages = new List<CompiledStage>();
             if (sh.Entity == null) return stages;
             var entity = sh.Entity;
-            for (int c = 0; c < sh.Fields.Count; c++)
+            // Duplicate-unique highlight. IMEI columns are
+            // excluded: UniqueImeiStages already emits the
+            // status-aware duplicate rule for them, so a composed
+            // spec marking imei unique got two rules on one range.
+            // Blank-required highlight lives in
+            // RequiredMissingStages (db-req-*, TRIM-exact); this
+            // tier used to emit a second weaker copy per required
+            // column. Contiguous unique columns of the same
+            // jalali-ness share one rule with a column-relative
+            // own-cell/range reference.
+            var unique = sh.Fields
+                .Select((f, idx) => new { Field = f, Index = idx })
+                .Where(x => x.Field.Unique && !x.Field.IsComputed &&
+                    !((x.Field.Type == "text" ||
+                       x.Field.Type == "lookup") &&
+                      x.Field.Key.IndexOf("imei",
+                          StringComparison.OrdinalIgnoreCase) >= 0))
+                .ToList();
+            int u = 0;
+            while (u < unique.Count)
             {
-                var field = sh.Fields[c];
-                string col = ColumnLetter(c + 1);
-                string address = col + DataStartRow + ":" + col + sh.DataEnd;
-                if (field.Unique && !field.IsComputed)
+                int last = u;
+                while (last + 1 < unique.Count &&
+                       unique[last + 1].Index ==
+                           unique[last].Index + 1 &&
+                       IsJalaliField(spec, unique[last + 1].Field) ==
+                           IsJalaliField(spec, unique[u].Field))
+                    last++;
+                for (int chunk = u; chunk <= last; chunk += 12)
                 {
+                    int chunkLast = Math.Min(last, chunk + 11);
+                    bool merged = chunkLast > chunk;
+                    var field = unique[chunk].Field;
+                    string col = ColumnLetter(unique[chunk].Index + 1);
+                    string lastCol = ColumnLetter(
+                        unique[chunkLast].Index + 1);
+                    string address = col + DataStartRow + ":" +
+                                     lastCol + sh.DataEnd;
                     // SUMPRODUCT exact equality, not COUNTIF: COUNTIF
                     // reads the cell as a pattern/comparison, so code
                     // "10*40" matched "10x40" and ">5" counted every
                     // larger code — false duplicate highlighting on a
                     // clean column. "=" is literal and type-sensitive.
-                    string cell = "$" + col + DataStartRow;
-                    string range = "$" + col + "$" + DataStartRow +
-                        ":$" + col + "$" + sh.DataEnd;
+                    string cell = (merged ? "" : "$") + col +
+                        DataStartRow;
+                    string range = (merged ? "" : "$") + col +
+                        "$" + DataStartRow + ":" +
+                        (merged ? "" : "$") + col + "$" + sh.DataEnd;
                     string formula = IsJalaliField(spec, field)
                         ? "=AND(" + cell + "<>\"\",SUMPRODUCT(--((" +
                           range + "<>\"\")*(" +
@@ -5985,34 +7106,35 @@ namespace OMNIX.Core.Agent.Database
                         : "=AND(" + cell + "<>\"\",SUMPRODUCT(--((" +
                           range + "<>\"\")*(" + range + "=" + cell +
                           ")))>1)";
-                    stages.Add(CfStage(spec, sh,
-                        "ds-unique-" + i + "-" + field.Key, address, formula,
+                    string labels = string.Join(", ",
+                        unique.Skip(chunk)
+                            .Take(chunkLast - chunk + 1)
+                            .Select(x => x.Field.Label).ToArray());
+                    var stage = CfStage(spec, sh,
+                        "ds-unique-" + i + "-" + field.Key, address,
+                        formula,
                         spec.IsPersian
-                            ? "برجسته‌کردن مقدار تکراری «" + field.Label + "»"
-                            : "Highlight duplicate \"" + field.Label + "\""));
-                }
-                if (field.Required && !field.IsComputed)
-                {
-                    // Started row = some other typed cell filled; a
-                    // blank required cell then highlights. Computed
-                    // columns are filled down, so they never anchor.
-                    var anchors = new List<string>();
-                    for (int a = 0; a < sh.Fields.Count; a++)
+                            ? "برجسته‌کردن مقدار تکراری «" + labels + "»"
+                            : "Highlight duplicate \"" + labels +
+                              "\"");
+                    var checks = new JArray();
+                    for (int k = chunk; k <= chunkLast; k++)
                     {
-                        if (a == c || sh.Fields[a].IsComputed) continue;
-                        anchors.Add("$" + ColumnLetter(a + 1) +
-                                    DataStartRow + "<>\"\"");
+                        string checkCol = ColumnLetter(
+                            unique[k].Index + 1);
+                        checks.Add(new JObject
+                        {
+                            ["kind"] = "no_errors",
+                            ["sheet"] = sh.Sheet,
+                            ["address"] = checkCol + DataStartRow +
+                                ":" + checkCol +
+                                Math.Min(sh.DataEnd, DataStartRow + 1)
+                        });
                     }
-                    if (anchors.Count == 0) continue;
-                    string formula = "=AND(OR(" +
-                        string.Join(",", anchors) + "),$" + col +
-                        DataStartRow + "=\"\")";
-                    stages.Add(CfStage(spec, sh,
-                        "ds-required-" + i + "-" + field.Key, address, formula,
-                        spec.IsPersian
-                            ? "برجسته‌کردن «" + field.Label + "» خالیِ ضروری"
-                            : "Highlight blank required \"" + field.Label + "\""));
+                    stage.Checks = checks;
+                    stages.Add(stage);
                 }
+                u = last + 1;
             }
             // Negative derived stock/remaining/book stock is an error
             // state (oversold, over-leaved, tank below zero): highlight
@@ -6100,6 +7222,13 @@ namespace OMNIX.Core.Agent.Database
         private static JObject TableArgs(string sheet, string title, JArray headers, JArray rows,
             JObject design)
         {
+            // Print setup is NOT applied inside create: the
+            // batched ds-print stage at the END of the build
+            // applies it once (PageSetup touches the printer
+            // driver; doing it per sheet at create, then again
+            // in design stages, was pure COM cost, and a stopped
+            // build had paid it for half-built sheets).
+            if (design != null) design["deferPrint"] = true;
             return new JObject
             {
                 ["sheet"] = sheet,
@@ -6189,9 +7318,10 @@ namespace OMNIX.Core.Agent.Database
                 sb.AppendLine("• " + entity.Sheet + ": " +
                               string.Join("، ", entity.Fields.Select(f => f.Label)));
             }
-            if (spec.Summary != null && spec.Summary.Metrics.Count > 0)
+            var keptMetrics = KeptSummaryMetrics(spec);
+            if (spec.Summary != null && keptMetrics.Count > 0)
                 sb.AppendLine("• " + spec.Summary.Sheet + ": " +
-                              string.Join("، ", spec.Summary.Metrics.Select(m => m.Label)));
+                              string.Join("، ", keptMetrics.Select(m => m.Label)));
             sb.AppendLine(spec.IsPersian
                 ? "شیت‌های جدید ساخته می‌شوند؛ داده‌های موجود دست‌نخورده می‌مانند. ردیف‌های نمونه مشخص‌اند و فرمول‌ها خودکارند."
                 : "New sheets only; existing data is untouched. Sample rows are marked and formulas are automatic.");

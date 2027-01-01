@@ -62,6 +62,19 @@ namespace OMNIX.Core.Agent.Database
         public const double DataRowHeight = 18;
         public const double TotalsRowHeight = 20;
         public const double NotesRowHeight = 30;
+        // Top navigation tabs row (row 3, the old spacer): one
+        // hyperlink tab per workbook sheet, frozen with the title
+        // rows so sections open from the TOP of the workbook
+        // (Ali: فهرست‌ها/اجناس/مشتریان must not sit only as sheet
+        // tabs at the bottom).
+        public const double NavRowHeight = 22;
+        // Every section gets a top tab: the old 12-tab bound
+        // silently omitted sections of a wide build (only the
+        // summary/current sheet were rescued). 64 covers the
+        // compiler's widest build (32 entities + lists + summary)
+        // with headroom, while still bounding a hostile design
+        // object supplied to create_data_table.
+        public const int MaxNavTabs = 64;
 
         // Layout rows are the compiler convention: title 1, subtitle/date 2,
         // spacer 3, header 4, data from 5. ExcelTableBuilder splits the
@@ -822,6 +835,27 @@ namespace OMNIX.Core.Agent.Database
             return v <= 0.03928 ? v / 12.92 : Math.Pow((v + 0.055) / 1.055, 2.4);
         }
 
+        /// <summary>Row height for a wrapped merged note/subtitle:
+        /// estimated from text length and the merged width (sum of
+        /// column widths). A fixed 30pt clipped the long Persian
+        /// note (snapshot guidance) on narrow sheets — garbled,
+        /// cut-off text in Ali's photo. Persian glyphs are wider
+        /// per character than Latin at the same point size, hence
+        /// the 0.82 factor. Bounded so a hostile design cannot
+        /// mint a 400pt row.</summary>
+        public static double WrappedRowHeight(string text,
+            double totalWidthChars, double fontSize, bool persian)
+        {
+            if (string.IsNullOrEmpty(text)) return NotesRowHeight;
+            double size = fontSize > 0 ? fontSize : SmallFontSize;
+            double charsPerLine = Math.Max(8d, totalWidthChars) *
+                (11d / size) * (persian ? 0.82 : 1d);
+            int lines = Math.Max(1, (int)Math.Ceiling(
+                text.Length / Math.Max(8d, charsPerLine)));
+            double height = lines * (size * 1.55) + 6d;
+            return Math.Max(18d, Math.Min(105d, height));
+        }
+
         // ---------- sheet design object embedded in the compiled plan ----------
         /// <summary>
         /// The complete design contract for one sheet. Golden tests assert it;
@@ -831,6 +865,19 @@ namespace OMNIX.Core.Agent.Database
         /// </summary>
         public static JObject SheetDesign(DatabaseSpec spec, string role, string title,
             List<DbField> fields, int dataEnd)
+        {
+            return SheetDesign(spec, role, title, fields, dataEnd,
+                null, null);
+        }
+
+        /// <summary>SheetDesign with the workbook navigation tabs:
+        /// navSheets = every sheet in the build (lists, entities,
+        /// summary), currentSheet = this sheet. The builder writes
+        /// them as hyperlink tabs in row 3 (top of the sheet,
+        /// frozen with title/subtitle/header).</summary>
+        public static JObject SheetDesign(DatabaseSpec spec, string role, string title,
+            List<DbField> fields, int dataEnd,
+            List<string> navSheets, string currentSheet)
         {
             // Direct callers bypass parser/compiler validation:
             // null spec/fields died here, a null field entry died
@@ -927,12 +974,18 @@ namespace OMNIX.Core.Agent.Database
                 // Blank واحد پول/واحد rows belong to no per-choice
                 // total; mirror the compiler's blank row so the
                 // contract and the applied stages never disagree.
-                rowLabels.Add((fa ? "مجموع " : "Total ") +
-                    (dimension == currencyField
-                        ? (fa ? "واحد پول خالی" : "currency blank")
-                        : (fa ? "واحد خالی" : "unit blank")));
-                rowDimensions.Add(dimension);
-                rowValues.Add("");
+                // A REQUIRED dimension can never be blank, so its
+                // blank row is pure zero filler — omitted on both
+                // sides (Ali's dashboard of zero rows).
+                if (!dimension.Required)
+                {
+                    rowLabels.Add((fa ? "مجموع " : "Total ") +
+                        (dimension == currencyField
+                            ? (fa ? "واحد پول خالی" : "currency blank")
+                            : (fa ? "واحد خالی" : "unit blank")));
+                    rowDimensions.Add(dimension);
+                    rowValues.Add("");
+                }
             }
             var statusFields = AccountingSemantics.ExcludedStatusFields(probe);
             var totals = new JArray();
@@ -976,7 +1029,8 @@ namespace OMNIX.Core.Agent.Database
             // three), with one blank separator row.
             int notesRow = totalsRow +
                 (totalFields.Count > 0 ? rowLabels.Count : 1) + 1;
-            return new JObject
+            double totalWidth = fields.Sum(f => WidthFor(f));
+            var design = new JObject
             {
                 ["version"] = 1,
                 ["role"] = role,
@@ -1003,7 +1057,8 @@ namespace OMNIX.Core.Agent.Database
                     ["rowHeight"] = SubtitleRowHeight
                 },
                 ["spacerRow"] = SpacerRow,
-                ["spacerRowHeight"] = SpacerRowHeight,
+                ["spacerRowHeight"] = navSheets != null &&
+                    navSheets.Count > 1 ? NavRowHeight : SpacerRowHeight,
                 ["header"] = new JObject
                 {
                     ["range"] = "A" + DatabaseCompiler.HeaderRow + ":" + lastCol +
@@ -1040,7 +1095,10 @@ namespace OMNIX.Core.Agent.Database
                     ["text"] = NotesText(spec),
                     ["fontSize"] = SmallFontSize, ["italic"] = true,
                     ["fontColor"] = Muted, ["alignment"] = StartAlignment(fa),
-                    ["wrapText"] = true, ["rowHeight"] = NotesRowHeight
+                    ["wrapText"] = true,
+                    ["rowHeight"] = Math.Max(NotesRowHeight,
+                        WrappedRowHeight(NotesText(spec), totalWidth,
+                            SmallFontSize, fa))
                 },
                 ["freeze"] = FreezeAddress(fields.Count),
                 ["print"] = new JObject
@@ -1062,6 +1120,46 @@ namespace OMNIX.Core.Agent.Database
                 },
                 ["actionMap"] = ActionMap(spec, fields, dataEnd, lastCol, totalsRow, notesRow)
             };
+            // Distinct, in workbook order, EVERY section shown:
+            // truncating the tab row omitted whole sections from
+            // the top of the workbook (Ali: sections open from
+            // the top, all of them). Only a hostile direct caller
+            // past MaxNavTabs is bounded, summary/current last.
+            var shown = (navSheets ?? new List<string>())
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (shown.Count > 1)
+            {
+                if (shown.Count > MaxNavTabs)
+                {
+                    var bounded = shown.Take(MaxNavTabs - 2).ToList();
+                    string summary = shown[shown.Count - 1];
+                    if (!bounded.Contains(summary)) bounded.Add(summary);
+                    if (currentSheet != null &&
+                        shown.Contains(currentSheet) &&
+                        !bounded.Contains(currentSheet))
+                        bounded.Add(currentSheet);
+                    shown = bounded;
+                }
+                var tabs = new JArray();
+                foreach (string sheet in shown)
+                    tabs.Add(new JObject
+                    {
+                        ["sheet"] = sheet,
+                        ["label"] = sheet,
+                        ["current"] = string.Equals(sheet,
+                            currentSheet,
+                            StringComparison.OrdinalIgnoreCase)
+                    });
+                design["nav"] = new JObject
+                {
+                    ["row"] = SpacerRow,
+                    ["rowHeight"] = NavRowHeight,
+                    ["tabs"] = tabs
+                };
+            }
+            return design;
         }
 
         /// <summary>Where the agent may look/click/write, and where it must not.</summary>
@@ -1180,6 +1278,11 @@ namespace OMNIX.Core.Agent.Database
             public string NotesFontColor;
             public double NotesFontSize;
             public double NotesRowHeightPt;
+            // Top navigation tabs (row 3): validated sheet names
+            // in workbook order + which one is this sheet.
+            public List<string> NavSheets = new List<string>();
+            public string NavCurrentSheet;
+            public double NavRowHeightPt;
         }
 
         private static string BoundedText(JToken token, int maxChars)
@@ -1291,6 +1394,66 @@ namespace OMNIX.Core.Agent.Database
                 plan.SubtitleRowHeightPt = ClampedNumber(subtitle["rowHeight"], SubtitleRowHeight, 10, 40);
             }
 
+            // Merged-width estimate from the design columns, so a
+            // long Persian subtitle/note gets the height its wrap
+            // actually needs instead of clipping at a fixed row.
+            double designWidth = 0;
+            var designColumns = design["columns"] as JArray;
+            if (designColumns != null)
+                foreach (var columnToken in designColumns)
+                {
+                    var column = columnToken as JObject;
+                    if (column != null)
+                        designWidth += ClampedNumber(
+                            column["width"], 0, 0, 60);
+                }
+            if (plan.SplitHeading && designWidth > 0)
+                plan.SubtitleRowHeightPt = Math.Max(
+                    plan.SubtitleRowHeightPt,
+                    Math.Min(60d, WrappedRowHeight(plan.SubtitleText,
+                        designWidth, plan.SubtitleFontSize, persian)));
+
+            // Navigation tabs: only in the spacer row of a split
+            // heading, sheet names validated exactly as workbook
+            // sheet names, distinct, bounded. Anything malformed
+            // drops the whole nav (never a half-written tab row).
+            var nav = design["nav"] as JObject;
+            var navTabs = nav != null ? nav["tabs"] as JArray : null;
+            if (plan.SplitHeading && navTabs != null &&
+                navTabs.Count > 1 && navTabs.Count <= MaxNavTabs &&
+                IntOr(nav["row"], SpacerRow) == SpacerRow)
+            {
+                var seen = new HashSet<string>(
+                    StringComparer.OrdinalIgnoreCase);
+                var sheets = new List<string>();
+                string current = null;
+                bool valid = true;
+                foreach (var tabToken in navTabs)
+                {
+                    var tab = tabToken as JObject;
+                    string sheet = tab != null
+                        ? BoundedText(tab["sheet"], 31) : null;
+                    if (sheet == null ||
+                        !DatabaseSpecParser.IsValidSheetName(sheet) ||
+                        string.Equals(sheet, "History",
+                            StringComparison.OrdinalIgnoreCase) ||
+                        !seen.Add(sheet))
+                    { valid = false; break; }
+                    sheets.Add(sheet);
+                    if (tab["current"] != null &&
+                        tab["current"].Type == JTokenType.Boolean &&
+                        (bool)tab["current"])
+                        current = sheet;
+                }
+                if (valid)
+                {
+                    plan.NavSheets = sheets;
+                    plan.NavCurrentSheet = current;
+                    plan.NavRowHeightPt = ClampedNumber(
+                        nav["rowHeight"], NavRowHeight, 16, 36);
+                }
+            }
+
             var notes = design["notes"] as JObject;
             string notesText = notes != null ? BoundedText(notes["text"], 300) : null;
             int notesRow = notes != null ? IntOr(notes["row"], 0) : 0;
@@ -1303,8 +1466,14 @@ namespace OMNIX.Core.Agent.Database
                 plan.NotesAlignment = ValidAlignment(notes["alignment"], persian);
                 plan.NotesFontColor = ValidColor(notes["fontColor"], Muted);
                 plan.NotesFontSize = ClampedNumber(notes["fontSize"], SmallFontSize, 8, 14);
-                plan.NotesRowHeightPt = ClampedNumber(notes["rowHeight"], NotesRowHeight, 12, 60);
+                plan.NotesRowHeightPt = ClampedNumber(notes["rowHeight"], NotesRowHeight, 12, 105);
+                if (designWidth > 0)
+                    plan.NotesRowHeightPt = Math.Max(
+                        plan.NotesRowHeightPt,
+                        WrappedRowHeight(plan.NotesText, designWidth,
+                            plan.NotesFontSize, persian));
             }
+
             return plan;
         }
 

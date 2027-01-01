@@ -11,7 +11,7 @@ namespace OMNIX.Core.Agent
 {
     /// <summary>
     /// Parametric training of OMNIX itself (never the external model) over
-    /// the bundled 19,557-record knowledge corpus. Nine measurable modes:
+    /// the bundled 21,022-record knowledge corpus. Nine measurable modes:
     ///   1 supervised      multinomial Naive Bayes skill/tool classifier
     ///   2 contrastive     margin perceptron vs hardest negative label
     ///   3 curriculum      easy-to-hard staged perceptron vs shuffled
@@ -2714,8 +2714,8 @@ namespace OMNIX.Core.Agent
                 feats.Add(toks[i] + "␣" + toks[i + 1]); // bigram
             lock (FeatureCache)
                 // Cap covers corpus + augmentation + mono copies.
-                // At 19,557 records production alone tokenizes
-                // 19,557 combined + 39,114 mono texts before
+                // At 21,022 records production alone tokenizes
+                // 21,022 combined + ~39.1k mono texts before
                 // Augment variants, so the old 45k cap (sized at
                 // 14,249 records) re-tokenized every later text on
                 // each of the 6 training epochs. 120k covers
@@ -2810,7 +2810,7 @@ namespace OMNIX.Core.Agent
                            .ToDictionary(g => g.Key, g => g.Count());
             // Parallel tokenize (Tokenize is pure, each slot
             // written once; difficulty values bit-identical).
-            // Sequentially this was 19,557 bilingual tokenizations
+            // Sequentially this was 21,022 bilingual tokenizations
             // on the first routing search (Prelude phase).
             var tokenCounts = new int[list.Count];
             Parallel.For(0, list.Count,
@@ -2888,7 +2888,7 @@ namespace OMNIX.Core.Agent
                 .Where(e => e != null).ToList();
             // Source group keys once, reused below: the seed pass
             // and the per-source pass each tokenized every source
-            // text (19,557 bilingual prompts at production scale),
+            // text (21,022 bilingual prompts at production scale),
             // and repeated variants across sources re-tokenized
             // too. Local caches only; identical keys, identical
             // dedupe, identical output order.
@@ -2922,7 +2922,7 @@ namespace OMNIX.Core.Agent
                 // always normalized back to the source group key
                 // (Tokenize folds ي/ك and treats ZWNJ and space
                 // alike as separators), so it was generated and
-                // tokenized 19,557 times only to dedupe out.
+                // tokenized 21,022 times only to dedupe out.
                 string sourceKey = sourceKeys[e.Text ?? ""];
                 foreach (string v in variants)
                 {

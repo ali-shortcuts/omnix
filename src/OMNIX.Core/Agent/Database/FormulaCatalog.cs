@@ -661,7 +661,8 @@ namespace OMNIX.Core.Agent.Database
         /// required cell itself is excluded from the started terms:
         /// it is blank by construction when the rule fires.</summary>
         public static string RequiredMissingRule(string requiredColumn,
-            IList<string> otherTypedColumns, int dataStartRow)
+            IList<string> otherTypedColumns, int dataStartRow,
+            bool relativeColumn = false)
         {
             if (otherTypedColumns == null || otherTypedColumns.Count == 0)
                 throw new ArgumentException(
@@ -671,7 +672,15 @@ namespace OMNIX.Core.Agent.Database
             foreach (string column in otherTypedColumns)
                 started.Add("(IFERROR(TRIM($" + column + dataStartRow +
                     "&\"\"),\"x\")<>\"\")");
-            return "=AND(IFERROR(TRIM($" + requiredColumn + dataStartRow +
+            // relativeColumn: one CF rule over a contiguous run of
+            // required columns; Excel shifts the unanchored own-cell
+            // reference per column while the started-row anchors
+            // stay locked. The own column is excluded from the
+            // anchors, so the shifted reference is the only
+            // relative term and each column judges itself.
+            return "=AND(IFERROR(TRIM(" +
+                (relativeColumn ? "" : "$") + requiredColumn +
+                dataStartRow +
                 "&\"\"),\"x\")=\"\",(" +
                 string.Join("+", started) + ")>0)";
         }
@@ -776,11 +785,15 @@ namespace OMNIX.Core.Agent.Database
         /// normalisation, so a pasted valid Persian-digit date
         /// (۱۴۰۳/۰۷/۱۵) stays clean while an invalid one glows.</summary>
         public static string JalaliInvalidHighlightRule(string column,
-            int dataStartRow)
+            int dataStartRow, bool relativeColumn = false)
         {
             string col = ValidateColumn(column, "column");
             ValidateRows(dataStartRow, dataStartRow, "dataStartRow");
-            string cell = "$" + col + dataStartRow;
+            // relativeColumn: one CF rule over a contiguous run of
+            // jalali-date columns; Excel shifts the unanchored
+            // own-cell reference per column.
+            string cell = (relativeColumn ? "" : "$") + col +
+                dataStartRow;
             string t = NormalizeDigitsExpression(cell, true, true, true);
             return "=AND(" + cell + "<>\"\",NOT(" +
                    JalaliValidExpression(t) + "))";
