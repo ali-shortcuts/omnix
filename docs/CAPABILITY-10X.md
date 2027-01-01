@@ -4,13 +4,13 @@
 
 | Surface | Before | Now | Proof |
 |---|---:|---:|---|
-| Native Office capabilities | 323 | 323 | registry unchanged, honestly separate |
+| Native Office capability registry | 323 | 324 | page.setup added for batch print, honestly separate |
 | Composition primitives | 34 | 134 | `CompositionPrimitives.All`, unique ids tested |
 | Composition workflows | 30 | 105 | unique ids and unique companion sets tested |
 | Compositional operations | — | 13,965 | 133 entity primitives x 105 workflows |
 | Canonical operations (after dedupe) | — | 13,298 | distinct effective entity sets, tested |
 | Bundled skill packs | 5 | 165 (55 tripled) | embedded resources, loader + distinctness tested |
-| Training/knowledge corpus | 521 function names | 19,557 records (1,851 existing + 17,706 collector), embedded in program | JSONL count/kinds/fields tested, runtime search |
+| Training/knowledge corpus | 521 function names | 21,022 records (1,852 existing + 1,464 catalogue + 17,706 collector), embedded in program | JSONL count/kinds/fields tested, runtime search |
 
 ## Triple wave: 3,990 -> 13,965 compositional operations
 
@@ -75,25 +75,25 @@ primitive, every primitive for `full_business` and for the new
 catalogue, and the employee/gov_employee sheet-collision pair in both
 orders.
 
-13,965 compositional operations is >10x the 323 native capability
+13,965 compositional operations is >10x the 338 native capability
 surface. Each operation id (`<primitive>.<workflow>`) compiles to a
 staged plan executed by the existing preview/confirm/live-build/verify
 path. Operations are not counted as native COM capabilities.
 
 ## Excel corpus
 
-`knowledge/excel-training-corpus.jsonl`: 19,557 records (1,851 existing +
-17,706 collector), 25,667,302 bytes,
-SHA-256 `d5beece1c1cf6231822b928275b519a1062fa68c0cddbfb008001b3e53ec4926`.
+`knowledge/excel-training-corpus.jsonl`: 21,022 records (1,852 existing +
+1,464 template catalogue + 17,706 collector), 27,521,792 bytes,
+SHA-256 `1e78fb1afa68ade6cfc2957ea6d5920c91c8e97ceb67db9e72e001a7dc95e33d`.
 Collector records are ingested idempotently by `tools/ingest_collector_corpus.py`;
-`TrainerExercises` builds deterministic exercises in 43 modes (839,364 exercises) (recall, reverse,
+`TrainerExercises` builds deterministic exercises in 43 modes (900,894 exercises) (recall, reverse,
 hard-negative, host-routing, version-gate, safety, composition) with
 curriculum, folds, error weighting, spaced repetition and reward/UCB.
 Embedded into OMNIX.Core (`OMNIX.KnowledgeCorpus.jsonl`) and searched at
 runtime by `search_office_reference` via `Agent/KnowledgeCorpus.cs`.
 Contents: 521 Microsoft-indexed Excel functions (94 worked examples),
 178 shortcuts, 30 techniques, 126 formula recipes, 74 Word + 48 PowerPoint
-+ 61 Excel techniques, 323 implemented-capability records, 134 composition
++ 61 Excel techniques, 324 implemented-capability records, 134 composition
 primitives, 139 Dari lexicon entries, 165 skill-routing records, 65
 template entities, 34 Afghan provinces, 12 Jalali months, 22 file formats,
 31 OMNIX tools. Every record has prompt_en/prompt_fa, answer, guidance,

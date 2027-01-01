@@ -1,9 +1,10 @@
 # Training modes — OMNIX trains itself
 
-OMNIX's own parameters are trained on the bundled 19,557-record corpus
-(existing 1,851 + dedicated collector 17,706, embedded and searchable);
+OMNIX's own parameters are trained on the bundled 21,022-record corpus
+(existing 1,852 + template catalogue 1,464 + dedicated collector
+17,706, embedded and searchable);
 the external model is never retrained. Forty parametric modes plus
-43 trainer exercise modes (839,364 exercises). The measurements below
+43 trainer exercise modes (900,894 exercises). The measurements below
 are the historical snapshot taken on the earlier 4,072-record corpus
 (deterministic held-out split: 3,264 train / 808 test, 165 skill
 labels) unless the mode defines its own protocol; they have not been
@@ -76,7 +77,7 @@ run outcomes.
 
 ## Trainer exercise modes (`TrainerExercises.cs`)
 
-43 exercise modes over all 19,557 records — 839,364 deterministic
+43 exercise modes over all 21,022 records — 900,894 deterministic
 exercises, curriculum-ordered, 5 folds, error weighting, spaced
 repetition and reward/UCB mode selection: recall, reverse,
 hard-negative, host-routing, version-gate, safety, composition,

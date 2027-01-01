@@ -4,7 +4,7 @@
 **Scope:** How existing Office AI add-ins are built and their UX, and which concrete patterns OMNIX (C#/WPF/VSTO, Word/Excel/PowerPoint, fa/en RTL UI) should adopt next.
 **Method / honesty note:** Web research only; no hands-on installs were performed for this document. Vendor help pages and marketplace listings were preferred; where only secondary roundups/reviews exist (especially pane-layout micro-details, exact pricing, and internal architecture), that is stated explicitly. Pricing and feature sets in this market changed repeatedly during 2026 and several sources conflict — treat every price/date below as "as reported by the cited source," not as a guarantee. Internal implementation details (prompts, tool schemas, context-packing) are not publicly documented by any vendor reviewed; architecture claims are therefore limited to the public platform surface (Office.js web add-in vs. native/built-in vs. cell-function).
 
-OMNIX baseline assumed for the gap analysis **as of 2026-12-19** (per coordinator brief, not re-verified here; superseded by the 323-capability state in §13): deterministic database engine with preview + confirmation, staged visible execution with Stop/speed control, self-verification after builds, 216 Office capabilities (92 Excel / 69 Word / 55 PowerPoint), fa/en RTL UI, anonymized learning shared via GitHub, multi-provider (including custom OpenAI-/Anthropic-/Gemini-compatible endpoints).
+OMNIX baseline assumed for the gap analysis **as of 2026-12-19** (per coordinator brief, not re-verified here; superseded by the 325-capability state in §13): deterministic database engine with preview + confirmation, staged visible execution with Stop/speed control, self-verification after builds, 216 Office capabilities (92 Excel / 69 Word / 55 PowerPoint), fa/en RTL UI, anonymized learning shared via GitHub, multi-provider (including custom OpenAI-/Anthropic-/Gemini-compatible endpoints).
 
 ---
 
@@ -340,8 +340,8 @@ gate, and a hard daily call cap. Each step needs real-Office proof on
 ## 12. Re-check against proven products (2026-12-20)
 
 Web re-check of the four reference products named for OMNIX hardening.
-OMNIX status is from the code at v0.2 (84,504 tests, 323 capabilities,
-410 fa/en keys; ranks 1+4 implemented 2026-12-21, see §13); real Windows/Office behaviour remains unproven, which is
+OMNIX status is from the code at v0.2 (89,680 tests, 338 capabilities,
+412 fa/en keys; ranks 1+4 implemented 2026-12-21, see §13); real Windows/Office behaviour remains unproven, which is
 itself the largest gap versus every product below — they are all generally
 available and field-proven, OMNIX is not yet.
 
@@ -372,8 +372,8 @@ scripts — the stage OMNIX deliberately omits).
 ## 13. Implemented 2026-12-21 — review list, standing instructions, @skill
 
 Feasible gaps from §12 ranks 1+4 (P3/P9), implemented locally at v0.2
-(84,504 tests, 323 capabilities — Excel 161 / Word 83 / PowerPoint 79 —
-410 fa/en keys, after the capabilities integration). Real Windows/Office behaviour remains unproven.
+(89,680 tests, 338 capabilities — Excel 163 / Word 96 / PowerPoint 79 —
+412 fa/en keys, after the capabilities integration). Real Windows/Office behaviour remains unproven.
 
 - **Tracked-changes review list (Word pane).** A "Tracked changes" button
   (Word only) opens a bounded list beside the chat: total count, Track

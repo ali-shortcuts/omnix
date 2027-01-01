@@ -91,12 +91,12 @@ The pack schema:
 
 ```json
 {
-  "version": "1.2.0",
-  "generatedUtc": "2026-12-21T00:00:00Z",
+  "version": "1.3.0",
+  "generatedUtc": "2026-12-31T00:00:00Z",
   "recipes": [ { "hash": "…", "kind": "school", "template": "school",
                  "language": "fa", "entities": [ … ], "stageCount": 0,
                  "verified": true, "corrections": 0, "successCount": 1,
-                 "failureCount": 0, "appVersion": "0.3",
+                 "failureCount": 0, "appVersion": "0.4",
                  "firstSeenUtc": "…", "lastSeenUtc": "…" } ],
   "templateDefaults": { "default.language": "fa", "school.capacity": "200" },
   "checksum": "<sha-256 hex>"
@@ -105,7 +105,7 @@ The pack schema:
 
 The pack `version` is internal comparison data (its patch segment lets
 a release pack replace its own prerelease); users only ever see the
-two-number display form (`1.2`). `generatedUtc` is required and must be
+two-number display form (`1.3`). `generatedUtc` is required and must be
 a valid UTC stamp, and `templateDefaults` keys are lowercase only —
 the advisor looks them up by lowercase template key, so an uppercase
 key would be unreadable dead weight. A pack that breaks either rule is
@@ -200,6 +200,21 @@ path consults local recipes plus the current pack (`RecipeAdvisor`, via
   bounded proven-template hint from memory before the model picks a spec
   (the Claude/ChatGPT/Copilot pattern of injecting relevant memory up
   front), instead of learning surfacing only after a failed spec.
+- **Catalogue top-k.** The bundled pack's 1,459-type catalogue seeds are
+  unverified and template-less, so proven-only retrieval could never
+  surface them. On database-build rounds the prompt also carries a
+  top-3 catalogue structure hint (≤1,200 chars, labelled unverified)
+  ranked by alias-precise kind (هوتل→hotel, شفاخانه→hospital,
+  مالداری→livestock), detected template/domain/fallback, whole-word
+  Dari/English domain terms (زکات، جواهرات، تنخواه، مشاغل/ISCO,
+  jewellery, salary…) and IDF-weighted token overlap over stemmed,
+  synonym-expanded request tokens (معاش→payroll, کندو→hive,
+  staff→employee), so generic words (sales/status/date) and glued
+  substrings (بانک in بانکی) cannot retrieve a wrong structure; an
+  unrelated or merely generic request gets no hint and its prompt is
+  unchanged. Measured top-1 hit quality over Dari/English shop, fuel,
+  gold, payroll, attendance, clinic, beekeeping, ISCO and unknown
+  prompts: 26/41 before, 43/43 after (RetrievalQualityLaneTests).
 - **Defaults repair garbage.** Pack defaults fill a missing *or invalid*
   capacity/language (a weak model's `"capacity":"many"` no longer blocks
   the learned default); a valid supplied value is never overridden, and

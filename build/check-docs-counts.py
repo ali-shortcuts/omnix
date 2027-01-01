@@ -142,7 +142,7 @@ PATTERNS = {
         rf"\*\*({GROUPED})\*\*[ \t]+(?:tests|تست)\b",
         rf"(?<![0-9,])({GROUPED})[ \t]+automated[ \t]+tests\b",
         rf"(?<![0-9,])({GROUPED})\s+(?:tests|تست)\b",
-        rf"automated tests \(({GROUPED})\)",
+        rf"(?i:automated tests) \(({GROUPED})\)",
         rf"\*\*({GROUPED}) passed\b",
         # Table-row form (playbook snapshot): bare number, no
         # "tests" word after it -- was a blind spot.
@@ -419,7 +419,7 @@ def main():
     if not re.search(rf"({GROUPED})[ \t]+تست\b", release):
         errors.append("docs/RELEASE-NOTES.md: Persian-digit test count "
                       "(fa section) is missing")
-    if not re.search(rf"automated tests \(({GROUPED})\)", release):
+    if not re.search(rf"(?i:automated tests) \(({GROUPED})\)", release):
         errors.append("docs/RELEASE-NOTES.md: English test count "
                       "(en section) is missing")
 

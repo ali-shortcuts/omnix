@@ -190,12 +190,12 @@ sources and citations are computed by code.
   shapes feed back as LEARNING hints, and the model may only propose
   skill/standing-instruction changes — never self-modify skills,
   settings, permissions or guardrails.
-- **Capabilities: 323 registry descriptors** (Excel 161, Word 83,
+- **Capabilities: 338 registry descriptors** (Excel 163, Word 96,
   PowerPoint 79; zero duplicates per host), every one with a
   handler case reachable via `list_office_capabilities` →
   `execute_office_capability` (Engine → Extensions → Excel/Media dispatch,
   registry-validated per host at preview). Documented internal-only
-  capability use: compiled database stages call `validation.list`,
+  capability use: compiled database stages call `validation.batch` (typed list/decimal/date/text-length/custom-formula items),
   `range.fill_down`, `window.freeze_panes` (plus `create_data_table`,
   `format_range`, `write_to_cell`, `insert_formula`) directly — they
   bypass the model skill gate and per-stage confirmation by design,

@@ -93,8 +93,8 @@ Sources:
 
 OMNIX now exposes a queryable, host-specific Object Model capability catalog through
 `list_office_capabilities` and a single validated mutation boundary
-`execute_office_capability`. The catalog now contains **323 implemented operations**:
-**161 Excel**, **83 Word**, and **79 PowerPoint** (including picture insertion in all
+`execute_office_capability`. The catalog now contains **338 implemented operations**:
+**163 Excel**, **96 Word**, and **79 PowerPoint** (including picture insertion in all
 three hosts, Excel pivot tables/sparklines/paper setup, Word/PowerPoint native charts,
 Word style creation, and PowerPoint sections/transitions; see
 `docs/CAPABILITY-COVERAGE.md`), in addition to the existing bounded read,
@@ -109,13 +109,13 @@ in PowerPoint.
 The full native surface is mapped in `docs/OFFICE-MAP.md` (registry:
 `OfficeRibbonMap.cs`): every core tab/group/principal control with its
 properties/options and wiring status — 165 entries (59 Excel, 55 Word,
-51 PowerPoint), with all 323 capabilities wired to a mapped control and
+51 PowerPoint), with all 338 capabilities wired to a mapped control and
 unwired controls honestly labelled not-implemented/excluded. The model gets
 governed exact-tab access through `show_office_tool`: it activates the exact
 native tab in the real Office window and returns the wired capability/tool
 path; the Ribbon button is never ExecuteMso-clicked or simulated, and Ask
 mode blocks the tool like every other. Map entries are locations, not
-additional powers, and no count beyond 323 (161/83/79) is claimed.
+additional powers, and no count beyond 338 (163/96/79) is claimed.
 
 This is deliberately **not** an unrestricted Office escape hatch. Arbitrary `ExecuteMso`, VBA/macro
 execution, Trust Center/security changes, shell/registry access, and arbitrary file-system access

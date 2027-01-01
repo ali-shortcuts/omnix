@@ -1,6 +1,6 @@
 # OMNIX documentation index
 
-Current product version is **v0.3** (Lite and Offline installers; version
+Current product version is **v0.4** (Lite and Offline installers; version
 numbers are always exactly two numbers). Start with the repository
 [README](../README.md), then use this index. Documents are grouped so a
 dated historical record is never mistaken for current guidance.
@@ -8,7 +8,7 @@ dated historical record is never mistaken for current guidance.
 ## Users
 
 - [INSTALL.md](INSTALL.md) — install (Lite/Offline), first run, troubleshooting.
-- [RELEASE-NOTES.md](RELEASE-NOTES.md) — v0.3 and v0.2 release notes (fa/en).
+- [RELEASE-NOTES.md](RELEASE-NOTES.md) — v0.4, v0.3 and v0.2 release notes (fa/en).
 - [DIAGNOSTICS.md](DIAGNOSTICS.md) — bug monitor: send `omnix-bugs.json` complete.
 - [PROVIDER_MATRIX.md](PROVIDER_MATRIX.md) — free-first providers, keys, Afghanistan notes.
 - [DATABASE-REAL-MACHINE-TEST.md](DATABASE-REAL-MACHINE-TEST.md) — real-Office database checklist.
