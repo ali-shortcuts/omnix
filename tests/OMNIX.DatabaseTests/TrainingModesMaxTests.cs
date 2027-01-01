@@ -3,7 +3,7 @@ using System.Linq;
 using OMNIX.Core.Agent;
 
 // Training modes 10-40 (TrainingModesMax) measured on the held-out
-// split of the full 19,557-record corpus, plus the expanded trainer
+// split of the full 21,022-record corpus, plus the expanded trainer
 // exercise modes. Thresholds sit below measured values so regressions
 // fail without claiming perfection; weak modes stay honestly visible.
 internal static class TrainingModesMaxTests
@@ -13,7 +13,7 @@ internal static class TrainingModesMaxTests
     {
         var report = TrainingModesMax.TrainAll();
         Console.WriteLine("training-modes-max: " + report.Summary());
-        eq(19557, report.Examples, "training-max: all corpus examples");
+        eq(21022, report.Examples, "training-max: all corpus examples");
         eq(165, report.Labels, "training-max: 165 skill labels");
         check(report.TestCount > 600,
             "training-max: held-out split " + report.TestCount);

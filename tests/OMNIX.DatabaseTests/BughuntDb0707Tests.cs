@@ -171,15 +171,20 @@ internal static class BughuntDb0707Tests
                 s.Id.StartsWith("db-jalali-fill-") ||
                 s.Id.StartsWith("db-jalali-hide-")),
             "bughunt-db0707: no jalali helper stages");
-        var jalaliValidations = plan.Stages.Where(s =>
-            s.Tool == "execute_office_capability" &&
-            (string)s.Args["capability"] == "validation.custom_formula" &&
-            s.Args["args"]["formula"] != null).ToList();
+        var jalaliValidations = plan.Stages
+            .Where(s => s.Tool == "execute_office_capability" &&
+                (string)s.Args["capability"] == "validation.batch" &&
+                s.Args["args"]["items"] is JArray)
+            .SelectMany(s => ((JArray)s.Args["args"]["items"])
+                .OfType<JObject>())
+            .Where(item => (string)item["capability"] ==
+                "validation.custom_formula" &&
+                item["formula"] != null).ToList();
         Check(jalaliValidations.Count == 2 &&
-              jalaliValidations.All(s =>
-                  ((string)s.Args["args"]["formula"]).Length <= 255),
+              jalaliValidations.All(item =>
+                  ((string)item["formula"]).Length <= 255),
             "bughunt-db0707: jalali validation formula fits 255 cap",
-            jalaliValidations.Count + " custom-formula stages");
+            jalaliValidations.Count + " custom-formula items");
         // Preview validation parity for the capability itself.
         bool valid = true;
         try

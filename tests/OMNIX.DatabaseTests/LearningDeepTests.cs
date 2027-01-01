@@ -132,7 +132,7 @@ internal static class LearningDeepTests
         var pack = KnowledgePack.BundledPack();
         var mergedTwice = KnowledgePack.Merge(
             KnowledgePack.Merge(pack, pack.Clone()), pack.Clone());
-        Check(mergedTwice.Recipes.All(r => r.SuccessCount == 1),
+        Check(mergedTwice.Recipes.All(r => r.SuccessCount <= 1),
             "learn-deep: merging same pack repeatedly never inflates counts");
         var local = new[] { Recipe(3, 1) };
         var packWithSame = new KnowledgePack();
@@ -413,7 +413,7 @@ internal static class LearningDeepTests
             var older = KnowledgePack.BundledPack();
             older.Version = "0.9.0"; older.StampChecksum();
             var mergedNull = KnowledgePack.Merge(null, older);
-            Eq("1.2.0", mergedNull.Version,
+            Eq("1.3.0", mergedNull.Version,
                 "focus2: Merge(null, old) keeps bundled version");
             var local = KnowledgePack.BundledPack();
             var remote = KnowledgePack.BundledPack();

@@ -430,7 +430,7 @@ internal static class BughuntDb0107Tests
                                        s.Id.Contains("low_stock")),
                 "bughunt-db0107: low-stock conditional formatting stage",
                 string.Join(",", plan.Stages.Select(s => s.Id)));
-            Check(plan.Stages.Any(s => s.Id.Contains("required")),
+            Check(plan.Stages.Any(s => s.Id.StartsWith("db-req-")),
                 "bughunt-db0107: required-blank conditional formatting stage",
                 string.Join(",", plan.Stages.Select(s => s.Id)));
         }

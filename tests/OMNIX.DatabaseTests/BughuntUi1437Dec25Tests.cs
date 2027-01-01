@@ -225,7 +225,7 @@ internal static class BughuntUi1437Dec25Tests
                   StringComparison.Ordinal),
             "ui1437dec25: en activity leading tool= localized");
 
-        // fa/en key parity (410 each).
+        // fa/en key parity (412 each).
         string fa = Read(root, "src", "OMNIX.Core", "Localization",
             "Strings-fa.xml");
         string en = Read(root, "src", "OMNIX.Core", "Localization",
@@ -239,7 +239,7 @@ internal static class BughuntUi1437Dec25Tests
         var faKeys = keys(fa);
         var enKeys = keys(en);
         check(faKeys.Count == enKeys.Count &&
-              faKeys.SequenceEqual(enKeys) && faKeys.Count == 410,
+              faKeys.SequenceEqual(enKeys) && faKeys.Count == 412,
             "ui1437dec25: fa/en key parity " + faKeys.Count +
             "/" + enKeys.Count);
     }

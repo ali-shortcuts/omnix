@@ -408,7 +408,7 @@ namespace OMNIX.Core.AiGateway
                         "OMNIX PROVIDER CAPABILITY TEST. Do not use Office document data. " +
                         "Call exactly one OMNIX tool: read_office_access (it takes no arguments). " +
                         "If native function/tool calling is unavailable, return exactly one OMNIX text-protocol tool block: " +
-                        "<tool_call>omnix_tool {\"tool\":\"read_office_access\",\"args\":{}}</tool_call>. " +
+                        "```omnix_tool\n{\"tool\":\"read_office_access\",\"args\":{}}\n```. " +
                         "Do not answer with prose.",
                     UserTurn = new ChatTurn
                     {

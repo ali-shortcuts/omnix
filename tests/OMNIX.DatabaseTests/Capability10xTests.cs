@@ -13,9 +13,9 @@ internal static class Capability10xTests
         RunPart(check, eq, 0, 1);
     }
 
-    // CI sharding: this group alone is 58,967 of the suite's
-    // 84,418 checks (19,557 corpus records x3 + 853 catalogue
-    // compiles), so modulo-by-group sharding put ~73% of all
+    // CI sharding: this group alone is 63,363 checks
+    // (21,022 corpus records x3 + catalogue compiles),
+    // so modulo-by-group sharding put ~71% of all
     // checks in one shard and it timed out while the other
     // seven passed. RunPart slices the per-record and compile
     // work by index % parts; part 0 also carries the aggregate
@@ -56,7 +56,7 @@ internal static class Capability10xTests
         var ops = CompositionCapabilityCatalog.All();
         heq(13965, ops.Count, "cap10x: 13965 compositional operations");
         hcheck(ops.Count >= 11970, "cap10x: at least triple the 3990 operations");
-        hcheck(ops.Count > 3230, "cap10x: >10x native 323 operations");
+        hcheck(ops.Count > 3250, "cap10x: >10x native 325 operations");
         heq(ops.Count, ops.Select(o => o.Id).Distinct().Count(),
             "cap10x: operation ids unique");
         heq(0, CompositionCapabilityCatalog.InfeasibleCount,
@@ -197,15 +197,21 @@ internal static class Capability10xTests
         var learned = MonitorIntelligence.LearnFromOutcomes(new[]{new[]{"request","complete","success","verified"},new[]{"tool","call","runtime_failure","tool_call"}});
         heq(1, learned["verified_success"], "cap10x: monitor learns success");
         heq(1, learned["model_no_native_tools"], "cap10x: monitor learns failure");
-        // Training/knowledge corpus: 617 tripled to 1851 structured
+        // Training/knowledge corpus: 1852 base structured
         // records, embedded in the program, each with source +
         // expected skill/tool. No padding: ids/prompts distinct.
-        string path = FindRepoFile("knowledge/excel-training-corpus.jsonl");
+        string path = FindRepoFile(
+            "knowledge/corpus/excel-training-corpus.part01.jsonl");
         hcheck(path != null, "cap10x: knowledge corpus exists");
         if (path != null)
         {
-            var lines = File.ReadAllLines(path).Where(l => l.Trim().Length > 0).ToArray();
-            heq(19557, lines.Length, "cap10x: corpus 19557 records (1851 + collector 17706)");
+            string corpusDir = Path.GetDirectoryName(path);
+            var lines = Enumerable.Range(1, 8)
+                .SelectMany(i => File.ReadAllLines(Path.Combine(corpusDir,
+                    "excel-training-corpus.part" + i.ToString("00") +
+                    ".jsonl")))
+                .Where(l => l.Trim().Length > 0).ToArray();
+            heq(21022, lines.Length, "cap10x: corpus 21022 records (1852 + catalogue 1464 + collector 17706)");
             var kinds = new System.Collections.Generic.Dictionary<string,int>();
             var ids = new System.Collections.Generic.HashSet<string>();
             var prompts = new System.Collections.Generic.HashSet<string>();
@@ -242,13 +248,15 @@ internal static class Capability10xTests
             }
             if (head)
             {
-            heq(19557, ids.Count, "cap10x: corpus ids unique");
-            heq(19557, prompts.Count, "cap10x: corpus prompts distinct, no padding");
+            heq(21022, ids.Count, "cap10x: corpus ids unique");
+            heq(21022, prompts.Count, "cap10x: corpus prompts distinct, no padding");
             heq(521, kinds["function"], "cap10x: corpus 521 functions");
             heq(94, examples, "cap10x: corpus 94 worked function examples");
             heq(178, kinds["shortcut"], "cap10x: corpus 178 shortcuts");
             heq(30, kinds["technique"], "cap10x: corpus 30 techniques");
-            heq(323, kinds["capability"], "cap10x: corpus 323 capability records");
+            heq(324, kinds["capability"], "cap10x: corpus 324 capability records (validation.batch is compiled-stage internal, not a corpus record)");
+            hcheck(lines.Any(l => l.Contains("\"capability\": \"page.setup\"")),
+                "cap10x: corpus teaches page.setup (324th capability)");
             heq(134, kinds["primitive"], "cap10x: corpus 134 primitive records");
             heq(139, kinds["lexicon"], "cap10x: corpus 139 Dari lexicon records");
             heq(165, kinds["skill-routing"], "cap10x: corpus 165 skill-routing records");
@@ -266,10 +274,10 @@ internal static class Capability10xTests
         }
         // Embedded in the program and searchable at runtime.
         // Head only: evaluating Search in every part would build
-        // the 19,557-record search index in every shard.
+        // the 21,022-record search index in every shard.
         if (head)
         {
-            heq(19557, KnowledgeCorpus.Count, "cap10x: embedded corpus loads 19557");
+            heq(21022, KnowledgeCorpus.Count, "cap10x: embedded corpus loads 21022");
             hcheck(KnowledgeCorpus.Search("Excel", "SUMIFS", 0)
                     .Contains("expected_skill") == false &&
                   KnowledgeCorpus.Search("Excel", "SUMIFS", 0).Contains("skill="),

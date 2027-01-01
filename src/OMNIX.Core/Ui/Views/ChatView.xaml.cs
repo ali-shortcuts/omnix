@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -39,6 +40,13 @@ namespace OMNIX.Core.Ui
 
         private WorkspaceController _controller;
         private ImageAttachment _pendingImage;
+        private LongPromptAttachment _pendingText;
+        // Long-prompt attach runs hash+write off the UI thread;
+        // one at a time, and removing the pending strip (or a
+        // newer attach) invalidates an in-flight completion so
+        // removed text is never resurrected.
+        private bool _attachInFlight;
+        private int _attachGeneration;
         private bool _reloading;
         private bool _busy;
         public bool IsBusy { get { return _busy; } }
@@ -1638,7 +1646,12 @@ namespace OMNIX.Core.Ui
             if (Dispatcher.HasShutdownStarted) return;
             try
             {
-                Dispatcher.BeginInvoke(new Action(() =>
+                // Background: re-rendering every transcript
+                // part is the heaviest paint in the pane; at
+                // Normal it preempted Input clicks (cycle13).
+                Dispatcher.BeginInvoke(
+                    DispatcherPriority.Background,
+                    new Action(() =>
                 {
                     if (!IsLoaded) return;
                     // Markdown brushes are copied as static values into
@@ -1654,7 +1667,7 @@ namespace OMNIX.Core.Ui
                         _transcriptThemeRenderDeferred = true;
                     else if (TranscriptVisible)
                         RenderAllTranscriptParts();
-                }));
+                    }));
             }
             catch (InvalidOperationException) { /* shutdown race */ }
         }
@@ -2409,6 +2422,9 @@ namespace OMNIX.Core.Ui
             ReviewRefreshButton.IsEnabled = !busy;
             if (busy && _pinned) QueueScrollToBottom();
             else if (!busy && wasBusy) ScrollToAssistantAnswerStart();
+            // Neon welcome animation pauses while busy and resumes
+            // only for a still-empty idle chat.
+            if (busy != wasBusy) UpdateEmptyHero();
             if (busy != wasBusy && BusyChanged != null) BusyChanged(busy);
         }
 
@@ -2468,7 +2484,9 @@ namespace OMNIX.Core.Ui
             // across terminal->repair/failover phase changes.
             if (_elapsedWatch == null)
                 _elapsedWatch = System.Diagnostics.Stopwatch.StartNew();
-            _elapsedTimer = new DispatcherTimer
+            // Background: a seconds clock never outranks Input.
+            _elapsedTimer = new DispatcherTimer(
+                System.Windows.Threading.DispatcherPriority.Background)
             { Interval = TimeSpan.FromMilliseconds(500) };
             _elapsedTimer.Tick += (sender, args) => RenderElapsed();
             _elapsedTimer.Start();
@@ -2501,8 +2519,12 @@ namespace OMNIX.Core.Ui
             string clock = seconds +
                 (Localization.Strings.IsPersian(UiLanguage)
                     ? " \u062b" : "s");
-            ExecutionElapsed.Text = Localization.BidiText.LocalizeDigits(
+            string localized = Localization.BidiText.LocalizeDigits(
                 clock, Localization.Strings.IsPersian(UiLanguage));
+            // 500 ms tick, seconds display: half the ticks set
+            // the identical text and invalidated layout anyway.
+            if (ExecutionElapsed.Text != localized)
+                ExecutionElapsed.Text = localized;
         }
 
         /// <summary>Resolved provider/model, internal only (metadata
@@ -2520,8 +2542,17 @@ namespace OMNIX.Core.Ui
             {
                 if (!Dispatcher.HasShutdownStarted)
                 {
-                    try { Dispatcher.BeginInvoke(new Action(
-                        () => SetExecutionProvider(providerName, model, generation))); }
+                    // Background, not Normal (cycle12): this
+                    // label is internal metadata beside the
+                    // elapsed seconds; a Normal-priority post
+                    // preempts Input, so provider/activity
+                    // updates queued ahead of the user's
+                    // Chat/Templates/Settings clicks during a
+                    // build (Ali v0.3 pane hang).
+                    try { Dispatcher.BeginInvoke(
+                        DispatcherPriority.Background,
+                        new Action(() => SetExecutionProvider(
+                            providerName, model, generation))); }
                     catch (InvalidOperationException) { }
                 }
                 return;
@@ -2558,8 +2589,18 @@ namespace OMNIX.Core.Ui
             {
                 if (!Dispatcher.HasShutdownStarted)
                 {
-                    try { Dispatcher.BeginInvoke(new Action(
-                        () => ShowOperation(operation, phase, generation, activityId))); }
+                    // Background, not Normal (cycle12): chat
+                    // shows elapsed seconds only; the
+                    // operation line is internal history, so
+                    // per-stage activity posts must never
+                    // preempt Input clicks during a build.
+                    // The generation/busy guard below still
+                    // drops a post that lands after terminal.
+                    try { Dispatcher.BeginInvoke(
+                        DispatcherPriority.Background,
+                        new Action(() => ShowOperation(
+                            operation, phase, generation,
+                            activityId))); }
                     catch (InvalidOperationException) { }
                 }
                 return;
@@ -3111,6 +3152,130 @@ namespace OMNIX.Core.Ui
             SetPendingImage(null);
         }
 
+        // ------------------------------------------------- pending long prompt
+        // A long prompt becomes a text file OMNIX attaches itself
+        // (Ali, next version): the composer keeps only a short
+        // instruction, so the pane never renders/chokes on the whole
+        // text and nothing is truncated at the old 65,536 cap.
+        public void SetPendingText(LongPromptAttachment attachment)
+        {
+            _pendingText = attachment;
+            if (attachment != null)
+            {
+                bool persian = Localization.Strings.IsPersian(UiLanguage);
+                PendingTextLabel.Text = "📎 " + string.Format(
+                    Localization.Strings.T("S.Chat.AttachedTextFile", UiLanguage),
+                    attachment.FileName,
+                    Localization.BidiText.FormatCount(
+                        attachment.CharCount, persian));
+                PendingTextBorder.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                bool hadFocus = PendingTextBorder.IsKeyboardFocusWithin;
+                PendingTextBorder.Visibility = Visibility.Collapsed;
+                PendingTextLabel.Text = "";
+                if (hadFocus && InputBox.Visibility == Visibility.Visible)
+                    InputBox.Focus();
+            }
+            if (_pinned) QueueScrollToBottom();
+        }
+
+        private void OnRemovePendingText(object sender, RoutedEventArgs e)
+        {
+            RuntimeDiagnosticJournal.Ui("on_remove_pending_text");
+            _attachGeneration++;
+            SetPendingText(null);
+        }
+
+        /// <summary>Converts long text to a text-file attachment,
+        /// appending to any already-pending one. Returns false (and
+        /// says why) when over the hard cap or the file cannot be
+        /// saved; the caller's draft is then kept untouched.
+        /// Hash+write run OFF the UI thread (CreateAsync): doing
+        /// them synchronously in the paste/import/Send handler
+        /// froze the pane for up to 1M characters (Ali: Send
+        /// hung). Input/Send lock during the attach so the draft
+        /// the combined text was built from cannot change under
+        /// it; tabs and the rest of the pane stay live.</summary>
+        private async Task<bool> AttachLongTextAsync(
+            string text, string source)
+        {
+            if (string.IsNullOrWhiteSpace(text) || _attachInFlight)
+                return false;
+            string combined = _pendingText != null
+                ? _pendingText.Text + "\n" + text : text;
+            if (combined.Length > LongPromptAttachment.MaxAttachmentChars)
+            {
+                RuntimeDiagnosticJournal.Ui("long_prompt_attach_outcome",
+                    "outcome=too_large;source=" + source +
+                    ";chars=" + combined.Length);
+                ShowError(Localization.Strings.T(
+                    "S.Chat.AttachmentTooLarge", UiLanguage));
+                return false;
+            }
+            int generation = ++_attachGeneration;
+            _attachInFlight = true;
+            bool inputFocused = InputBox.IsKeyboardFocused;
+            InputBox.IsEnabled = false;
+            SendButton.IsEnabled = false;
+            try
+            {
+                var attachment = await LongPromptAttachment
+                    .CreateAsync(combined);
+                if (generation != _attachGeneration)
+                    return false; // removed/superseded in flight
+                SetPendingText(attachment);
+                RuntimeDiagnosticJournal.Ui("long_prompt_attach_outcome",
+                    "outcome=attached;source=" + source +
+                    ";chars=" + attachment.CharCount +
+                    ";parts=" + attachment.PartCount);
+                SetStatus(PendingTextLabel.Text);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "Long prompt attach failed", ex);
+                RuntimeDiagnosticJournal.Ui("long_prompt_attach_outcome",
+                    "outcome=failed;source=" + source +
+                    ";type=" + ex.GetType().Name);
+                ShowError(Localization.Strings.T(
+                    "S.Chat.AttachmentFailed", UiLanguage));
+                return false;
+            }
+            finally
+            {
+                _attachInFlight = false;
+                InputBox.IsEnabled = true;
+                SendButton.IsEnabled = true;
+                if (inputFocused &&
+                    InputBox.Visibility == Visibility.Visible)
+                    InputBox.Focus();
+            }
+        }
+
+        // Paste completion (paste itself is cancelled
+        // synchronously in the handler; only the attach is async).
+        private async void AttachPastedAsync(string text,
+            bool clearInput, int messageChars)
+        {
+            try
+            {
+                if (!await AttachLongTextAsync(text, "paste"))
+                    return;
+                if (clearInput) InputBox.Clear();
+                ShowError(string.Format(
+                    Localization.Strings.T(
+                        "S.Chat.PasteTruncated", UiLanguage),
+                    Localization.BidiText.FormatCount(messageChars,
+                        Localization.Strings.IsPersian(UiLanguage))));
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "Paste attach failed", ex);
+            }
+        }
+
         public void CancelPending()
         {
             if (_controller != null) _controller.StopStreaming();
@@ -3120,7 +3285,11 @@ namespace OMNIX.Core.Ui
 
         private void OnSend(object sender, RoutedEventArgs e)
         {
-            RuntimeDiagnosticJournal.Ui("on_send");
+            // No journal write here: an empty/busy click must return
+            // instantly (Ali: Send hung for moments with or without
+            // text — the synchronous triple-sink journal append ran
+            // before the empty check). Send() journals only an
+            // accepted send.
             Send();
         }
 
@@ -3368,13 +3537,22 @@ namespace OMNIX.Core.Ui
             UpdateJumpButton();
         }
 
-        private void OnImportText(object sender, RoutedEventArgs e)
+        private async void OnImportText(object sender, RoutedEventArgs e)
+        {
+            // async void: never let an exception reach the
+            // dispatcher (it would crash Office).
+            try { await OnImportTextAsync(); }
+            catch (Exception ex)
+            { Logger.Error("ui", "Import text failed", ex); }
+        }
+
+        private async Task OnImportTextAsync()
         {
             RuntimeDiagnosticJournal.Ui("on_import_text");
             // Busy: InputBox is collapsed; importing appended
             // invisible text and Focus() on a collapsed element
             // lost keyboard focus for the running request.
-            if (_busy) { SetStatus(Localization.Strings.T("S.Review.Busy")); return; }
+            if (_busy || _attachInFlight) { SetStatus(Localization.Strings.T("S.Review.Busy")); return; }
             var picker = new Microsoft.Win32.OpenFileDialog { Title = Localization.Strings.T("S.Chat.ImportTxt", UiLanguage), Filter = Localization.Strings.T("S.Chat.TextFiles", UiLanguage) + " (*.txt)|*.txt", Multiselect = false };
             if (picker.ShowDialog() != true)
             {
@@ -3382,61 +3560,87 @@ namespace OMNIX.Core.Ui
                     "outcome=cancelled");
                 return;
             }
+            string path = picker.FileName;
             try
             {
-                if (new System.IO.FileInfo(picker.FileName).Length > 262144)
+                // Read + decode OFF the UI thread (up to 4MB):
+                // synchronously here it froze the pane exactly
+                // like the long-prompt hash/write did. Cap is
+                // checked on the file and re-checked on the
+                // bytes actually read (a growing file cannot
+                // slip past). Status: ok|too_large|unreadable.
+                string[] result = await Task.Run(() =>
+                {
+                    try
+                    {
+                        if (new System.IO.FileInfo(path).Length >
+                            (long)LongPromptAttachment.MaxAttachmentChars * 4L)
+                            return new[] { "too_large", null };
+                        byte[] raw;
+                        using (var stream = new System.IO.FileStream(path,
+                                   System.IO.FileMode.Open, System.IO.FileAccess.Read,
+                                   System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete))
+                        using (var ms = new System.IO.MemoryStream())
+                        {
+                            var buffer = new byte[8192];
+                            int read;
+                            while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+                            {
+                                if (ms.Length + read >
+                                    (long)LongPromptAttachment.MaxAttachmentChars * 4L)
+                                    return new[] { "too_large", null };
+                                ms.Write(buffer, 0, read);
+                            }
+                            raw = ms.ToArray();
+                        }
+                        string decoded =
+                            OMNIX.Core.Util.TextFileDecoder.Decode(raw);
+                        return decoded == null
+                            ? new[] { "unreadable", null }
+                            : new[] { "ok", decoded };
+                    }
+                    catch { return new[] { "unreadable", null }; }
+                });
+                if (result[0] == "too_large")
                 {
                     RuntimeDiagnosticJournal.Ui("import_text_outcome",
                         "outcome=too_large");
                     ShowError(Localization.Strings.T("S.Chat.ImportTooLarge")); return;
                 }
-                // Bounded byte read + shared decoder: UTF-8/UTF-16/UTF-32
-                // BOMs and legacy ANSI (windows-1256 Persian) all import;
-                // strict UTF-8 rejected the ANSI file outright. The cap
-                // is re-checked on the bytes actually read, so a file
-                // growing after the length check cannot slip past it.
-                byte[] raw;
-                using (var stream = new System.IO.FileStream(picker.FileName,
-                           System.IO.FileMode.Open, System.IO.FileAccess.Read,
-                           System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete))
-                using (var ms = new System.IO.MemoryStream())
-                {
-                    var buffer = new byte[8192];
-                    int read;
-                    while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
-                    {
-                        if (ms.Length + read > 262144)
-                    {
-                        RuntimeDiagnosticJournal.Ui("import_text_outcome",
-                            "outcome=too_large");
-                        ShowError(Localization.Strings.T("S.Chat.ImportTooLarge")); return;
-                    }
-                        ms.Write(buffer, 0, read);
-                    }
-                    raw = ms.ToArray();
-                }
-                string content = OMNIX.Core.Util.TextFileDecoder.Decode(raw);
-                if (content == null)
+                string content = result[1];
+                if (result[0] != "ok" || content == null)
                 {
                     RuntimeDiagnosticJournal.Ui("import_text_outcome",
                         "outcome=unreadable");
                     ShowError(Localization.Strings.T("S.Chat.ImportUnreadable")); return;
                 }
+                // A request started while the file read: do not
+                // append to / attach onto a collapsed composer.
+                if (_busy)
+                {
+                    SetStatus(Localization.Strings.T("S.Review.Busy"));
+                    return;
+                }
+                // Long import: attach as a text file, draft stays as
+                // the short instruction. Nothing is rejected for
+                // length below the attachment hard cap.
+                if (LongPromptAttachment.IsLong(content))
+                {
+                    if (!await AttachLongTextAsync(content, "import"))
+                    {
+                        RuntimeDiagnosticJournal.Ui("import_text_outcome",
+                            "outcome=attach_failed");
+                        return;
+                    }
+                    RuntimeDiagnosticJournal.Ui("import_text_outcome",
+                        "outcome=attached;chars=" + content.Length);
+                    InputBox.Focus();
+                    return;
+                }
                 // Separator so imported text cannot fuse with the draft's
-                // last word; caret lands after the import. The
-                // separator counts toward the cap: exact-boundary
-                // imports reported success, then Send rejected the
-                // over-cap draft.
+                // last word; caret lands after the import.
                 bool needsSeparator = InputBox.Text.Length > 0
                     && !InputBox.Text.EndsWith("\n", StringComparison.Ordinal);
-                if (InputBox.Text.Length + content.Length +
-                        (needsSeparator
-                            ? Environment.NewLine.Length : 0) > 65536)
-                {
-                    RuntimeDiagnosticJournal.Ui("import_text_outcome",
-                        "outcome=too_long");
-                    ShowError(Localization.Strings.T("S.Chat.ImportTooLong")); return;
-                }
                 if (needsSeparator)
                     InputBox.AppendText(Environment.NewLine);
                 InputBox.AppendText(content);
@@ -3517,19 +3721,38 @@ namespace OMNIX.Core.Ui
                     pasted = e.DataObject.GetData(
                         System.Windows.DataFormats.Text) as string;
                 if (pasted == null) return;
-                // The selection being replaced frees its length:
-                // ignoring it warned "too long" for pastes that
-                // fit exactly. WPF then truncates silently at
-                // MaxLength, so say how many chars were cut.
                 int kept = InputBox.Text.Length -
                     InputBox.SelectionLength;
-                int dropped = kept + pasted.Length - 65536;
-                if (dropped > 0)
-                    ShowError(string.Format(
-                        Localization.Strings.T(
-                            "S.Chat.PasteTruncated", UiLanguage),
-                        Localization.BidiText.FormatCount(dropped,
-                            Localization.Strings.IsPersian(UiLanguage))));
+                // Long paste: do not pour it into the composer (that
+                // froze the pane and truncated at 65,536). OMNIX
+                // converts it to a text file and attaches it; the
+                // existing draft stays as the short instruction.
+                if (LongPromptAttachment.IsLong(pasted))
+                {
+                    // Cancel synchronously (the composer must
+                    // never receive the long text); hash/write
+                    // attach async off the UI thread.
+                    e.CancelCommand();
+                    AttachPastedAsync(pasted, false, pasted.Length);
+                    return;
+                }
+                if (kept + pasted.Length > 65536)
+                {
+                    // Short paste into an already-long draft:
+                    // attaching only the fragment put it BEFORE
+                    // the draft when Send later appended the
+                    // draft to the pending attachment (reversed
+                    // prompt). Attach the combined intended text
+                    // in order and clear the composer instead.
+                    string combined = InputBox.Text
+                        .Remove(InputBox.SelectionStart,
+                            InputBox.SelectionLength)
+                        .Insert(InputBox.SelectionStart, pasted);
+                    e.CancelCommand();
+                    AttachPastedAsync(combined, true,
+                        combined.Length);
+                    return;
+                }
             }
             catch { /* clipboard shape probe must never break paste */ }
         }
@@ -3548,22 +3771,51 @@ namespace OMNIX.Core.Ui
                 InputBox.ClearValue(FlowDirectionProperty);
         }
 
-        private void Send()
+        private async void Send()
         {
-            if (_controller == null || _busy) return;
+            try { await SendAsync(); }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "Send failed", ex);
+                try { ShowError(OMNIX.Core.Errors.ErrorPresenter.Format(ex)); }
+                catch { }
+            }
+        }
+
+        private async Task SendAsync()
+        {
+            if (_controller == null || _busy || _attachInFlight) return;
             string text = InputBox.Text;
-            if (string.IsNullOrWhiteSpace(text) && _pendingImage == null) return;
-            if (text.Length > 64 * 1024)
+            if (string.IsNullOrWhiteSpace(text) && _pendingImage == null &&
+                _pendingText == null) return;
+            if (text.Length > LongPromptAttachment.MaxAttachmentChars)
             {
                 ShowError(Localization.Strings.T("S.Chat.MessageTooLong"));
                 return;
             }
+            // Typed/pasted long draft: convert to a text-file
+            // attachment now; no short instruction remains inline.
+            if (LongPromptAttachment.IsLong(text))
+            {
+                // Hash/write off the UI thread; Send returns
+                // instantly and the pane stays live meanwhile.
+                if (!await AttachLongTextAsync(text, "send"))
+                    return;
+                if (_controller == null || _busy) return;
+                // Content is safe in the file now; clearing the box
+                // prevents a rejected send from attaching it twice.
+                InputBox.Clear();
+                text = "";
+            }
             var image = _pendingImage;
+            var attachment = _pendingText;
             // Only clear the draft once the send is actually accepted; a
             // queued/running request must not silently eat the message.
-            if (!_controller.SendMessage(text, image)) return;
+            RuntimeDiagnosticJournal.Ui("on_send");
+            if (!_controller.SendMessage(text, image, attachment)) return;
             InputBox.Clear();
             SetPendingImage(null);
+            SetPendingText(null);
         }
     }
 }

@@ -71,8 +71,9 @@ internal static class BughuntUiIntegrate03370437Tests
         check(Has(chatXaml, "S.Tools.Menu") &&
               Has(chatXaml, "OnMenuTools"),
             "ui-integrate: Tools kept in menu");
-        check(Has(chatXaml, "Shortcut Kernel"),
-            "ui-integrate: Shortcut Kernel hero kept");
+        check(Has(chatXaml, "neon code-bird") &&
+              Has(chatXaml, "OMNIX.NeonBirdCanvas"),
+            "ui-integrate: neon code-bird welcome kept");
         check(Has(chat, "Ctrl+C copy failed") &&
               !Has(chatXaml, "x:Name=\"StopButton\""),
             "ui-integrate: Ctrl+C stop, no Stop button");

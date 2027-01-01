@@ -1109,13 +1109,17 @@ for _base in ("src", "tests"):
         # a trailing string/char argument still counts as an argument
         # (blanking it dropped the last arg, shifting null checks
         # onto the wrong parameter: ProviderPinPolicy.Decide).
+        # Blank via one C-level regex pass per match, not a
+        # per-character Python join: the corpus is ~750 files /
+        # tens of MB (BugMonitor alone 15k lines) and the join
+        # cost seconds of pure Python per run. Newlines survive
+        # so line numbers stay exact.
         _cs_files.append((str(_p.relative_to(ROOT)),
                           _CS_STRIP.sub(
-                              lambda m: "".join(
-                                  "\n" if c == "\n" else
+                              lambda m: re.sub(
+                                  r"[^\n]",
                                   " " if m.group().startswith("/")
-                                  else "0"
-                                  for c in m.group()), _raw)))
+                                  else "0", m.group()), _raw)))
 
 
 def _cs_dup_locals(_path, _s):
@@ -1161,7 +1165,25 @@ def _cs_dup_locals(_path, _s):
         if _name in _CS_KEYWORDS or _typ in _CS_KEYWORDS:
             continue
         if _paren > 0:
-            _pre = _s[:_obj.start(1)].rstrip()
+            # Only the last token before the declaration matters
+            # (out/ref/is/as, or '(' / ','). Slicing _s[:pos]
+            # copied the whole file prefix per declaration --
+            # quadratic on the 7k-15k-line files and the single
+            # hottest line of this gate. A 64-char window holds
+            # the token plus any realistic spacing; if the window
+            # is all whitespace (pathological spacing), fall back
+            # to the full prefix so semantics never change.
+            _w0 = max(0, _obj.start(1) - 64)
+            _win = _s[_w0:_obj.start(1)]
+            # Cut mid-token must not invent a \b before
+            # out/ref/is/as: sentinel word char restores it.
+            if _w0 > 0 and _win and \
+                    (_s[_w0 - 1].isalnum() or _s[_w0 - 1] == "_") \
+                    and (_win[0].isalnum() or _win[0] == "_"):
+                _win = "x" + _win
+            _pre = _win.rstrip()
+            if not _pre and _obj.start(1) > 64:
+                _pre = _s[:_obj.start(1)].rstrip()
             if re.search(r"\b(out|ref|is|as)\s*$", _pre):
                 continue
             if _pre.endswith("(") or _pre.endswith(","):
@@ -1194,30 +1216,50 @@ for _path, _s in _cs_files:
 
 
 def _cs_split_top(_s):
-    _parts, _depth, _cur = [], 0, ""
+    # List-append + join, not per-char string concat (quadratic
+    # on long parameter lists in the big files).
+    _parts, _depth, _cur = [], 0, []
     for _c in _s:
         if _c in "([<{":
             _depth += 1
         elif _c in ")]>}":
             _depth -= 1
         if _c == "," and _depth == 0:
-            _parts.append(_cur)
-            _cur = ""
+            _parts.append("".join(_cur))
+            _cur = []
         else:
-            _cur += _c
-    if _cur.strip():
-        _parts.append(_cur)
+            _cur.append(_c)
+    _tail = "".join(_cur)
+    if _tail.strip():
+        _parts.append(_tail)
     return [a.strip() for a in _parts]
 
 
 _cs_sigs = {}
+# Possessive whitespace run: (?:kw|\s)+ backtracked through every
+# whitespace run in 19 MB of stripped C# and cost ~80 s of this
+# gate (the gates job's 20-minute budget). \s++ cannot give
+# whitespace back, which is safe here -- the following type/name
+# never needs to re-consume it -- and yields the identical
+# signature set (verified: 5,291 names / 23,960 sigs, dict-equal).
+# Possessive quantifiers need Python 3.11+; fall back to the
+# original pattern on older interpreters rather than crash.
+try:
+    _CS_SIG = re.compile(
+        r"(?:public|private|protected|internal|static|sealed|virtual"
+        r"|override|abstract|async|extern|partial|new|\s++)++"
+        r"(?:[\w\x3c\x3e\[\],.?]+\s+)?([A-Z]\w*)\s*\(([^()]*)\)"
+        r"\s*(?::\s*(?:base|this)\s*\([^()]*\))?"
+        r"\s*(?:where[^{;]*)?[{;]")
+except re.error:
+    _CS_SIG = re.compile(
+        r"(?:public|private|protected|internal|static|sealed|virtual"
+        r"|override|abstract|async|extern|partial|new|\s)+"
+        r"(?:[\w\x3c\x3e\[\],.?]+\s+)?([A-Z]\w*)\s*\(([^()]*)\)"
+        r"\s*(?::\s*(?:base|this)\s*\([^()]*\))?"
+        r"\s*(?:where[^{;]*)?[{;]")
 for _path, _s in _cs_files:
-    for _m in re.finditer(
-            r"(?:public|private|protected|internal|static|sealed|virtual"
-            r"|override|abstract|async|extern|partial|new|\s)+"
-            r"(?:[\w\x3c\x3e\[\],.?]+\s+)?([A-Z]\w*)\s*\(([^()]*)\)"
-            r"\s*(?::\s*(?:base|this)\s*\([^()]*\))?"
-            r"\s*(?:where[^{;]*)?[{;]", _s):
+    for _m in _CS_SIG.finditer(_s):
         _plist = []
         if _m.group(2).strip():
             for _p in _cs_split_top(_m.group(2)):
@@ -1232,39 +1274,48 @@ for _path, _s in _cs_files:
 
 
 def _cs_split_args(_s):
-    _args, _depth, _cur = [], 0, ""
+    _args, _depth, _cur = [], 0, []
     for _c in _s:
         if _c in "([{<":
             _depth += 1
         elif _c in ")]}>":
             _depth -= 1
         if _c == "," and _depth == 0:
-            _args.append(_cur)
-            _cur = ""
+            _args.append("".join(_cur))
+            _cur = []
         else:
-            _cur += _c
-    if _cur.strip():
-        _args.append(_cur)
+            _cur.append(_c)
+    _tail = "".join(_cur)
+    if _tail.strip():
+        _args.append(_tail)
     return [a.strip() for a in _args]
 
 
 _cs_nullval = []
 for _path, _s in _cs_files:
     _nl = [m.start() for m in re.finditer("\n", _s)]
+    # One stack pass maps every '(' to its matching ')'. The
+    # per-call forward scan re-walked nested calls char by char
+    # in Python -- quadratic on the 7k-15k-line files, where
+    # most calls contain no null at all. find() then rejects
+    # null-free argument lists without slicing them out.
+    _close_of, _stack = {}, []
+    for _pm in re.finditer(r"[()]", _s):
+        if _pm.group() == "(":
+            _stack.append(_pm.start())
+        elif _stack:
+            _close_of[_stack.pop()] = _pm.start()
     for _m in re.finditer(r"\b([A-Z]\w*)\s*\(", _s):
         _name = _m.group(1)
         if _name not in _cs_sigs:
             continue
-        _i, _depth = _m.end(), 1
-        while _i < len(_s) and _depth:
-            if _s[_i] == "(":
-                _depth += 1
-            elif _s[_i] == ")":
-                _depth -= 1
-            _i += 1
-        _argstr = _s[_m.end():_i - 1]
-        if "null" not in _argstr:
+        _close = _close_of.get(_m.end() - 1)
+        if _close is None:
             continue
+        _null_at = _s.find("null", _m.end(), _close)
+        if _null_at < 0:
+            continue
+        _argstr = _s[_m.end():_close]
         _args = _cs_split_args(_argstr)
         for _idx, _a in enumerate(_args):
             _named = re.fullmatch(r"(\w+)\s*:\s*null", _a)

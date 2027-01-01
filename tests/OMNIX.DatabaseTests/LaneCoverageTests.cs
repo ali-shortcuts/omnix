@@ -127,8 +127,8 @@ internal static class LaneCoverageTests
         caps.AddRange(RegistryImplicit(pptCaps, "PowerPoint", false));
         string[] hosts = { "Excel", "Word", "PowerPoint" };
         var expected = new Dictionary<string, int>
-            { { "Excel", 161 }, { "Word", 83 }, { "PowerPoint", 79 } };
-        check(caps.Count == 323, "coverage: 323 registry descriptors (got " + caps.Count + ")");
+            { { "Excel", 163 }, { "Word", 98 }, { "PowerPoint", 79 } };
+        check(caps.Count == 340, "coverage: 340 registry descriptors (got " + caps.Count + ")");
         foreach (string host in hosts)
             check(caps.Count(c => c.Host == host) == expected[host],
                 "coverage: " + host + " has " + expected[host] + " capabilities");
@@ -235,8 +235,8 @@ internal static class LaneCoverageTests
         int highRiskEntries = caps.Count(c => AgentModePolicy.IsHighRisk(
             ToolNames.ExecuteOfficeCapability,
             "{\"capability\":\"" + c.Id + "\",\"args\":{}}"));
-        check(highRiskEntries == 149,
-            "coverage: 149 of 323 host entries are high-risk/confirm-in-Edit (got " +
+        check(highRiskEntries == 150,
+            "coverage: 150 of 340 host entries are high-risk/confirm-in-Edit (got " +
             highRiskEntries + ")");
 
         // Preview class: bespoke pre-confirmation validation/detail ids must
@@ -293,10 +293,10 @@ internal static class LaneCoverageTests
         })
         {
             string doc = Read(root, docPath);
-            check(doc.Contains("323") && doc.Contains("161") &&
-                  doc.Contains("83") && doc.Contains("79") &&
+            check(doc.Contains("340") && doc.Contains("163") &&
+                  doc.Contains("98") && doc.Contains("79") &&
                   !doc.Contains("200 implemented operations"),
-                "coverage: " + docPath + " states 323 (161/83/79), not stale counts");
+                "coverage: " + docPath + " states 340 (163/98/79), not stale counts");
         }
         var mentioned = new HashSet<string>();
         foreach (Match g in Regex.Matches(coverageDoc, @"`([^`]+)`"))

@@ -1262,6 +1262,36 @@ namespace OMNIX.Core.Tools
                     return "Document end (official letter template)";
                 case "document.template_minutes":
                     return "Document end (meeting minutes template)";
+                case "document.template_cv":
+                    return "Document end (CV template)";
+                case "document.template_inquiry":
+                    return "Document end (inquiry template)";
+                case "document.template_proposal":
+                    return "Document end (proposal template)";
+                case "document.template_certificate":
+                    return "Document end (certificate template)";
+                case "document.template_contract":
+                    return "Document end (contract template)";
+                case "document.template_petition":
+                    return "Document end (petition template)";
+                case "document.template_introduction":
+                    return "Document end (introduction template)";
+                case "document.template_leave":
+                    return "Document end (leave request template)";
+                case "document.template_invitation":
+                    return "Document end (invitation template)";
+                case "document.template_notice":
+                    return "Document end (notice template)";
+                case "document.template_resignation":
+                    return "Document end (resignation template)";
+                case "document.template_job_application":
+                    return "Document end (job application template)";
+                case "document.template_commitment":
+                    return "Document end (commitment template)";
+                case "document.template_receipt":
+                    return "Document end (receipt template)";
+                case "document.template_guarantee":
+                    return "Document end (guarantee template)";
                 case "review.accept_one":
                     return "Tracked change (single revision)";
                 case "review.reject_one":

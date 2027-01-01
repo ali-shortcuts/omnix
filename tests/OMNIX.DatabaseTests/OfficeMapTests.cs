@@ -9,7 +9,7 @@ using OMNIX.Core.Tools;
 // Office-map guard tests (v0.2): the Ribbon map is the model's governed
 // exact-tab access surface. Pins: every mapped wiring id is a registered
 // capability for that host, every registered capability is wired to a
-// mapped control (323 = 161/83/79, no dead and no missing), status/wiring
+// mapped control (340 = 163/98/79, no dead and no missing), status/wiring
 // agree (implemented/partial always wired, not-implemented/excluded never),
 // exact tab+control resolution activates only map-whitelisted tab ids, and
 // show_office_tool is a whitelisted read/navigation tool blocked in Ask.
@@ -74,7 +74,7 @@ internal static class OfficeMapTests
 
         var expected = new Dictionary<HostType, int>
         {
-            { HostType.Excel, 161 }, { HostType.Word, 83 },
+            { HostType.Excel, 163 }, { HostType.Word, 98 },
             { HostType.PowerPoint, 79 }
         };
         var expectedEntries = new Dictionary<HostType, int>
@@ -171,11 +171,11 @@ internal static class OfficeMapTests
 
         // Docs agree and claim nothing beyond the registry.
         string mapDoc = Read(root, "docs/OFFICE-MAP.md");
-        check(mapDoc.Contains("323") && mapDoc.Contains("161") &&
-              mapDoc.Contains("83") && mapDoc.Contains("79") &&
+        check(mapDoc.Contains("340") && mapDoc.Contains("163") &&
+              mapDoc.Contains("98") && mapDoc.Contains("79") &&
               mapDoc.Contains("show_office_tool") &&
               !mapDoc.Contains("billion"),
-            "officemap: OFFICE-MAP.md states 323 (161/83/79), no inflated claims");
+            "officemap: OFFICE-MAP.md states 340 (163/98/79), no inflated claims");
         string executor = Read(root, "src/OMNIX.Core/Tools/ToolExecutor.cs");
         check(executor.Contains("case ToolNames.ShowOfficeTool:") &&
               executor.Contains("controlClicked=false"),

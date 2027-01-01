@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using Newtonsoft.Json.Linq;
 
 namespace OMNIX.Core.Agent.Database
 {
@@ -176,38 +177,56 @@ namespace OMNIX.Core.Agent.Database
                              "will be written at \"" + listsStage.RevealSheet +
                              "\" " + listsStage.RevealAddress + "."
                 });
-            foreach (var stage in plan.Stages.Where(
-                         st => st.Id != null &&
-                               st.Id.StartsWith("ds-totals-label-")))
+            // Totals label + SUM cells are batched into ds-totals-*
+            // insert_formula cells stages: one preview entry per
+            // label cell, formula cells counted on the same sheet+row
+            // (a chunked row may span stages).
+            var totalsCells = plan.Stages
+                .Where(st => st.Id != null &&
+                       st.Id.StartsWith("ds-totals-") &&
+                       !st.Id.StartsWith("ds-totals-style-") &&
+                       st.Args != null && st.Args["cells"] is JArray)
+                .SelectMany(st => ((JArray)st.Args["cells"])
+                    .OfType<JObject>()
+                    .Select(c => new { Stage = st, Cell = c }))
+                .ToList();
+            foreach (var labelCell in totalsCells.Where(x =>
+                         x.Cell["value"] != null &&
+                         x.Cell["formula"] == null))
             {
-                string label = stage.Args != null && stage.Args["value"] != null
-                    ? stage.Args["value"].ToString() : "";
-                string totalsPrefix = "ds-totals-" +
-                    stage.Id.Substring("ds-totals-label-".Length) +
-                    "-";
+                string label = labelCell.Cell["value"].ToString();
+                string address = (string)labelCell.Cell["address"] ??
+                    labelCell.Stage.RevealAddress;
+                string sheet = labelCell.Stage.RevealSheet;
+                string row = new string((address ?? "")
+                    .Where(char.IsDigit).ToArray());
+                int formulaCells = totalsCells.Count(x =>
+                    x.Stage.RevealSheet == sheet &&
+                    x.Cell["formula"] != null &&
+                    new string(((string)x.Cell["address"] ?? "")
+                        .Where(char.IsDigit).ToArray()) == row);
                 diff.Entries.Add(new PreviewDiffEntry
                 {
                     Kind = PreviewDiffKind.TotalsRow,
-                    FormulaCells = Math.Max(1, plan.Stages.Count(
-                        st => st.Id != null &&
-                              st.Id.StartsWith(totalsPrefix))),
-                    Sheet = stage.RevealSheet,
-                    Address = stage.RevealAddress,
-                    TextFa = "ردیف «" + label + "» زیر جدول «" + stage.RevealSheet +
-                             "» در " + stage.RevealAddress +
+                    FormulaCells = Math.Max(1, formulaCells),
+                    Sheet = sheet,
+                    Address = address,
+                    TextFa = "ردیف «" + label + "» زیر جدول «" + sheet +
+                             "» در " + address +
                              " با فرمول زنده نوشته می‌شود (لغو/برگشتی شمرده نمی‌شود).",
                     TextEn = "Totals row \"" + label + "\" will be written below " +
-                             "the \"" + stage.RevealSheet + "\" table at " +
-                             stage.RevealAddress +
+                             "the \"" + sheet + "\" table at " +
+                             address +
                              " with live formulas (cancelled/returned excluded)."
                 });
             }
 
-            if (spec.Summary != null && spec.Summary.Metrics.Count > 0)
+            var keptMetrics = DatabaseCompiler.KeptSummaryMetrics(spec);
+            if (spec.Summary != null && keptMetrics.Count > 0)
             {
-                for (int i = 0; i < spec.Summary.Metrics.Count; i++)
+                for (int i = 0; i < keptMetrics.Count; i++)
                 {
-                    var metric = spec.Summary.Metrics[i];
+                    var metric = keptMetrics[i];
                     string cell = "B" + (DatabaseCompiler.DataStartRow + i);
                     diff.Entries.Add(new PreviewDiffEntry
                     {

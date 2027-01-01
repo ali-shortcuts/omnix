@@ -203,7 +203,9 @@ namespace OMNIX.Core.Logging
             // or "secret question" is not mangled in chat/monitor text.
             new Regex(@"(?i)\b(api[_\- ]?key|access[_\- ]?token|auth[_\- ]?token|secret|password|passwd|token|x-api-key|x-goog-api-key|authorization)(\s+(?:is\s+)?)(?:(?=[A-Za-z0-9\-_\./+=]*\d)[A-Za-z0-9\-_\./+=]{8,}|(?=[A-Za-z0-9\-_\./+=]*[a-z])(?=[A-Za-z0-9\-_\./+=]*[A-Z])[A-Za-z0-9\-_\./+=]{20,})", RegexOptions.Compiled),
             // Persian/Dari phrasing: "کلید من AbCd... است" / "رمز AbCd..."
-            new Regex(@"(کلید(?:\s+(?:API|api))?|رمز(?:[\s\u200c]*عبور)?|پسورد|گذرواژه|توکن|كلمة\s+المرور|كلمة\s+السر)(\s+(?:من\s*)?[:=]?\s*|\s*[:=]\s*)(?:(?=[A-Za-z0-9\-_\./+=]*\d)[A-Za-z0-9\-_\./+=]{8,}|(?=[A-Za-z0-9\-_\./+=]*[a-z])(?=[A-Za-z0-9\-_\./+=]*[A-Z])[A-Za-z0-9\-_\./+=]{20,})", RegexOptions.Compiled),
+            // incl. کلید ای‌پی‌آی / کلید مخفی / رمز ورود labels a Dari
+            // user pastes from Settings (leaked verbatim before).
+            new Regex(@"(کلید(?:\s+(?:API|api|ای[\s\u200c]*پی[\s\u200c]*آی|مخفی|خصوصی))?|رمز(?:[\s\u200c]*(?:عبور|ورود))?|پسورد|گذرواژه|توکن|پټنوم|پاسورډ|كلمة\s+المرور|كلمة\s+السر)(\s+(?:من\s*)?[:=]?\s*|\s*[:=]\s*)(?:(?=[A-Za-z0-9\-_\./+=]*\d)[A-Za-z0-9\-_\./+=]{8,}|(?=[A-Za-z0-9\-_\./+=]*[a-z])(?=[A-Za-z0-9\-_\./+=]*[A-Z])[A-Za-z0-9\-_\./+=]{20,})", RegexOptions.Compiled),
             // Novel bare vendor shapes (mon1807): GitLab glpat-,
             // Google OAuth ya29., SendGrid SG.x.y, Stripe webhook
             // whsec_, npm_, Shopify shpat_/shpca_/shppa_/shpss_,
@@ -286,7 +288,7 @@ namespace OMNIX.Core.Logging
             // verification/otp keyword and stays.
             new Regex(@"(?i)\b((?:verification|security|confirmation|login|authentication|auth|access|one[-_ ]time)[-_ ](?:code|password)|otp|verification_code|auth_code|cvv|cvc)(\s+is\s+|\s*[:=]\s*)(?:\d{3}[\s-]\d{3}|\d{4,8}|[A-Z0-9]{6})\b", RegexOptions.Compiled),
             // mon2137: Persian verification code in prose.
-            new Regex(@"(کد\s*(?:تأیید|تایید|ورود|امنیتی)(?:\s+شما)?\s*[:=]?\s*)[0-9۰-۹]{4,8}", RegexOptions.Compiled),
+            new Regex(@"(کد\s*(?:تأیید|تایید|ورود|امنیتی)(?:\s+(?:شما|من))?\s*[:=]?\s*)[0-9۰-۹]{4,8}", RegexOptions.Compiled),
             // mon2207: camelCase compound names (dbPassword,
             // appSecret, masterKey; capital suffix keeps
             // monkey=/tokenCount= safe), snake *_key names and
@@ -337,7 +339,7 @@ namespace OMNIX.Core.Logging
             new Regex(@"(?i)\b(cvv2?|cvc2?)(\s+is\s+|\s*[:=]\s*)\d{3,4}\b", RegexOptions.Compiled),
             new Regex(@"(?i)\b((?:verification|security|confirmation|login|authentication|auth|access|one[-_ ]time)[-_ ]code|otp|your code|(?<!error\s)(?<!status\s)(?<!http\s)code)(\s+is\s+|\s*[:=]\s*|\s+)(\d{3}[\s-]\d{3}|\d{6})\b", RegexOptions.Compiled),
             new Regex(@"(رمز\s*(?:یکبار|یک‌بار)\s*مصرف|رمز\s*کارت|رمز\s*عبور)(\s*[:=]?\s*)[0-9۰-۹]{4,8}", RegexOptions.Compiled),
-            new Regex(@"(کد)(\s*[:=]?\s*)[0-9۰-۹]{6}\b", RegexOptions.Compiled),
+            new Regex(@"(کد(?:\s+(?:من|شما))?)(\s*[:=]?\s*)[0-9۰-۹]{6}\b", RegexOptions.Compiled),
             // mon0007: bracketed form/config assignments
             // (user[password]=, config["api_key"] =) leaked: ']'
             // defeated every assignment pattern.
@@ -350,12 +352,12 @@ namespace OMNIX.Core.Logging
             new Regex(@"(?i)\b(_csrf|csrf|refresh|jwt)(\s*\\?""?\s*[:=]\s*\\?""?)(?=[^\s"",;}\]]*\d)(?=[^\s"",;}\]]*[A-Za-z])[^\s"",;}\\\]]{6,}", RegexOptions.Compiled),
             // mon0007: mnemonic/seed phrase: only the first word
             // redacted, the rest of the phrase leaked.
-            new Regex(@"(?i)\b(mnemonic|seed[_ ]phrase|seedphrase|seed)(\s*[:=]\s*)(?:<redacted>\s+)?(?:[a-z]{2,}\s+){4,}[a-z]{2,}", RegexOptions.Compiled),
+            new Regex(@"(?i)(?:\b(mnemonic|seed[_ ]phrase|seedphrase|seed)|(عبارت\s*بازیابی|کلمات\s*بازیابی))(\s*[:=]\s*)(?:<redacted>\s+)?(?:[a-z0-9][a-z0-9-]{1,}\s+){2,}[a-z]{2,}", RegexOptions.Compiled),
             // mon0007: TOTP base32 enrollment secret (digits-only
             // OTP pattern missed the long-lived 2FA secret).
             new Regex(@"(?i)\b(totp|otp)(\s*[:=]\s*)[A-Z2-7]{16,}={0,6}\b", RegexOptions.Compiled),
             // mon0007: Arabic-Indic digit OTP in Persian prose.
-            new Regex(@"(کد\s*(?:تأیید|تایید|ورود|امنیتی)(?:\s+شما)?\s*[:=]?\s*)[0-9۰-۹٠-٩]{4,8}", RegexOptions.Compiled),
+            new Regex(@"(کد\s*(?:تأیید|تایید|ورود|امنیتی)(?:\s+(?:شما|من))?\s*[:=]?\s*)[0-9۰-۹٠-٩]{4,8}", RegexOptions.Compiled),
             // mon0007: +93 (0)700 123 456 grouping.
             new Regex(@"(?<![0-9A-Za-z])(?:\+93|0093)[\s\-.]?\(0\)[\s\-.]?[7][0-9]{2}[\s\-.]?[0-9]{3}[\s\-.]?[0-9]{3}(?![0-9])",
                 RegexOptions.Compiled),
@@ -2366,16 +2368,15 @@ namespace OMNIX.Core.Logging
                 encodedBytes;
             ComputeEncodedPresent(result,
                 out encodedChars, out encodedBytes);
-            var encodedMemo = new System.Collections.Generic
-                .Dictionary<char, bool>();
+            var splitScan = BuildSplitScanContext(present,
+                encodedChars, encodedBytes);
             SplitPrefilter splitPre = null;
             string splitPreText = null;
             foreach (string secret in secrets)
             {
                 if (secret.Length > 128) continue;
-                if (!SplitCandidate(secret, present,
-                        introducers, encodedChars,
-                        encodedBytes, encodedMemo))
+                if (!SplitCandidate(secret, splitScan,
+                        introducers))
                     continue;
                 // mon0537d26: chain prefilter (see
                 // BuildSplitPrefilter); rebuilt whenever
@@ -2579,7 +2580,10 @@ namespace OMNIX.Core.Logging
                 if (span[0] < start) continue;
                 sb.Append(text, start, span[0] - start);
                 sb.Append("<redacted-key>");
-                start = span[0] + span[1];
+                // Same dotted id.secret tail as
+                // RemoveKnownSecret: a split/encoded id
+                // half must not leave ".<secret>" behind.
+                start = DottedTailEnd(text, span[0] + span[1]);
             }
             sb.Append(text, start, text.Length - start);
             return sb.ToString();
@@ -7269,15 +7273,74 @@ namespace OMNIX.Core.Logging
             return spans;
         }
 
-        private static bool SplitCandidate(string secret,
+        // Per-text lookup tables for SplitCandidate, which runs
+        // once per registered form (~512) per redacted string:
+        // HashSet<char> probes for every secret character made
+        // a 1,200-milestone flood spend most of its time in
+        // HashSet.FindItemIndex. ASCII presence/encoded/memo
+        // become flat arrays; non-ASCII keeps the sets. Same
+        // verdicts, no hash probes on the hot path.
+        private sealed class SplitScanContext
+        {
+            internal readonly bool[] PresentAscii =
+                new bool[128];
+            internal System.Collections.Generic.HashSet<char>
+                PresentOther;
+            internal bool AnyWhitespace;
+            internal readonly bool[] EncodedAscii =
+                new bool[128];
+            internal System.Collections.Generic.HashSet<char>
+                EncodedOther;
+            internal readonly bool[] EncodedBytes =
+                new bool[256];
+            internal readonly sbyte[] EncodedMemoAscii =
+                new sbyte[128];
+            internal readonly System.Collections.Generic
+                .Dictionary<char, bool> EncodedMemoOther =
+                new System.Collections.Generic
+                    .Dictionary<char, bool>();
+
+            internal bool Present(char c)
+            {
+                return c < 128 ? PresentAscii[c]
+                    : PresentOther.Contains(c);
+            }
+
+            internal bool Encoded(char c)
+            {
+                return c < 128 ? EncodedAscii[c]
+                    : EncodedOther.Contains(c);
+            }
+        }
+
+        private static SplitScanContext BuildSplitScanContext(
             System.Collections.Generic.HashSet<char> present,
-            int introducers,
-            System.Collections.Generic.HashSet<char>
-                encodedChars,
-            System.Collections.Generic.HashSet<int>
-                encodedBytes,
-            System.Collections.Generic.Dictionary<char, bool>
-                encodedMemo)
+            System.Collections.Generic.HashSet<char> encodedChars,
+            System.Collections.Generic.HashSet<int> encodedBytes)
+        {
+            var ctx = new SplitScanContext
+            {
+                PresentOther = present,
+                EncodedOther = encodedChars
+            };
+            foreach (char c in present)
+            {
+                if (c < 128) ctx.PresentAscii[c] = true;
+                if (char.IsWhiteSpace(c))
+                    ctx.AnyWhitespace = true;
+            }
+            foreach (char c in encodedChars)
+                if (c < 128) ctx.EncodedAscii[c] = true;
+            foreach (int b in encodedBytes)
+                if (b >= 0 && b < 256)
+                    ctx.EncodedBytes[b] = true;
+            for (int i = 0; i < ctx.EncodedMemoAscii.Length; i++)
+                ctx.EncodedMemoAscii[i] = -1;
+            return ctx;
+        }
+
+        private static bool SplitCandidate(string secret,
+            SplitScanContext ctx, int introducers)
         {
             int missing = 0;
             for (int i = 0; i < secret.Length; i++)
@@ -7292,14 +7355,14 @@ namespace OMNIX.Core.Logging
                     char.IsLowSurrogate(secret[i + 1]);
                 if (pair)
                 {
-                    if (present.Contains(c) &&
-                        present.Contains(secret[i + 1]))
+                    if (ctx.Present(c) &&
+                        ctx.Present(secret[i + 1]))
                     { i++; continue; }
                     missing++;
                     if (missing > introducers) return false;
                     bool pairEncoded =
-                        encodedChars.Contains(c) &&
-                        encodedChars.Contains(secret[i + 1]);
+                        ctx.Encoded(c) &&
+                        ctx.Encoded(secret[i + 1]);
                     if (!pairEncoded)
                     {
                         pairEncoded = true;
@@ -7307,22 +7370,16 @@ namespace OMNIX.Core.Logging
                                      .GetBytes(
                                          secret.Substring(
                                              i, 2)))
-                            if (!encodedBytes.Contains(b))
+                            if (!ctx.EncodedBytes[b])
                             { pairEncoded = false; break; }
                     }
                     if (!pairEncoded) return false;
                     i++;
                     continue;
                 }
-                if (present.Contains(c)) continue;
-                if (char.IsWhiteSpace(c))
-                {
-                    bool anyWs = false;
-                    foreach (char pc in present)
-                        if (char.IsWhiteSpace(pc))
-                        { anyWs = true; break; }
-                    if (anyWs) continue;
-                }
+                if (ctx.Present(c)) continue;
+                if (char.IsWhiteSpace(c) &&
+                    ctx.AnyWhitespace) continue;
                 missing++;
                 if (missing > introducers) return false;
                 // mon0307d26: absent literally means the
@@ -7331,18 +7388,28 @@ namespace OMNIX.Core.Logging
                 // character nor all its UTF-8 bytes, no
                 // split match exists.
                 bool encoded;
-                if (!encodedMemo.TryGetValue(c, out encoded))
+                if (c < 128 && ctx.EncodedMemoAscii[c] >= 0)
+                    encoded = ctx.EncodedMemoAscii[c] != 0;
+                else if (c >= 128 && ctx.EncodedMemoOther
+                        .TryGetValue(c, out encoded))
                 {
-                    encoded = encodedChars.Contains(c);
+                }
+                else
+                {
+                    encoded = ctx.Encoded(c);
                     if (!encoded)
                     {
                         encoded = true;
                         foreach (byte b in Encoding.UTF8
                                      .GetBytes(c.ToString()))
-                            if (!encodedBytes.Contains(b))
+                            if (!ctx.EncodedBytes[b])
                             { encoded = false; break; }
                     }
-                    encodedMemo[c] = encoded;
+                    if (c < 128)
+                        ctx.EncodedMemoAscii[c] =
+                            encoded ? (sbyte)1 : (sbyte)0;
+                    else
+                        ctx.EncodedMemoOther[c] = encoded;
                 }
                 if (!encoded) return false;
             }
@@ -7783,6 +7850,28 @@ namespace OMNIX.Core.Logging
             return false;
         }
 
+        // End of a ".<token>" tail immediately after a
+        // removed known secret, or start unchanged when
+        // there is none. Token = [A-Za-z0-9_-]{8,};
+        // repeated dotted segments are eaten too.
+        private static int DottedTailEnd(string text, int start)
+        {
+            int end = start;
+            while (end < text.Length && text[end] == '.')
+            {
+                int i = end + 1;
+                while (i < text.Length &&
+                       ((text[i] >= 'A' && text[i] <= 'Z') ||
+                        (text[i] >= 'a' && text[i] <= 'z') ||
+                        (text[i] >= '0' && text[i] <= '9') ||
+                        text[i] == '-' || text[i] == '_'))
+                    i++;
+                if (i - end - 1 < 8) break;
+                end = i;
+            }
+            return end;
+        }
+
         private static string RemoveKnownSecret(string text,
             string secret, bool extendToken)
         {
@@ -7811,6 +7900,16 @@ namespace OMNIX.Core.Logging
                            text[start] != '"' && text[start] != '\'' &&
                            text[start] != '<' && text[start] != '>')
                         start++;
+                else
+                    // lane11: the registered form may be only
+                    // the id half of a dotted id.secret key
+                    // (Z.ai shape). Removing it alone left
+                    // ".<secret>" in clear, and the dotted
+                    // pattern could no longer match without
+                    // its hex id. Eat a following dotted
+                    // token tail (>= 8 token chars, so a
+                    // ".txt"/".log" suffix in prose survives).
+                    start = DottedTailEnd(text, start);
                 at = start <= text.Length
                     ? text.IndexOf(secret, start, StringComparison.Ordinal)
                     : -1;
@@ -7861,7 +7960,10 @@ namespace OMNIX.Core.Logging
                 if (span[0] < start) continue;
                 sb.Append(text, start, span[0] - start);
                 sb.Append("<redacted-key>");
-                start = span[0] + span[1];
+                // Same dotted id.secret tail as
+                // RemoveKnownSecret: a split/encoded id
+                // half must not leave ".<secret>" behind.
+                start = DottedTailEnd(text, span[0] + span[1]);
             }
             sb.Append(text, start, text.Length - start);
             return sb.ToString();
@@ -8017,8 +8119,8 @@ namespace OMNIX.Core.Logging
                 encodedBytes;
             ComputeEncodedPresent(text,
                 out encodedChars, out encodedBytes);
-            var encodedMemo = new System.Collections.Generic
-                .Dictionary<char, bool>();
+            var splitScan = BuildSplitScanContext(present,
+                encodedChars, encodedBytes);
             SplitPrefilter splitPre = null;
             foreach (string secret in secrets)
             {
@@ -8040,15 +8142,34 @@ namespace OMNIX.Core.Logging
                 // mon0307d26: same encoded-present
                 // prefilter as the split pass.
                 if (secret.Length <= 128 &&
-                    SplitCandidate(secret, present,
-                        introducers, encodedChars,
-                        encodedBytes, encodedMemo))
+                    SplitCandidate(secret, splitScan,
+                        introducers))
                 {
                     if (splitPre == null)
                         splitPre = BuildSplitPrefilter(text);
-                    if (SplitChainCandidate(secret,
-                            splitPre) &&
-                        SplitPatternFor(secret).IsMatch(text))
+                    if (!SplitChainCandidate(secret,
+                            splitPre))
+                        continue;
+                    // Direct chain-span detection for ASCII
+                    // secrets, exactly as the Redact split
+                    // pass: building the split regex here
+                    // (a per-character gap pattern, parsed
+                    // from scratch whenever the 512-entry
+                    // pattern cache cycled through the
+                    // ~512 registered forms) dominated the
+                    // monitor-audit sink check -- shard 4/16
+                    // spent minutes in Regex..ctor inside
+                    // BugMonitorAuditTests. Non-ASCII secrets
+                    // keep the regex, as in Redact.
+                    bool asciiSplit = true;
+                    foreach (char c in secret)
+                        if (c > 127)
+                            asciiSplit = false;
+                    if (asciiSplit
+                        ? !object.ReferenceEquals(
+                            RemoveSplitChainMatches(text,
+                                secret, splitPre), text)
+                        : SplitPatternFor(secret).IsMatch(text))
                         return true;
                 }
             }
@@ -10328,6 +10449,156 @@ namespace OMNIX.Core.Logging
         {
             return TryAppend(path, text, AppendOnce, true,
                 false);
+        }
+
+        /// <summary>Bound a no-rotate JSONL file (the monitor
+        /// spool): when it exceeds maxBytes, keep only the
+        /// newest keepTailBytes (whole lines) behind a marker
+        /// line naming how many lines/bytes were trimmed, and
+        /// count the trimmed lines as dropped. No-rotate was
+        /// unbounded: every write/mutation now spools, so the
+        /// file grew forever while the sendable export reads
+        /// only a bounded tail — disk filled with evidence
+        /// that could never be sent, and the oldest (least
+        /// relevant) events crowded out nothing but space.
+        /// Runs under the same cross-process mutex as appends
+        /// so a concurrent host cannot append into the file
+        /// being replaced; on mutex timeout nothing is trimmed
+        /// (next session retries). Never throws; returns the
+        /// number of lines trimmed.</summary>
+        internal static int TryTrimOversizeTail(string path,
+            long maxBytes, long keepTailBytes)
+        {
+            Mutex heldMutex = null;
+            bool acquired = false;
+            try
+            {
+                if (string.IsNullOrEmpty(path) ||
+                    maxBytes <= 0 || keepTailBytes <= 0 ||
+                    keepTailBytes >= maxBytes)
+                    return 0;
+                var info = new FileInfo(path);
+                if (!info.Exists || info.Length <= maxBytes)
+                    return 0;
+                string dir = Path.GetDirectoryName(
+                    Path.GetFullPath(path));
+                bool mutexUnavailable;
+                acquired = AcquireCrossProcessMutex(dir,
+                    out heldMutex, out mutexUnavailable);
+                if (!acquired) return 0;
+                // Re-check under the mutex: another host may
+                // have trimmed already.
+                info.Refresh();
+                if (!info.Exists || info.Length <= maxBytes)
+                    return 0;
+                long length = info.Length;
+                long keepFrom = length - keepTailBytes;
+                byte[] tail;
+                int droppedLines = 0;
+                using (var stream = new FileStream(path,
+                    FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete))
+                {
+                    // Count whole lines in the trimmed head.
+                    var buffer = new byte[65536];
+                    long remaining = keepFrom;
+                    bool lastWasNewline = true;
+                    while (remaining > 0)
+                    {
+                        int read = stream.Read(buffer, 0,
+                            (int)Math.Min(buffer.Length,
+                                remaining));
+                        if (read <= 0) break;
+                        for (int i = 0; i < read; i++)
+                        {
+                            if (buffer[i] == (byte)'\n')
+                            {
+                                droppedLines++;
+                                lastWasNewline = true;
+                            }
+                            else lastWasNewline = false;
+                        }
+                        remaining -= read;
+                    }
+                    if (!lastWasNewline) droppedLines++;
+                    stream.Seek(keepFrom, SeekOrigin.Begin);
+                    tail = new byte[length - keepFrom];
+                    int offset = 0;
+                    while (offset < tail.Length)
+                    {
+                        int read = stream.Read(tail, offset,
+                            tail.Length - offset);
+                        if (read <= 0) break;
+                        offset += read;
+                    }
+                    if (offset < tail.Length)
+                        Array.Resize(ref tail, offset);
+                }
+                // Drop the partial first line of the tail.
+                int firstNewline = Array.IndexOf(tail,
+                    (byte)'\n');
+                int tailStart = firstNewline >= 0
+                    ? firstNewline + 1 : tail.Length;
+                string marker =
+                    "{\"spoolTrimmed\":true" +
+                    ",\"droppedLines\":" + droppedLines +
+                    ",\"droppedBytes\":" + keepFrom +
+                    ",\"keptTailBytes\":" +
+                    (tail.Length - tailStart) + "}\n";
+                string tmp = path + ".trim-" +
+                    Guid.NewGuid().ToString("N") + ".tmp";
+                try
+                {
+                    using (var stream = new FileStream(tmp,
+                        FileMode.CreateNew, FileAccess.Write,
+                        FileShare.None))
+                    {
+                        byte[] markerBytes =
+                            new UTF8Encoding(false)
+                                .GetBytes(marker);
+                        stream.Write(markerBytes, 0,
+                            markerBytes.Length);
+                        if (tail.Length > tailStart)
+                            stream.Write(tail, tailStart,
+                                tail.Length - tailStart);
+                        stream.Flush(true);
+                    }
+                    // Delete+move under the cross-process
+                    // mutex (appenders wait or counted-drop);
+                    // the syntax gate bans the Replace API
+                    // name in this file (CodeQL taint rule).
+                    File.Delete(path);
+                    File.Move(tmp, path);
+                }
+                finally
+                {
+                    try
+                    {
+                        if (File.Exists(tmp)) File.Delete(tmp);
+                    }
+                    catch { }
+                }
+                NoteDroppedLines(path, droppedLines);
+                System.Threading.Interlocked.Increment(
+                    ref _rotationTruncations);
+                lock (MutexGate)
+                    BytesSinceRotateCheck.Remove(path);
+                return droppedLines;
+            }
+            catch
+            {
+                System.Threading.Interlocked.Increment(
+                    ref _rotationFailures);
+                return 0;
+            }
+            finally
+            {
+                if (acquired && heldMutex != null)
+                {
+                    try { heldMutex.ReleaseMutex(); }
+                    catch { }
+                }
+            }
         }
 
         // appendOnce is injectable so tests can simulate disk-full/locked

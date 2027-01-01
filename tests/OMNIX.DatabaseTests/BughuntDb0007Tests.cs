@@ -97,12 +97,22 @@ internal static class BughuntDb0007Tests
 
         var plan = DatabaseCompiler.Compile(spec);
         var qtyTotals = plan.Stages
-            .Where(s => s.Id.StartsWith("ds-totals-") && s.Id.Contains("-qty"))
+            .Where(s => s.Id.StartsWith("ds-totals-") &&
+                s.Args["cells"] is JArray &&
+                ((JArray)s.Args["cells"]).OfType<JObject>()
+                    .Any(c => (string)c["field"] == "qty"))
             .ToList();
-        Check(qtyTotals.Count == 3 &&
-              qtyTotals.All(s => ((string)s.Args["formula"]).Contains("SUMIFS(")),
+        var qtyCells = qtyTotals
+            .SelectMany(s => ((JArray)s.Args["cells"])
+                .OfType<JObject>())
+            .Where(c => (string)c["field"] == "qty" &&
+                c["formula"] != null).ToList();
+        Check(qtyCells.Count == 3 &&
+              qtyCells.All(c => ((string)c["formula"])
+                  .Contains("SUMIFS(")),
             "bughunt-db0007: totals row qty split per unit (SUMIFS)",
-            string.Join(" | ", qtyTotals.Select(s => (string)s.Args["formula"])));
+            string.Join(" | ", qtyCells.Select(c =>
+                (string)c["formula"])));
         var qtyValues = qtyTotals
             .SelectMany(s => s.Checks.OfType<JObject>())
             .Where(c => (string)c["kind"] == "formula")
@@ -112,22 +122,33 @@ internal static class BughuntDb0007Tests
             "bughunt-db0007: per-unit qty totals 2 کیلو / 3 کارتن, لغو excluded",
             string.Join(",", qtyValues));
         var labels = plan.Stages
-            .Where(s => s.Id.StartsWith("ds-totals-label-"))
-            .Select(s => (string)s.Args["value"]).ToList();
+            .Where(s => s.Id.StartsWith("ds-totals-") &&
+                s.Args["cells"] is JArray)
+            .SelectMany(s => ((JArray)s.Args["cells"])
+                .OfType<JObject>())
+            .Select(c => (string)c["value"])
+            .Where(v => v != null).ToList();
         Check(labels.Any(l => l.Contains("کیلو")) &&
               labels.Any(l => l.Contains("کارتن")),
             "bughunt-db0007: totals rows labelled per unit",
             string.Join(",", labels));
         // Money total appears exactly once (general row), value 900+8100.
-        var moneyTotals = plan.Stages
-            .Where(s => s.Id.StartsWith("ds-totals-") && s.Id.Contains("-total-") &&
-                  s.Args["formula"] != null)
-            .ToList();
-        Check(moneyTotals.Count == 1 &&
-              Convert.ToDouble(moneyTotals[0].Checks.OfType<JObject>()
-                  .First(c => (string)c["kind"] == "formula")["value"]) == 9000,
+        var moneyCells = plan.Stages
+            .Where(s => s.Id.StartsWith("ds-totals-") &&
+                s.Args["cells"] is JArray)
+            .SelectMany(s => ((JArray)s.Args["cells"])
+                .OfType<JObject>()
+                .Select(c => new { Stage = s, Cell = c }))
+            .Where(x => (string)x.Cell["field"] == "total" &&
+                x.Cell["formula"] != null).ToList();
+        Check(moneyCells.Count == 1 &&
+              Convert.ToDouble(moneyCells[0].Stage.Checks
+                  .OfType<JObject>()
+                  .First(c => (string)c["address"] ==
+                      (string)moneyCells[0].Cell["address"])
+                  ["value"]) == 9000,
             "bughunt-db0007: money totals row once, 9000, لغو excluded",
-            moneyTotals.Count.ToString());
+            moneyCells.Count.ToString());
     }
 
     private static void UnitMetricRejection()
@@ -222,8 +243,10 @@ internal static class BughuntDb0007Tests
                 sales.FieldIndex("qty") + 1);
             Check(!plan.Stages.Any(s => s.Id.StartsWith("ds-totals-") &&
                   (string)s.Args["sheet"] == sales.Sheet &&
-                  s.Args["formula"] != null &&
-                  ((string)s.Args["formula"]).StartsWith("=SUM(" + qtyCol)),
+                  s.Args["cells"] is JArray &&
+                  ((JArray)s.Args["cells"]).OfType<JObject>()
+                      .Any(c => ((string)c["formula"] ?? "")
+                          .StartsWith("=SUM(" + qtyCol))),
                 "bughunt-db0007: grocery qty never plain-SUMmed across units");
         }
     }

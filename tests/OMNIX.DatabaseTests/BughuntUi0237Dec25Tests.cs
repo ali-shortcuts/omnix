@@ -122,8 +122,8 @@ internal static class BughuntUi0237Dec25Tests
               Has(learning, "knowledge pack download timed out"),
             "ui0237d25: knowledge-pack fetch has overall deadline");
 
-        check(Count(en, "x:Key=\"") == 410 &&
-              Count(fa, "x:Key=\"") == 410,
-            "ui0237d25: fa/en key parity 410=410");
+        check(Count(en, "x:Key=\"") == 412 &&
+              Count(fa, "x:Key=\"") == 412,
+            "ui0237d25: fa/en key parity 412=412");
     }
 }

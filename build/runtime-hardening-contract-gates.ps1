@@ -88,7 +88,7 @@ $gateway = 'src/OMNIX.Core/AiGateway/AiGateway.cs'
 Require $gateway 'ToolProtocolDeltaFilter' 'Gateway must filter internal omnix_tool protocol from user-visible streaming.'
 Require $gateway '```omnix_tool' 'tool protocol marker must remain explicit and deterministic.'
 Require $gateway 'ToolCallParser.StripProtocolMarkup(response.Text)' 'Gateway must decide whether the held suffix is user-visible only after parsing the response.'
-Require $gateway 'return ONLY one fenced tool block' 'system prompt must tell models not to mix tool protocol with user-facing prose.'
+Require $gateway 'reply ONLY with one fenced block' 'system prompt must tell models not to mix tool protocol with user-facing prose.'
 Require $gateway 'await _privacy.EnsureAllowedAsync(provider,' 'privacy must still execute before cloud/provider SendAsync.'
 
 # Adaptive provider resilience: provider health is isolated per provider, retry classification is

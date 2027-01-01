@@ -3,7 +3,7 @@
 ## Bug monitor (send this file)
 
 - Canonical bug file: **`%LOCALAPPDATA%\OMNIX\logs\omnix-bugs.json`** — one
-  valid JSON document (schema 1, appVersion `v0.3`), updated atomically,
+  valid JSON document (schema 1, appVersion `v0.4`), updated atomically,
   capped at 500 events / ~2 MB, cross-process mutex, corrupt-file recovery
   (original preserved as `omnix-bugs.json.corrupt-<timestamp>`).
 - Recorded automatically: installer stages/errors
@@ -85,9 +85,9 @@
   contrast (WCAG AA), font/row-height truncation risk, fa/en alignment;
   missing/placeholder-mismatched/untranslated/truncation-risk UI strings;
   LoadBehavior/registry, Office/Windows/bitness/.NET/VSTO; logs-folder
-  writability, free disk, corrupt-file recovery; assembly-vs-v0.3 version;
+  writability, free disk, corrupt-file recovery; assembly-vs-v0.4 version;
   capability completeness (duplicate/incomplete/shrunk surface vs the
-  161 Excel / 83 Word / 79 PowerPoint baselines; the audit report carries
+  163 Excel / 98 Word / 79 PowerPoint baselines; the audit report carries
   `capabilityBaselines` + `capabilityCounts`, or `not_run` when rows were
   not supplied); settings validity (agent mode, language, non-HTTPS or
   credential-embedded endpoints — values never recorded); skill-pack
@@ -158,7 +158,7 @@ COM `Range.Formula` (canonical en-US, locale-safe; never `FormulaLocal`).
   provider names, numbers, codes and paths inside Persian text stay
   readable left-to-right, and vice versa.
 - Gate: `python3 build/check-localization.py` (CI) — fa/en key parity
-  (410 keys), no empty values, no hard-coded visible XAML strings outside
+  (412 keys), no empty values, no hard-coded visible XAML strings outside
   the allowlist (brand/host names, compatibility mode names, spec-mandated
   About content).
 - Known limit: the custom ComboBox template keeps its chevron on the right

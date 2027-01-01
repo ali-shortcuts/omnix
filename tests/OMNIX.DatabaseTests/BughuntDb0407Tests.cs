@@ -224,8 +224,7 @@ internal static class BughuntDb0407Tests
             string.Join("; ", errors));
         if (spec == null) return;
         var plan = DatabaseCompiler.Compile(spec);
-        var stage = plan.Stages.FirstOrDefault(s => s.Id == "db-aggregate-goods-stock");
-        string formula = stage != null ? (string)stage.Args["formula"] : "";
+        string formula = StageLookup.CellFormula(plan, "stock", "db-aggregate-") ?? "";
         // Long-key branch: raw key >240, or escaped criteria
         // ("=" prefix + ~ * ? doubling) past the 255 cap.
         Check(formula.Contains("LEN($B5)>240") &&

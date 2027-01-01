@@ -79,6 +79,18 @@ namespace OMNIX.Core.Logging
         // is the guarantee even past them.
         public const string SpoolFileName =
             "omnix-monitor-spool.jsonl";
+        // Spool bound: no-rotate appends were unbounded, and
+        // every write/mutation session now spools (prompt/
+        // response included), so the file grew forever while
+        // the sendable export reads only a 64MB tail. At the
+        // start of an outermost session an oversize spool is
+        // trimmed to its newest half behind a marker line,
+        // trimmed lines counted as dropped; the live session
+        // itself is never trimmed mid-build.
+        public const long MaxSpoolBytes =
+            64L * 1024 * 1024;
+        public const long SpoolKeepTailBytes =
+            32L * 1024 * 1024;
         public const int BuildSessionMaxEvents = 50000;
         public const int BuildSessionMaxBreadcrumbs = 50000;
         // Under the 32MB read cap: a build document must stay
@@ -102,10 +114,16 @@ namespace OMNIX.Core.Logging
             32L * 1024 * 1024;
 
         private static readonly object Gate = new object();
-        private static readonly Queue<JObject> Breadcrumbs = new Queue<JObject>();
+        // LinkedList: eviction removes the oldest info node in
+        // place. A Queue forced a full copy+rebuild of up to
+        // 50,000 crumbs on every enqueue once full (build
+        // sessions), stalling the UI thread the monitor watches.
+        private static readonly LinkedList<JObject> Breadcrumbs =
+            new LinkedList<JObject>();
         private static readonly string SessionId = Guid.NewGuid().ToString("N").Substring(0, 16);
         private static long _sequence;
         private static volatile string _overrideLogsDir;
+        private static volatile string _defaultLogsDirForTests;
         private static string _cachedBuildStamp;
         // Monotonic event clock: wall-clock UtcNow can step backwards
         // (NTP correction, manual change, VM resume) or be sampled out
@@ -223,6 +241,21 @@ namespace OMNIX.Core.Logging
         {
             try
             {
+                // Bound the spool before a new outermost
+                // session starts appending (cheap FileInfo
+                // check when under the cap; the trim itself
+                // runs under the log writer's cross-process
+                // mutex, never under Gate).
+                if (_buildSessionDepth == 0)
+                {
+                    try
+                    {
+                        LogFileWriter.TryTrimOversizeTail(
+                            SpoolPath, MaxSpoolBytes,
+                            SpoolKeepTailBytes);
+                    }
+                    catch { }
+                }
                 lock (Gate)
                 {
                     if (_buildSessionDepth == 0)
@@ -244,12 +277,14 @@ namespace OMNIX.Core.Logging
             try
             {
                 bool ended = false;
+                string endedLabel = null;
                 lock (Gate)
                 {
                     if (_buildSessionDepth > 0)
                         _buildSessionDepth--;
                     if (_buildSessionDepth == 0)
                     {
+                        endedLabel = _buildSessionLabel;
                         _buildSessionId = null;
                         _buildSessionLabel = null;
                         ended = true;
@@ -257,7 +292,19 @@ namespace OMNIX.Core.Logging
                 }
                 // Shadow is debounced 5-30s; a build must not end
                 // with its witness copy still only in memory.
-                if (ended)
+                // A bare write_tool session is the exception:
+                // it opens per write tool, so synchronously
+                // flushing shadow + pending here rewrote both
+                // whole documents (up to the raised session
+                // caps) after EVERY write of an unpredicted
+                // mutation — the pane hung between writes.
+                // Its evidence is already live in the spool;
+                // the deferred/shadow timers and export/
+                // shutdown flush land the documents, exactly
+                // as for any non-build event. Request-scoped
+                // sessions (database_build/mutation_request,
+                // which nest write_tool inside) still flush.
+                if (ended && endedLabel != "write_tool")
                 {
                     try { ShadowMonitor.Flush(); } catch { }
                     try { FlushPending(); } catch { }
@@ -286,26 +333,49 @@ namespace OMNIX.Core.Logging
             }
             try
             {
-                var line = new JObject
-                {
-                    ["spoolSeq"] = seq,
-                    ["buildSession"] = sessionId,
-                    ["buildLabel"] = label,
-                    ["event"] = ev.DeepClone()
-                };
+                // Serialize the event in place: DeepClone +
+                // wrapper + re-serialize walked a prompt-sized
+                // event (131k chars) three times on the
+                // caller's thread for every spooled event.
+                // The wrapper fields are a guid, a CleanToken
+                // label and a sequence; SerializeObject keeps
+                // them escaped regardless.
+                string line =
+                    "{\"spoolSeq\":" + seq +
+                    ",\"buildSession\":" +
+                    JsonConvert.SerializeObject(sessionId) +
+                    ",\"buildLabel\":" +
+                    JsonConvert.SerializeObject(label) +
+                    ",\"event\":" +
+                    ev.ToString(Formatting.None) + "}";
                 bool ok = LogFileWriter.TryAppendNoRotate(
                     SpoolPath,
-                    line.ToString(Formatting.None) +
-                        Environment.NewLine);
+                    line + Environment.NewLine);
                 lock (Gate)
                 {
                     if (ok) _spooledEvents++;
-                    else _spoolFailures++;
+                    else
+                    {
+                        _spoolFailures++;
+                        // A failed spool append is a dropped
+                        // event copy: journal it to the drop
+                        // sidecar now (crash must not erase
+                        // it) and merge it into
+                        // droppedByReason on the next persist,
+                        // like every other drop reason. It
+                        // used to live only in this session
+                        // counter + export summary.
+                        NoteDropCountersChangedLocked(false);
+                    }
                 }
             }
             catch
             {
-                lock (Gate) _spoolFailures++;
+                lock (Gate)
+                {
+                    _spoolFailures++;
+                    NoteDropCountersChangedLocked(false);
+                }
             }
         }
 
@@ -552,6 +622,7 @@ namespace OMNIX.Core.Logging
         private static int _mergedOrphanTerminals;
         private static int _mergedSupersededAuditSnapshots;
         private static int _mergedDroppedAuditSnapshots;
+        private static long _mergedSpoolFailures;
 
         internal static void BumpDropped(JObject doc, string reason,
             int count)
@@ -851,6 +922,12 @@ namespace OMNIX.Core.Logging
                 _mergedDroppedAuditSnapshots);
             _mergedDroppedAuditSnapshots =
                 _droppedAuditSnapshots;
+            if (_spoolFailures > _mergedSpoolFailures)
+                BumpDropped(doc, "spool_append_failed",
+                    (int)Math.Min(int.MaxValue,
+                        _spoolFailures -
+                        _mergedSpoolFailures));
+            _mergedSpoolFailures = _spoolFailures;
             // mon0207d27: prior/other sessions' sidecar
             // counters merge here, exactly once.
             MergeSidecarDroppedLocked(doc);
@@ -900,6 +977,11 @@ namespace OMNIX.Core.Logging
                 AddUnmerged(merged, "audit_snapshot_dropped",
                     _droppedAuditSnapshots,
                     _mergedDroppedAuditSnapshots);
+                AddUnmerged(merged, "spool_append_failed",
+                    (int)Math.Min(int.MaxValue,
+                        _spoolFailures),
+                    (int)Math.Min(int.MaxValue,
+                        _mergedSpoolFailures));
             }
             // mon0207d27: other sessions' sidecar drops the
             // document has not merged yet are part of the
@@ -986,7 +1068,10 @@ namespace OMNIX.Core.Logging
                     ["audit_snapshot_superseded"] =
                         _supersededAuditSnapshots,
                     ["audit_snapshot_dropped"] =
-                        _droppedAuditSnapshots
+                        _droppedAuditSnapshots,
+                    ["spool_append_failed"] =
+                        (int)Math.Min(int.MaxValue,
+                            _spoolFailures)
                 };
             }
         }
@@ -996,7 +1081,8 @@ namespace OMNIX.Core.Logging
             "breadcrumb_cap", "deferred_info_cap",
             "pending_batch_cap", "suppressed_ui_repeats",
             "audit_snapshot_superseded",
-            "audit_snapshot_dropped"
+            "audit_snapshot_dropped",
+            "spool_append_failed"
         };
 
         public static string DropCountersPath
@@ -1021,7 +1107,10 @@ namespace OMNIX.Core.Logging
                 ["audit_snapshot_superseded"] =
                     _supersededAuditSnapshots,
                 ["audit_snapshot_dropped"] =
-                    _droppedAuditSnapshots
+                    _droppedAuditSnapshots,
+                ["spool_append_failed"] =
+                    (int)Math.Min(int.MaxValue,
+                        _spoolFailures)
             };
         }
 
@@ -2065,6 +2154,8 @@ namespace OMNIX.Core.Logging
                 unmerged += Math.Max(0,
                     _droppedAuditSnapshots -
                     _mergedDroppedAuditSnapshots);
+                unmerged += Math.Max(0L,
+                    _spoolFailures - _mergedSpoolFailures);
             }
             var sessions = side == null ? null
                 : side["sessions"] as JObject;
@@ -2199,6 +2290,7 @@ namespace OMNIX.Core.Logging
             public int SuppressedUiRepeats, DedupedSession;
             public int OrphanTerminals;
             public int SupersededAudit, DroppedAudit;
+            public long SpoolFailures;
             public long SinkFailures, LogWriterAppend;
             public long LogWriterSecret, LogWriterRotation;
             public long LogWriterRotationFailures;
@@ -2218,6 +2310,7 @@ namespace OMNIX.Core.Logging
                 SupersededAudit =
                     _mergedSupersededAuditSnapshots,
                 DroppedAudit = _mergedDroppedAuditSnapshots,
+                SpoolFailures = _mergedSpoolFailures,
                 SinkFailures = _mergedSinkFailures,
                 LogWriterAppend = _mergedLogWriterAppendFailures,
                 LogWriterSecret = _mergedLogWriterSecretBlocked,
@@ -2242,6 +2335,7 @@ namespace OMNIX.Core.Logging
             _mergedSupersededAuditSnapshots =
                 marks.SupersededAudit;
             _mergedDroppedAuditSnapshots = marks.DroppedAudit;
+            _mergedSpoolFailures = marks.SpoolFailures;
             _mergedSinkFailures = marks.SinkFailures;
             _mergedLogWriterAppendFailures = marks.LogWriterAppend;
             _mergedLogWriterSecretBlocked = marks.LogWriterSecret;
@@ -2286,23 +2380,21 @@ namespace OMNIX.Core.Logging
                 JToken value = ev[field];
                 if (value != null) copy[field] = value.DeepClone();
             }
-            Breadcrumbs.Enqueue(copy);
+            Breadcrumbs.AddLast(copy);
             bool crumbDropped = false;
             while (Breadcrumbs.Count > EffectiveMaxBreadcrumbs)
             {
                 // Info flood must not evict error
                 // breadcrumbs (integration mon0107):
-                // drop oldest info first.
-                var crumbs = new List<JObject>(Breadcrumbs);
-                int victim = 0;
-                for (int i = 0; i < crumbs.Count; i++)
-                    if (SafeString(crumbs[i]["severity"]) ==
+                // drop oldest info first, in place.
+                LinkedListNode<JObject> victim =
+                    Breadcrumbs.First;
+                for (var node = Breadcrumbs.First; node != null;
+                     node = node.Next)
+                    if (SafeString(node.Value["severity"]) ==
                         "info")
-                    { victim = i; break; }
-                crumbs.RemoveAt(victim);
-                Breadcrumbs.Clear();
-                foreach (JObject crumb in crumbs)
-                    Breadcrumbs.Enqueue(crumb);
+                    { victim = node; break; }
+                Breadcrumbs.Remove(victim);
                 crumbDropped = true;
                 _droppedBreadcrumbs = (int)Math.Min(int.MaxValue, (long)_droppedBreadcrumbs + 1); // mon2237d26: long first, x+1 overflowed before Min
             }
@@ -2332,6 +2424,7 @@ namespace OMNIX.Core.Logging
                     _buildSessionLabel = null;
                     _spoolSequence = 0;
                     _spoolFailures = 0;
+                    _mergedSpoolFailures = 0;
                     _spooledEvents = 0;
                     _deferredEnvironment = null;
                     _droppedPendingBatches = 0;
@@ -2435,12 +2528,35 @@ namespace OMNIX.Core.Logging
             }
         }
 
+        // Test-harness default root (internal; production never
+        // sets it): consulted only when OverrideLogsDir is null,
+        // so a test that points the monitor at its own folder and
+        // later resets the override to null falls back to the
+        // harness temp folder instead of the real user logs dir.
+        // Without it every shard/lane process recorded into the
+        // one shared omnix-bugs.json (20 MB locally): each
+        // synchronous error persist re-hashed, re-summarized,
+        // re-sealed and rewrote that whole document under the
+        // cross-process mutex contended by every other test
+        // process, and shard 4/16 stalled in Summary inside
+        // BughuntNet2207Tests past the 20-minute CI timeout.
+        // Unlike OverrideLogsDir, setting this clears no state:
+        // it is the process default, not a per-test switch.
+        internal static string DefaultLogsDirForTests
+        {
+            get { return _defaultLogsDirForTests; }
+            set { _defaultLogsDirForTests = value; }
+        }
+
         public static string LogsDir
         {
             get
             {
                 string over = OverrideLogsDir;
                 if (!string.IsNullOrEmpty(over)) return over;
+                string testDefault = _defaultLogsDirForTests;
+                if (!string.IsNullOrEmpty(testDefault))
+                    return testDefault;
                 return OMNIX.Core.Util.AppDataPaths.Local("logs");
             }
         }
@@ -4657,7 +4773,7 @@ namespace OMNIX.Core.Logging
             JObject spoolSummary;
             JArray spoolExport = ReadJsonLinesExport(
                 SpoolPath, BuildSessionMaxEvents,
-                out spoolSummary, 64L * 1024 * 1024, 300000);
+                out spoolSummary, MaxSpoolBytes, 300000);
             var logTails = new JObject();
             var logTailsSummary = new JObject();
             string[][] tailFiles =
@@ -4708,7 +4824,7 @@ namespace OMNIX.Core.Logging
                 ["schema"] = SchemaVersion,
                 ["kind"] = "omnix-bug-report",
                 ["app"] = "OMNIX",
-                ["appVersion"] = "v0.3",
+                ["appVersion"] = "v0.4",
                 ["buildStamp"] = BuildStamp(),
                 ["generatedUtc"] = FormatUtc(generatedUtc),
                 ["generatedLocal"] = FormatLocal(generatedUtc),
@@ -4987,6 +5103,9 @@ namespace OMNIX.Core.Logging
                     "backups_not_included");
             if (!flushOk)
                 exportIncompleteReasons.Add("flush_failed");
+            if (SpoolFailureCount > 0)
+                exportIncompleteReasons.Add(
+                    "spool_append_failed");
             if (pendingEvents.Count > 0)
                 exportIncompleteReasons.Add("pending_events");
             if (bugFileExisted && readDoc == null &&
@@ -5963,14 +6082,24 @@ namespace OMNIX.Core.Logging
         {
             foreach (JObject ev in batch)
                 DeferredInfo.Add((JObject)ev.DeepClone());
-            bool deferredDropped = false;
-            while (DeferredInfo.Count > (InBuildSession
+            // One-pass trim: RemoveAt(0) per victim shifted
+            // the whole list each time — at the build-session
+            // cap (50,000) an info flood paid a 50k-pointer
+            // memmove per event under Gate, stalling every
+            // other recorder on the UI thread (same O(n^2)
+            // the shadow trim already fixed).
+            int deferredCap = InBuildSession
                 ? BuildSessionMaxEvents
-                : MaxDeferredInfoEvents))
+                : MaxDeferredInfoEvents;
+            bool deferredDropped =
+                DeferredInfo.Count > deferredCap;
+            if (deferredDropped)
             {
-                DeferredInfo.RemoveAt(0);
-                deferredDropped = true;
-                _droppedDeferredInfo = (int)Math.Min(int.MaxValue, (long)_droppedDeferredInfo + 1); // mon2237d26: long first
+                int excess = DeferredInfo.Count - deferredCap;
+                DeferredInfo.RemoveRange(0, excess);
+                _droppedDeferredInfo = (int)Math.Min(
+                    int.MaxValue,
+                    (long)_droppedDeferredInfo + excess);
                 _lastDroppedDeferredInfoTs =
                     FormatUtc(MonotonicUtcNow());
             }
@@ -6364,7 +6493,7 @@ namespace OMNIX.Core.Logging
                     // Refresh stamp on every persist: an existing bug
                     // file must never keep a stale/missing buildStamp.
                     doc["buildStamp"] = BuildStamp();
-                    doc["appVersion"] = "v0.3";
+                    doc["appVersion"] = "v0.4";
                     DateTime updatedUtc = MonotonicUtcNow();
                     // Never stamp the document updated before its
                     // newest event (future floor from another host).
@@ -7235,52 +7364,78 @@ namespace OMNIX.Core.Logging
             int total = 0;
             foreach (PendingBatch batch in Pending)
                 total += batch.Events.Count;
-            while (total > EffectiveMaxEvents)
+            // Bulk trim, same victim order as the old
+            // one-at-a-time loop (oldest non-critical info,
+            // then warning, then any non-critical, then the
+            // oldest overall): that loop rescanned from the
+            // first batch and RemoveAt-shifted a mega-batch
+            // for EVERY victim, so a sustained mutex failure
+            // at the 50,000 build cap stalled Gate (and the
+            // UI thread recording into it) quadratically.
+            int excess = total - EffectiveMaxEvents;
+            int removedTotal = 0;
+            for (int pass = 0; pass < 3 && excess > 0; pass++)
             {
-                bool removed = false;
-                for (int pass = 0; pass < 3 && !removed; pass++)
-                    foreach (PendingBatch batch in Pending)
+                foreach (PendingBatch batch in Pending)
+                {
+                    if (excess <= 0) break;
+                    List<JObject> keptEvents = null;
+                    for (int i = 0; i < batch.Events.Count; i++)
                     {
-                        for (int i = 0; i < batch.Events.Count; i++)
+                        JObject ev = batch.Events[i];
+                        bool victim = false;
+                        if (excess > 0)
                         {
-                            JObject ev = batch.Events[i];
-                            bool critical = SafeBool(ev["critical"]);
+                            bool critical =
+                                SafeBool(ev["critical"]);
                             string severity = NormalizeSeverity(
                                 SafeString(ev["severity"]));
-                            bool victim = pass == 0
+                            victim = pass == 0
                                 ? !critical && severity == "info"
                                 : pass == 1
-                                    ? !critical && severity == "warning"
+                                    ? !critical &&
+                                      severity == "warning"
                                     : !critical;
-                            if (!victim) continue;
-                            batch.Events.RemoveAt(i);
-                            total--;
-                            _droppedPendingBatches = (int)Math.Min(
-                                int.MaxValue,
-                                (long)_droppedPendingBatches + 1);
-                            removed = true;
-                            break;
                         }
-                        if (removed) break;
+                        if (victim)
+                        {
+                            if (keptEvents == null)
+                            {
+                                keptEvents =
+                                    new List<JObject>();
+                                for (int k = 0; k < i; k++)
+                                    keptEvents.Add(
+                                        batch.Events[k]);
+                            }
+                            excess--;
+                            removedTotal++;
+                        }
+                        else if (keptEvents != null)
+                            keptEvents.Add(ev);
                     }
-                if (!removed)
-                {
-                    // Only critical evidence remains: drop the
-                    // oldest event overall rather than grow.
-                    foreach (PendingBatch batch in Pending)
-                    {
-                        if (batch.Events.Count == 0) continue;
-                        batch.Events.RemoveAt(0);
-                        total--;
-                        _droppedPendingBatches = (int)Math.Min(
-                            int.MaxValue,
-                            (long)_droppedPendingBatches + 1);
-                        removed = true;
-                        break;
-                    }
-                    if (!removed) break;
+                    if (keptEvents != null)
+                        batch.Events = keptEvents;
                 }
             }
+            if (excess > 0)
+            {
+                // Only critical evidence remains: drop the
+                // oldest events overall rather than grow.
+                foreach (PendingBatch batch in Pending)
+                {
+                    if (excess <= 0) break;
+                    int take = Math.Min(excess,
+                        batch.Events.Count);
+                    if (take <= 0) continue;
+                    batch.Events.RemoveRange(0, take);
+                    excess -= take;
+                    removedTotal += take;
+                }
+            }
+            if (removedTotal > 0)
+                _droppedPendingBatches = (int)Math.Min(
+                    int.MaxValue,
+                    (long)_droppedPendingBatches + removedTotal);
             // Drop emptied batches (keep environments of the
             // survivors; an emptied batch's environment is
             // superseded by later batches/flush callers).
@@ -7700,7 +7855,26 @@ namespace OMNIX.Core.Logging
         // sheet) keep case and only trim.
         private static string FoldToken(string value)
         {
-            return (value ?? "").Trim().ToLowerInvariant();
+            if (string.IsNullOrEmpty(value)) return "";
+            // Summary folds ~50 tokens per event on every persist;
+            // most are already folded machine tokens. Fast path
+            // returns the input untouched (no Trim/ToLower
+            // allocations) when folding would change nothing.
+            if (!char.IsWhiteSpace(value[0]) &&
+                !char.IsWhiteSpace(value[value.Length - 1]))
+            {
+                bool folded = true;
+                for (int i = 0; i < value.Length; i++)
+                    // ASCII only: string-level lowering has
+                    // multi-char mappings char-level cannot
+                    // see (e.g. U+0130), so non-ASCII tokens
+                    // keep the exact slow path.
+                    if (value[i] >= 128 ||
+                        char.ToLowerInvariant(value[i]) != value[i])
+                    { folded = false; break; }
+                if (folded) return value;
+            }
+            return value.Trim().ToLowerInvariant();
         }
 
         // mon1137: free-text identity components split one
@@ -7709,7 +7883,21 @@ namespace OMNIX.Core.Logging
         // case stays (display text, like model/sheet).
         private static string CollapseWs(string value)
         {
-            return Regex.Replace(value ?? "", @"\s+", " ")
+            if (string.IsNullOrEmpty(value)) return "";
+            // Fast path: no leading/trailing whitespace, no
+            // whitespace run and no non-space whitespace means
+            // the regex+Trim below would return the input as-is.
+            bool clean = !char.IsWhiteSpace(value[0]) &&
+                !char.IsWhiteSpace(value[value.Length - 1]);
+            for (int i = 0; clean && i < value.Length; i++)
+            {
+                char c = value[i];
+                if (c != ' ' && char.IsWhiteSpace(c)) clean = false;
+                else if (c == ' ' && i + 1 < value.Length &&
+                         value[i + 1] == ' ') clean = false;
+            }
+            if (clean) return value;
+            return Regex.Replace(value, @"\s+", " ")
                 .Trim();
         }
 
@@ -7856,9 +8044,26 @@ namespace OMNIX.Core.Logging
 
         // Volatile detail tokens never discriminate a root
         // cause (integration mon0337).
+        private static readonly string[] VolatileDetailTokens =
+        {
+            "elapsedMs=", "durationMs=", "chars=",
+            "previousElapsedMs=", "journalSeq=", "attempt=",
+            "generation=", "activityId=", "stepIndex=",
+            "stepCount=", "seq=", "threadId=", "processId="
+        };
+
         private static string StableCauseDetail(string detail)
         {
             if (string.IsNullOrEmpty(detail)) return detail;
+            // Fast path: no volatile token present means the
+            // regex below cannot match; skip it (Summary runs
+            // this per failure event on every persist).
+            bool any = false;
+            foreach (string token in VolatileDetailTokens)
+                if (detail.IndexOf(token,
+                        StringComparison.Ordinal) >= 0)
+                { any = true; break; }
+            if (!any) return detail;
             return System.Text.RegularExpressions.Regex.Replace(
                 detail,
                 @"\b(elapsedMs|durationMs|chars|previousElapsedMs|journalSeq|attempt|generation|activityId|stepIndex|stepCount|seq|threadId|processId)=[^;\s]+",
@@ -10651,7 +10856,7 @@ namespace OMNIX.Core.Logging
                 ["schema"] = SchemaVersion,
                 ["kind"] = "omnix-bug-monitor",
                 ["app"] = "OMNIX",
-                ["appVersion"] = "v0.3",
+                ["appVersion"] = "v0.4",
                 ["buildStamp"] = BuildStamp(),
                 ["createdUtc"] = FormatUtc(createdUtc),
                 ["createdLocal"] = FormatLocal(createdUtc),
@@ -12012,7 +12217,7 @@ namespace OMNIX.Core.Logging
                     MergeSessionDroppedLocked(doc);
                     SealChain(events, doc, priorChain, legacyRefs);
                     doc["buildStamp"] = BuildStamp();
-                    doc["appVersion"] = "v0.3";
+                    doc["appVersion"] = "v0.4";
                     DateTime updatedUtc = MonotonicUtcNow();
                     DateTime floorUtc;
                     if (TryLastEventUtc(events, out floorUtc) &&
@@ -12810,7 +13015,7 @@ namespace OMNIX.Core.Logging
                         "yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture)
                     : System.IO.File.GetLastWriteTimeUtc(loc)
                         .ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
-                // Two-number version only (Ali rule): v0.3@<UTC ISO>.
+                // Two-number version only (Ali rule): v0.4@<UTC ISO>.
                 _cachedBuildStamp = "v" + asm.GetName().Version.ToString(2) + "@" + when;
                 return _cachedBuildStamp;
             }
@@ -12819,7 +13024,7 @@ namespace OMNIX.Core.Logging
                 // Cache the fallback too: uncached, every persist
                 // minted a new stamp and one build looked like many.
                 if (_cachedBuildStamp == null)
-                    _cachedBuildStamp = "v0.3@" + MonotonicUtcNow().ToString(
+                    _cachedBuildStamp = "v0.4@" + MonotonicUtcNow().ToString(
                         "yyyy-MM-dd'T'HH:mm:ss'Z'",
                         CultureInfo.InvariantCulture);
                 return _cachedBuildStamp;
@@ -13313,7 +13518,10 @@ namespace OMNIX.Core.Logging
         /// bounded before the regex passes (headroom keeps a secret
         /// straddling the kept region matchable, as in CleanText);
         /// whitespace is preserved, unlike CleanText's trim.</summary>
-        private static string RedactRichText(string text,
+        // Shared by the journal and this monitor so the stored
+        // rich text is byte-identical in both (extra fields reach
+        // the mirror raw and are re-redacted here).
+        internal static string RedactRichText(string text,
             ref bool truncated, int max = 32000)
         {
             string raw = text ?? "";
@@ -13322,29 +13530,77 @@ namespace OMNIX.Core.Logging
             // it under the cap (a 37k opaque run redacts to a marker):
             // the flag must not claim the full text was recorded.
             if (raw.Length > max) truncated = true;
-            // Headroom exceeds the longest registered secret: a
-            // secret straddling the cut must still match whole or
-            // its kept prefix leaks. mon1407: fixed 16384 leaked
-            // a very long registered secret; scale like
-            // Logger/journal (KnownSecretHeadroom).
-            long window = (long)max + LogRedactor.KnownSecretHeadroom;
-            if (raw.Length > window)
+            if (raw.Length <= max)
             {
-                raw = raw.Substring(0, (int)window);
+                string whole = RedactRichSegment(raw);
+                if (whole.Length <= max) return whole;
+                // Redaction expanded past the cap: cut the already
+                // safe text head+tail, never the raw.
                 truncated = true;
+                return HeadTailCut(whole, max);
             }
-            string redacted = RemoveUnsafeUnicode(
+            // Head+tail, not head-only: a prompt is system+history+
+            // current turn, so head-only truncation at the cap lost
+            // exactly the user's current request; a tool result's
+            // final error line sits at its tail. Each segment is
+            // redacted with KnownSecretHeadroom of overlap past its
+            // cut, so a secret straddling either cut still matches
+            // whole before the segment is trimmed to size.
+            long headroom = LogRedactor.KnownSecretHeadroom;
+            const string marker =
+                "\n...[monitor truncated middle]...\n";
+            int budget = Math.Max(2, max - marker.Length);
+            int headChars = budget * 2 / 5;
+            int tailChars = budget - headChars;
+            int headWindow = (int)Math.Min(raw.Length,
+                (long)headChars + headroom);
+            string head = RedactRichSegment(
+                raw.Substring(0, headWindow));
+            if (head.Length > headChars)
+            {
+                head = head.Substring(0, headChars);
+                if (head.Length > 0 &&
+                    char.IsHighSurrogate(head[head.Length - 1]))
+                    head = head.Substring(0, head.Length - 1);
+            }
+            int tailWindow = (int)Math.Min(raw.Length,
+                (long)tailChars + headroom);
+            string tail = RedactRichSegment(raw.Substring(
+                raw.Length - tailWindow));
+            if (tail.Length > tailChars)
+            {
+                tail = tail.Substring(tail.Length - tailChars);
+                if (tail.Length > 0 &&
+                    char.IsLowSurrogate(tail[0]))
+                    tail = tail.Substring(1);
+            }
+            return head + marker + tail;
+        }
+
+        private static string RedactRichSegment(string raw)
+        {
+            return RemoveUnsafeUnicode(
                 LogRedactor.RemoveChars(
                     LogRedactor.RedactForExport(raw), '\0'));
-            if (redacted.Length > max)
-            {
-                redacted = redacted.Substring(0, max);
-                if (redacted.Length > 0 &&
-                    char.IsHighSurrogate(redacted[redacted.Length - 1]))
-                    redacted = redacted.Substring(0, redacted.Length - 1);
-                truncated = true;
-            }
-            return redacted;
+        }
+
+        private static string HeadTailCut(string safe, int max)
+        {
+            const string marker =
+                "\n...[monitor truncated middle]...\n";
+            int budget = Math.Max(2, max - marker.Length);
+            int headChars = budget * 2 / 5;
+            int tailChars = budget - headChars;
+            string head = safe.Substring(0, headChars);
+            if (head.Length > 0 &&
+                char.IsHighSurrogate(head[head.Length - 1]))
+                head = head.Substring(0, head.Length - 1);
+            string tail = safe.Substring(
+                safe.Length - tailChars);
+            if (tail.Length > 0 &&
+                char.IsLowSurrogate(tail[0]))
+                tail = tail.Substring(1);
+            return head + marker + tail;
         }
 
         /// <summary>Clamp a UTC instant to the session's monotonic
@@ -14349,6 +14605,21 @@ namespace OMNIX.Core.Logging
         internal static bool TryParseUtc(string text, out DateTime utc)
         {
             DateTime parsed;
+            // Fast path for the exact FormatUtc stamp every
+            // internal writer emits; Summary parses several
+            // stamps per event on every persist and the general
+            // TryParse is an order of magnitude slower. Anything
+            // else falls through to the general parse unchanged.
+            if (text != null && text.Length == 24 &&
+                DateTime.TryParseExact(text,
+                    "yyyy-MM-dd'T'HH:mm:ss.fff'Z'",
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.None, out parsed))
+            {
+                utc = DateTime.SpecifyKind(parsed,
+                    DateTimeKind.Utc);
+                return true;
+            }
             if (!DateTime.TryParse(text, CultureInfo.InvariantCulture,
                     DateTimeStyles.RoundtripKind, out parsed))
             { utc = DateTime.MinValue; return false; }

@@ -11,7 +11,7 @@ This gate simulates the two ISCC stages that produced those failures:
    quoted value keeps its quote characters), #define/#ifndef/#ifdef,
    StringChange normalization into the *Text forms, {#...} emission,
    #include of runtime-policy.iss. Expanded for Lite/Offline x
-   release 0.3 / smoke 0.3-smoke, plus the quoted-caller regression
+   release 0.4 / smoke 0.4-smoke, plus the quoted-caller regression
    and the no-defines default, and the expanded [Setup]/[Code] lines
    are checked for stray quotes and exact expected values.
 
@@ -253,15 +253,15 @@ def expand(cli_defines, label):
 HASH = "0123456789abcdef" * 4
 SCENARIOS = [
     # label, cli defines, version, suffix, hash-in-code (None = not in Lite code path check)
-    ("lite-release", {"MyAppVersion": "0.3", "VstoSha256": HASH}, "0.3", "-Lite", HASH),
-    ("lite-smoke", {"MyAppVersion": "0.3-smoke", "VstoSha256": HASH}, "0.3-smoke", "-Lite", HASH),
-    ("offline-release", {"MyAppVersion": "0.3", "OfflineBundle": None}, "0.3", "-Offline", None),
-    ("offline-smoke", {"MyAppVersion": "0.3-smoke", "OfflineBundle": None}, "0.3-smoke", "-Offline", None),
-    ("default-no-defines", {}, "0.3", "-Lite", ""),
+    ("lite-release", {"MyAppVersion": "0.4", "VstoSha256": HASH}, "0.4", "-Lite", HASH),
+    ("lite-smoke", {"MyAppVersion": "0.4-smoke", "VstoSha256": HASH}, "0.4-smoke", "-Lite", HASH),
+    ("offline-release", {"MyAppVersion": "0.4", "OfflineBundle": None}, "0.4", "-Offline", None),
+    ("offline-smoke", {"MyAppVersion": "0.4-smoke", "OfflineBundle": None}, "0.4-smoke", "-Offline", None),
+    ("default-no-defines", {}, "0.4", "-Lite", ""),
     # Regression: a caller that quotes the /D values anyway. The quote
     # characters become part of the raw value; *Text must strip them.
-    ("lite-quoted-caller", {"MyAppVersion": "'0.3-smoke'", "VstoSha256": "'" + HASH + "'"},
-     "0.3-smoke", "-Lite", HASH),
+    ("lite-quoted-caller", {"MyAppVersion": "'0.4-smoke'", "VstoSha256": "'" + HASH + "'"},
+     "0.4-smoke", "-Lite", HASH),
 ]
 
 
@@ -292,7 +292,7 @@ def check_scenario(label, cli, version, suffix, hash_in_code):
         if hash_in_code is not None and ("'%s'" % hash_in_code) not in text:
             fail("[%s] pinned VSTO hash not emitted bare inside its Pascal "
                  "string (expected '%s')" % (label, hash_in_code))
-        if "OMNIX-Setup-%s-Offline.exe" % version in text and version not in ("0.3",):
+        if "OMNIX-Setup-%s-Offline.exe" % version in text and version not in ("0.4",):
             pass  # error messages name the Offline file; expected
     else:
         if "ExtractTemporaryFile('vstor_redist.exe')" not in text:
@@ -533,7 +533,10 @@ ALLOWED_CONSTANTS = {"app", "tmp", "sys", "cmd", "localappdata",
 # the (x86) suffix is why the scan below matches [^}]+, not \w+.
 ALLOWED_ENV_CONSTANTS = {"userprofile", "username", "sessionname",
                          "commonprogramfiles", "commonprogramfiles(x86)",
-                         "temp", "tmp"}
+                         "temp", "tmp",
+                         # Runtime OmnixDataPaths env fallback trees:
+                         # uninstall sweeps/probes them explicitly.
+                         "localappdata", "appdata"}
 # Registry hives Inno accepts in {reg:HIVE\Subkey,Value|Default}.
 REG_HIVES = {"hkcr", "hkcu", "hklm", "hku", "hkcc", "hka"}
 # Defined-but-unused [CustomMessages], grandfathered with reasons.
@@ -1315,6 +1318,20 @@ def check_uninstall_completeness():
         "RemoveTreeWithRetry(ExpandConstant('{localappdata}') + '\\OMNIX')",
         "RemoveTreeWithRetry(TempDir + '\\OMNIX')",
         "RemoveTreeWithRetry(TmpDir + '\\OMNIX')",
+        # Environment-fallback AppData trees (runtime resolves
+        # LOCALAPPDATA/APPDATA when the special folder is empty):
+        # swept and probed, or DPAPI settings survive uninstall.
+        "EnvDir := ExpandConstant('{%LOCALAPPDATA}');",
+        "EnvDir := ExpandConstant('{%APPDATA}');",
+        "LOCALAPPDATA-environment OMNIX remains",
+        "APPDATA-environment OMNIX remains",
+        # Apostrophe-safe PowerShell interpolation + shortcut
+        # sweep failure is residue, never silent.
+        "function PsSingleQuoted",
+        "PsSingleQuoted(ExpandConstant('{app}'))",
+        "PsSingleQuoted(ExpandConstant('{userdesktop}'))",
+        "Desktop/Start Menu shortcut sweep exit=",
+        "$appPrefix",
         # registry / task / certificate / deployment removal
         "RemoveMaintenanceTask();",
         "RemoveDevCertificate();",
@@ -1344,7 +1361,7 @@ def check_uninstall_completeness():
             fail("uninstall completeness: %r appears %d time(s), need "
                  "declaration + call(s) >= %d"
                  % (needle, text.count(needle), minimum))
-    # Version is always exactly two numbers (v0.3, never v0.3.0), in the
+    # Version is always exactly two numbers (v0.4, never v0.4.0), in the
     # installer default and the build.bat caller alike.
     version_re = re.compile(r"^\d+\.\d+(-smoke)?$")
     for where, pattern in [
@@ -1357,7 +1374,7 @@ def check_uninstall_completeness():
                 encoding="utf-8", errors="replace")):
             if not version_re.match(value):
                 fail("%s: version %r is not exactly two numbers "
-                     "(v0.3 form, optional -smoke)" % (where, value))
+                     "(v0.4 form, optional -smoke)" % (where, value))
 
 
 def check_unused_custom_messages():
@@ -1406,7 +1423,22 @@ def check_english_only_installer():
         fail("english-only control: Arabic-script ban missed Persian")
     if ARABIC_SCRIPT.search("OMNIX Setup will exit."):
         fail("english-only control: Arabic-script ban flags English")
-    for path in (INSTALLER, RUNTIME):
+    # The installer surface is more than the .iss files: the
+    # staged payload helpers run on the user's machine during
+    # install/uninstall and install.ps1 is the one-line entry
+    # point, so Persian/Arabic copy must not return there either.
+    staged = [ROOT / "install.ps1"] + [
+        ROOT / "build" / name for name in (
+            "install-vsto-trust.ps1",
+            "office-registration-maintenance.ps1",
+            "install-maintenance-task.ps1",
+            "remove-dev-cert.ps1",
+            "post-install-verify.ps1")]
+    for path in (INSTALLER, RUNTIME) + tuple(staged):
+        if not path.exists():
+            fail("english-only: installer surface file missing: %s"
+                 % path)
+            continue
         for lineno, line in enumerate(
                 path.read_text(encoding="utf-8-sig").splitlines(), 1):
             if ARABIC_SCRIPT.search(line):
@@ -1458,7 +1490,7 @@ def main():
         for problem in FAILURES:
             print(" -", problem)
         return 1
-    print("OK: installer.iss ISPP expansion (Lite/Offline x 0.3/0.3-smoke, "
+    print("OK: installer.iss ISPP expansion (Lite/Offline x 0.4/0.4-smoke, "
           "quoted-caller, defaults) + Pascal Script signature/type shape "
           "+ Delphi-construct ban (raise/Exception/...; negative and "
           "positive controls) + prefixed constants ({code:}/{%ENV}/"

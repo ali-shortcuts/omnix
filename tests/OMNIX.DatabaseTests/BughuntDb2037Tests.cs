@@ -77,25 +77,21 @@ internal static class BughuntDb2037Tests
             "{\"key\":\"kind\",\"label\":\"Kind\",\"type\":\"choice\",\"required\":true,\"choices\":[\"cash\",\"credit\"]}," +
             "{\"key\":\"note\",\"label\":\"Note\",\"type\":\"text\"}," +
             "{\"key\":\"amount\",\"label\":\"Amount (AFN)\",\"type\":\"money\"}]," +
-            "\"rows\":[{\"name\":\"Ahmad\",\"kind\":\"cash\",\"amount\":100}]}]}");
+            "\"rows\":[{\"name\":\"Ahmad\",\"kind\":\"cash\",\"amount\":100},{\"amount\":50}]}]}");
         if (spec == null) return;
         var plan = DatabaseCompiler.Compile(spec);
 
-        Func<string, JObject> stageArgs = id =>
-        {
-            var stage = plan.Stages.FirstOrDefault(s => s.Id == id);
-            return stage == null ? null
-                : stage.Args["args"] as JObject;
-        };
-        var nameVal = stageArgs("db-validate-sales-name");
+        Func<string, JObject> stageArgs = field =>
+            StageLookup.ValidationItem(plan, spec, "sales", field);
+        var nameVal = stageArgs("name");
         Check(nameVal != null && nameVal["ignoreBlank"] != null &&
               !(bool)nameVal["ignoreBlank"],
             "db2037 required text validation ignoreBlank=false");
-        var kindVal = stageArgs("db-validate-sales-kind");
+        var kindVal = stageArgs("kind");
         Check(kindVal != null && kindVal["ignoreBlank"] != null &&
               !(bool)kindVal["ignoreBlank"],
             "db2037 required choice validation ignoreBlank=false");
-        var amountVal = stageArgs("db-validate-sales-amount");
+        var amountVal = stageArgs("amount");
         Check(amountVal != null && amountVal["ignoreBlank"] != null &&
               (bool)amountVal["ignoreBlank"],
             "db2037 optional money validation ignoreBlank=true");
@@ -110,8 +106,8 @@ internal static class BughuntDb2037Tests
             string formula = (string)args["formula"];
             Check((string)reqName.Args["capability"] ==
                       "conditional.formula" &&
-                  (string)args["address"] == "B5:B204" &&
-                  formula.StartsWith("=AND(IFERROR(TRIM($B5") &&
+                  (string)args["address"] == "B5:C204" &&
+                  formula.StartsWith("=AND(IFERROR(TRIM(B5") &&
                   formula.Contains("$C5") && formula.Contains("$E5") &&
                   !formula.Contains("$B$5"),
                 "db2037 highlight rule: started-row, relative row: " +
@@ -119,10 +115,13 @@ internal static class BughuntDb2037Tests
             Check((string)args["fillColor"] == DesignSystem.DangerFill,
                 "db2037 highlight uses danger fill");
         }
-        Check(plan.Stages.Any(s => s.Id == "db-req-sales-kind"),
+        Check(StageLookup.RequiredHighlightCovers(plan, spec,
+                  "sales", "kind"),
             "db2037 required choice highlight stage exists");
-        Check(!plan.Stages.Any(s => s.Id == "db-req-sales-note") &&
-              !plan.Stages.Any(s => s.Id == "db-req-sales-amount"),
+        Check(!StageLookup.RequiredHighlightCovers(plan, spec,
+                  "sales", "note") &&
+              !StageLookup.RequiredHighlightCovers(plan, spec,
+                  "sales", "amount"),
             "db2037 optional fields get no highlight stage");
 
         var summary = plan.Stages.FirstOrDefault(
@@ -131,11 +130,12 @@ internal static class BughuntDb2037Tests
         if (summary != null)
         {
             string json = summary.Args.ToString();
-            Check(json.Contains("Incomplete rows (blank required)"),
-                "db2037 summary has incomplete-rows counter");
-            Check(json.Contains("SUMPRODUCT") &&
-                  json.Contains("TRIM('Sales'!$B$5:$B$204"),
-                "db2037 counter formula over required column");
+            // Ali 2026-12-31: incomplete/zero filler rows are not
+            // dashboard rows.
+            Check(!json.Contains("Incomplete rows"),
+                "db2037 summary has no incomplete-rows filler");
+            Check(json.Contains("\"nav\""),
+                "db2037 summary design carries top nav tabs");
         }
 
         // Lone required column: no other typed field, so no highlight
@@ -165,15 +165,15 @@ internal static class BughuntDb2037Tests
             "\"key\":\"sales\",\"sheet\":\"فروش\",\"title\":\"فروش\",\"fields\":[" +
             "{\"key\":\"name\",\"label\":\"نام مشتری\",\"type\":\"text\",\"required\":true}," +
             "{\"key\":\"amount\",\"label\":\"مبلغ\",\"type\":\"money\"}]," +
-            "\"rows\":[{\"name\":\"احمد\",\"amount\":100}]}]}");
+            "\"rows\":[{\"name\":\"احمد\",\"amount\":100},{\"amount\":50}]}]}");
         if (fa != null)
         {
             var faPlan = DatabaseCompiler.Compile(fa);
             var faSummary = faPlan.Stages.FirstOrDefault(
                 s => s.Id == "db-summary");
             Check(faSummary != null &&
-                  faSummary.Args.ToString().Contains("ردیف ناقص"),
-                "db2037 Persian counter label");
+                  !faSummary.Args.ToString().Contains("ردیف ناقص"),
+                "db2037 Persian summary has no incomplete filler");
             var faReq = faPlan.Stages.FirstOrDefault(
                 s => s.Id == "db-req-sales-name");
             Check(faReq != null &&

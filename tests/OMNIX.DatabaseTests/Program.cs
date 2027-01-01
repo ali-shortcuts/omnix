@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using Newtonsoft.Json.Linq;
 using OMNIX.Core.Agent;
 using OMNIX.Core.Agent.Database;
@@ -95,12 +96,17 @@ internal static class Program
     // explicit shard slots, without renumbering any other
     // group. Full suite (shardCount 1) runs every part; each
     // part runs exactly once for any shard count. Slots avoid
-    // shards 4/5: measured locally they already carry the
-    // training-heavy groups (shard 4 ~23 min on 1.5 shared
-    // CPUs vs 1.5-4 min for the others), so the light shards
-    // 6/7 take two cap10x slices each instead.
+    // the training-heavy groups (Trainer/TrainingModes/Max are
+    // groups 139/140/141: shards 3/4/5 of 8, 11/12/13 of 16 --
+    // shard 4 measured ~23 min on 1.5 shared CPUs vs 1.5-4 min
+    // for the others). At 16 shards (CI) every slice gets its
+    // own shard. Head slice (part 0, parses the full corpus)
+    // sits on lightest shard 10, part 1 on light shard 14;
+    // heavy shards 2/3 and training 11/12/13 carry no cap
+    // slice. ToolCallLane/Fuzz group 373 -> shard 5, off the
+    // TrainingModes shard 12.
     private static readonly int[] CapPartShard =
-        { 2, 3, 6, 7, 0, 1, 6, 7 };
+        { 10, 14, 6, 7, 0, 1, 8, 9 };
 
     private static bool InShardPart(int part)
     {
@@ -110,11 +116,129 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        // Unbuffered stdout: PASS/FAIL lines used to sit in the
+        // pipe buffer for minutes, so a timed-out shard's log
+        // ended thousands of checks before the test that
+        // actually stalled (shard 4/16 appeared stuck in
+        // SkillEval while it was in BughuntNet2207Tests).
+        Console.SetOut(new StreamWriter(
+            Console.OpenStandardOutput(), new UTF8Encoding(false))
+            { AutoFlush = true });
+        // Isolate the monitor/log root per test process. Tests
+        // that do not set OverrideLogsDir (and every test after
+        // one resets it to null) otherwise record into the real
+        // shared user logs dir: locally a 20 MB omnix-bugs.json
+        // contended by every parallel lane under the monitor's
+        // cross-process mutex, each synchronous error persist
+        // re-summarizing/re-sealing/rewriting the whole document
+        // (shard 4/16 timeout). OMNIX_TEST_LOGS_DIR pins the
+        // folder when a run's bug file must be inspected.
+        string harnessLogs =
+            Environment.GetEnvironmentVariable("OMNIX_TEST_LOGS_DIR");
+        if (string.IsNullOrEmpty(harnessLogs))
+            harnessLogs = Path.Combine(Path.GetTempPath(),
+                "omnix-tests-" + Guid.NewGuid().ToString("N"),
+                "logs");
+        Directory.CreateDirectory(harnessLogs);
+        BugMonitor.DefaultLogsDirForTests = harnessLogs;
         // Subset filters: `modes` = corpus/training, `monitor` =
         // monitor tests. No args = full suite (CI).
         // Targeted runs: OMNIX_TEST_FILTER=db0007 runs only that lane's
         // regressions (full suite is long; bug-hunt cycles run targeted).
         string filter = Environment.GetEnvironmentVariable("OMNIX_TEST_FILTER");
+        if (filter == "cycle13")
+        {
+            Cycle13ToolTests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "cycle13word")
+        {
+            Cycle13WordPptTests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "cycle12" || filter == "cycle12word")
+        {
+            if (filter == "cycle12") Cycle12ToolTests.Run((ok, name) => Check(ok, name));
+            else Cycle12WordPptTests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "cycle11")
+        {
+            Cycle11ToolTests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "cycle10")
+        {
+            Cycle10ToolTests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "cycle9")
+        {
+            Cycle9ToolTests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "cycle8")
+        {
+            Cycle8ToolTests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "cycle7")
+        {
+            Cycle7ToolTests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "toolcall")
+        {
+            ToolCallLaneTests.Run((ok, name) => Check(ok, name));
+            ToolCallFuzzTests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "toollane")
+        {
+            ToolLaneTests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "batchlane")
+        {
+            BatchLaneTests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "stagelane")
+        {
+            StageLaneTests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "uxlane")
+        {
+            UxLaneTests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "speedlane")
+        {
+            SpeedLaneTests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "misc")
+        {
+            LongPromptTests.Run((ok, name) => Check(ok, name));
+            DocsVersionTests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
         if (filter == "v03lanec")
         {
             V03LaneCTests.Run((ok, name) => Check(ok, name));
@@ -139,6 +263,18 @@ internal static class Program
         if (filter == "monitor-laned")
         {
             MonitorCompletenessTests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "retrieval")
+        {
+            RetrievalQualityLaneTests.Run((ok, name, detail) => Check(ok, name, detail));
+            Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (filter == "monitor-retrieval")
+        {
+            MonitorRetrievalLaneTests.Run((ok, name, detail) => Check(ok, name, detail));
             Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
             return _failed == 0 ? 0 : 1;
         }
@@ -2416,6 +2552,28 @@ internal static class Program
                 _failed + " failed ==");
             return _failed == 0 ? 0 : 1;
         }
+        if (args.Length > 0 && args[0] == "corpusgolden")
+        {
+            // Corpus-count/golden pins only (held-out split +
+            // perceptron/Naive Bayes goldens): re-baselining after
+            // a corpus record lands must not need the full suite.
+            BughuntUi0007d27Tests.Run((ok, name) => Check(ok, name));
+            BughuntUi1137Dec25Tests.Run((ok, name) => Check(ok, name));
+            BughuntUi1237Dec25Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "cap10x")
+        {
+            var stage = System.Diagnostics.Stopwatch.StartNew();
+            Capability10xTests.Run((ok, name) => Check(ok, name), Eq);
+            Console.WriteLine("stage-time cap10x=" +
+                stage.Elapsed.TotalSeconds.ToString("0.0") + "s");
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Length > 0 && args[0] == "net1107")
         {
             BughuntNet1107Tests.Run((ok, name) => Check(ok, name));
@@ -4307,6 +4465,8 @@ internal static class Program
         if (InShard(66)) { Round3HostTests.Run(Check, Eq); }
         if (InShard(67)) { BugMonitorTests.Run((ok, name) => Check(ok, name), Eq); }
         if (InShard(67)) { MonitorCompletenessTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(67)) { MonitorRetrievalLaneTests.Run((ok, name, detail) => Check(ok, name, detail)); }
+        if (InShard(67)) { RetrievalQualityLaneTests.Run((ok, name, detail) => Check(ok, name, detail)); }
         if (InShard(68)) { BugMonitorAuditTests.Run((ok, name) => Check(ok, name)); }
         if (InShard(69)) { MonitorCoverageTests.Run((ok, name) => Check(ok, name)); }
         if (InShard(70)) { MonitorGapsTests.Run((ok, name) => Check(ok, name)); }
@@ -4377,7 +4537,7 @@ internal static class Program
         if (InShard(135)) { DatabaseRescueTests.Run((ok, name) => Check(ok, name)); }
         if (InShard(136)) { ModelSelfAccessTests.Run((ok, name) => Check(ok, name)); }
         if (InShard(137)) { RequestPhaseTests.Run((ok, name) => Check(ok, name)); }
-        // cap10x is 58,967 checks in one group; split into 8
+        // cap10x is 63,363 checks in one group; split into 8
         // slices (see Capability10xTests.RunPart and
         // CapPartShard) so no shard carries ~73% of the suite.
         for (int capPart = 0; capPart < 8; capPart++)
@@ -4621,7 +4781,7 @@ internal static class Program
         if (InShard(370)) { BughuntMon0337d27Tests.Run((ok, name) => Check(ok, name)); }
         if (InShard(371)) { BughuntMon0407d27Tests.Run((ok, name) => Check(ok, name)); }
         if (InShard(372)) { BughuntMon0437d27Tests.Run((ok, name) => Check(ok, name)); }
-        if (InShard(373)) { BughuntMon0507d27Tests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(396)) { BughuntMon0507d27Tests.Run((ok, name) => Check(ok, name)); }
         if (InShard(374)) { BughuntMon0537d27Tests.Run((ok, name) => Check(ok, name)); }
         if (InShard(375)) { BughuntMon0607d27Tests.Run((ok, name) => Check(ok, name)); }
         if (InShard(376)) { BughuntMon0637d27Tests.Run((ok, name) => Check(ok, name)); }
@@ -4637,6 +4797,28 @@ internal static class Program
         if (InShard(386)) { BughuntMon0237Tests.Run((ok, name) => Check(ok, name)); }
         if (InShard(387)) { VerifyRootCauseTests.Run(Check, Eq); }
         if (InShard(387)) { V03LaneCTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(392)) { ToolLaneTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(393)) { BatchLaneTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(394)) { UxLaneTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(395)) { LongPromptTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(373)) { ToolCallLaneTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(373)) { ToolCallFuzzTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(397)) { Cycle6LaneTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(398)) { Cycle7PromptTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(399)) { Cycle7WordTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(400)) { Cycle7ToolTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(401)) { Cycle8ToolTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(402)) { Cycle8WordPptTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(403)) { Cycle9ToolTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(404)) { Cycle9WordPptTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(405)) { Cycle10ToolTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(406)) { Cycle10WordPptTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(407)) { Cycle11ToolTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(408)) { Cycle11WordPptTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(409)) { Cycle12ToolTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(410)) { Cycle12WordPptTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(411)) { Cycle13ToolTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(412)) { Cycle13WordPptTests.Run((ok, name) => Check(ok, name)); }
         Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
         return _failed == 0 ? 0 : 1;
     }
@@ -4727,8 +4909,12 @@ internal static class Program
         // Province drop-down must reference the lists sheet, not an over-long inline list.
         var provinceValidation = schoolPlan.Stages.FirstOrDefault(s =>
             s.Tool == "execute_office_capability" &&
-            (string)s.Args["capability"] == "validation.list" &&
-            ((string)s.Args["args"]["source"] ?? "").Contains("فهرست‌ها"));
+            ((string)s.Args["capability"] == "validation.list" &&
+             ((string)s.Args["args"]["source"] ?? "").Contains("فهرست‌ها") ||
+             (string)s.Args["capability"] == "validation.batch" &&
+             s.Args["args"]["items"] is JArray items &&
+             items.OfType<JObject>().Any(it =>
+                 ((string)it["source"] ?? "").Contains("فهرست‌ها"))));
         Check(provinceValidation != null, "school: provinces validation via reference sheet");
         Check(schoolPlan.Sheets[0] == "فهرست‌ها", "school: lists sheet first");
         // Summary totals are code-computed SUM over capacity range.
@@ -4796,8 +4982,8 @@ internal static class Program
                 "custom: current-fee helper exact", feeFormula);
             Check(FormulaAt(create, 0, 4) == null,
                 "custom: snapshot fee stored, not a formula");
-            var lookupValidation = plan.Stages.FirstOrDefault(s => s.Id == "db-validate-students-class");
-            Eq("='صنف‌ها'!$B$5:$B$204", (string)lookupValidation.Args["args"]["source"],
+            var lookupValidation = StageLookup.ValidationItem(plan, spec, "students", "class");
+            Eq("='صنف‌ها'!$B$5:$B$204", (string)lookupValidation["source"],
                 "custom: lookup validation source exact");
             var summary = Stage(plan, "db-summary");
             Check(summary.Args.ToString().Contains("=SUM('شاگردان'!$G$5:$G$204)"),
@@ -4834,7 +5020,12 @@ internal static class Program
         {
             var plan = DatabaseCompiler.Compile(minSpec);
             Check(plan.Stages.Any(s => s.Id == "db-create-items"), "minimal: create stage");
-            Check(plan.Stages.Any(s => s.Id == "db-freeze-items"), "minimal: freeze stage");
+            Check(plan.Stages.Any(s =>
+                    s.Id.StartsWith("db-freeze-") &&
+                    ((JArray)s.Args["args"]["items"])
+                        .OfType<JObject>().Any(item =>
+                            (string)item["sheet"] == "اقلام")),
+                "minimal: freeze batch item");
         }
     }
 
@@ -5187,20 +5378,20 @@ internal static class Program
                 vector.ComputeChecksum(), "learning: pack checksum vector matches Python");
 
             var bundled = KnowledgePack.BundledPack();
-            Eq("1.2.0", bundled.Version, "learning: bundled pack version");
-            Eq(13, bundled.Recipes.Count, "learning: bundled pack has 13 template seed recipes");
+            Eq("1.3.0", bundled.Version, "learning: bundled pack version");
+            Eq(78, bundled.Recipes.Count, "learning: bundled pack has 13 template + 65 catalogue seed recipes");
             Check(DatabaseTemplates.Names.All(n => bundled.Recipes.Any(r => r.Template == n)),
                 "learning: bundled seeds cover all templates");
             Check(bundled.VerifyChecksum(), "learning: bundled pack checksum verifies");
             // Same content as knowledge/knowledge-pack.json generated by Python.
-            Eq("8691bd9710f332956dbfd1a135f4e80d7c53ae419a04374f10a37c51b7a73afa",
+            Eq("c5978a5167aa9c9802909bae4353ccecf38f62c912886a47e545fb7021380e72",
                 bundled.Checksum, "learning: bundled pack matches repo knowledge-pack.json");
             Eq("300", bundled.TemplateDefaults["attendance_payroll.capacity"],
                 "learning: bundled template defaults");
 
             // Tamper detection.
             string tampered = bundled.Serialize().Replace(
-                "\"version\": \"1.2.0\"", "\"version\": \"9.9.9\"");
+                "\"version\": \"1.3.0\"", "\"version\": \"9.9.9\"");
             var tamperedPack = KnowledgePack.Parse(tampered);
             Check(tamperedPack != null && !tamperedPack.VerifyChecksum(),
                 "learning: tampered pack fails checksum");
@@ -5217,7 +5408,7 @@ internal static class Program
             // Merge: union by hash, counts max (idempotent), newer remote defaults win,
             // inputs unmutated, checksum re-stamped.
             var remote = bundled.Clone();
-            remote.Version = "1.3.0";
+            remote.Version = "1.4.0";
             remote.GeneratedUtc = "2026-12-20T00:00:00Z";
             remote.TemplateDefaults["default.capacity"] = "250";
             remote.Recipes.First(r => r.Template == "school").SuccessCount = 3;
@@ -5225,14 +5416,14 @@ internal static class Program
                 "1.3.0", "2026-12-20T00:00:00Z"));
             remote.StampChecksum();
             var merged = KnowledgePack.Merge(bundled, remote);
-            Eq("1.3.0", merged.Version, "learning: merge takes newer version");
-            Eq(14, merged.Recipes.Count, "learning: merge unions recipes by hash");
+            Eq("1.4.0", merged.Version, "learning: merge takes newer version");
+            Eq(79, merged.Recipes.Count, "learning: merge unions recipes by hash");
             Eq(3, merged.Recipes.First(r => r.Template == "school").SuccessCount,
                 "learning: merge takes max counts (cumulative snapshot, no double-count)");
             Eq("250", merged.TemplateDefaults["default.capacity"],
                 "learning: newer remote default wins");
             Check(merged.VerifyChecksum(), "learning: merged pack checksum verifies");
-            Eq("1.2.0", bundled.Version, "learning: merge does not mutate local input");
+            Eq("1.3.0", bundled.Version, "learning: merge does not mutate local input");
             Eq(1, bundled.Recipes.First(r => r.Template == "school").SuccessCount,
                 "learning: merge does not mutate local recipes");
 
@@ -5242,7 +5433,7 @@ internal static class Program
             older.TemplateDefaults["default.capacity"] = "999";
             older.StampChecksum();
             var notDowngraded = KnowledgePack.Merge(bundled, older);
-            Eq("1.2.0", notDowngraded.Version, "learning: merge never downgrades version");
+            Eq("1.3.0", notDowngraded.Version, "learning: merge never downgrades version");
             Eq("200", notDowngraded.TemplateDefaults["default.capacity"],
                 "learning: older remote default does not win");
 
@@ -5251,7 +5442,7 @@ internal static class Program
             string error;
             Check(KnowledgePack.TryUpdate("https://example.invalid/pack.json", bundled,
                     url => remote.Serialize(), out updated, out error) &&
-                  updated.Version == "1.3.0" && error == null,
+                  updated.Version == "1.4.0" && error == null,
                 "learning: mocked fetch updates pack", error);
             Check(!KnowledgePack.TryUpdate("https://example.invalid/pack.json", bundled,
                     url => { throw new InvalidOperationException("no network"); },
@@ -5277,20 +5468,20 @@ internal static class Program
             svcStore.Load();
             svcStore.Record(MakeSpec("items"), null, true, 0, 5, "1.0.0");
             var service = new LearningService(packPath, recipesPath);
-            Eq("1.2.0", service.LoadCurrentPack().Version,
+            Eq("1.3.0", service.LoadCurrentPack().Version,
                 "learning: service falls back to bundled pack");
             Eq(1, service.RecipeCount, "learning: service counts local recipes");
             string svcVersion;
             Eq(KnowledgeUpdateStatus.Updated,
                 service.UpdatePack(url => remote.Serialize(), out svcVersion),
                 "learning: service update applies newer pack");
-            Eq("1.3", svcVersion, "learning: service reports two-number display version");
-            Eq("1.3.0", new LearningService(packPath, recipesPath).LoadCurrentPack().Version,
+            Eq("1.4", svcVersion, "learning: service reports two-number display version");
+            Eq("1.4.0", new LearningService(packPath, recipesPath).LoadCurrentPack().Version,
                 "learning: fetched pack persists across restarts");
             Eq(KnowledgeUpdateStatus.UpToDate,
                 service.UpdatePack(url => bundled.Serialize(), out svcVersion),
                 "learning: service never downgrades to older pack");
-            Eq("1.3.0", service.LoadCurrentPack().Version,
+            Eq("1.4.0", service.LoadCurrentPack().Version,
                 "learning: persisted pack unchanged after older fetch");
             Eq(KnowledgeUpdateStatus.Offline,
                 service.UpdatePack(url => { throw new InvalidOperationException("no network"); },
@@ -5300,7 +5491,7 @@ internal static class Program
                 service.UpdatePack(url => tampered, out svcVersion),
                 "learning: service rejects tampered pack");
             File.WriteAllText(packPath, tampered);
-            Eq("1.2.0", service.LoadCurrentPack().Version,
+            Eq("1.3.0", service.LoadCurrentPack().Version,
                 "learning: tampered saved pack falls back to bundled");
             string shareUrl = service.ShareLatestRecipeUrl();
             Check(shareUrl != null && shareUrl.StartsWith(

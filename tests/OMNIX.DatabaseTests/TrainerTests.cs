@@ -10,7 +10,7 @@ internal static class TrainerTests
     public static void Run(Action<bool,string> check, Action<object,object,string> eq)
     {
         var rows=KnowledgeCorpus.Snapshot();
-        eq(19557,rows.Count,"trainer: collector 17706 + existing 1851 embedded");
+        eq(21022,rows.Count,"trainer: collector 17706 + existing 1852 + catalogue 1464 embedded");
         // Office common-API regression: 1685 collector 'Office' records
         // embed host='any' (CanonicalHost rejects 'Office') and load;
         // host-filtered search from any host still surfaces them.
@@ -51,14 +51,14 @@ internal static class TrainerTests
         // non-regenerated kind and asserted kept==617; with
         // collector rows present it crashed after rewriting
         // 160 SKILL.md, and a naive assert fix would have
-        // overwritten the corpus with 1,851 rows, destroying
+        // overwritten the corpus with 1,852 rows, destroying
         // 17,706 collector records. Pin the preservation.
         eq(17706,rows.Count(r=>r["cycle"]!=null),
             "trainer: collector cycle rows 17706 preserved");
-        eq(1851,rows.Count(r=>r["cycle"]==null),
-            "trainer: base rows 1851");
-        check(rows.Take(1851).All(r=>r["cycle"]==null)&&
-            rows.Skip(1851).All(r=>r["cycle"]!=null),
+        eq(3316,rows.Count(r=>r["cycle"]==null),
+            "trainer: base+catalogue rows 3316");
+        check(rows.Take(3316).All(r=>r["cycle"]==null)&&
+            rows.Skip(3316).All(r=>r["cycle"]!=null),
             "trainer: base rows first, collector rows after");
         string root=FindRoot();
         string gen=File.ReadAllText(Path.Combine(root,
@@ -69,8 +69,8 @@ internal static class TrainerTests
             StringComparison.Ordinal);
         check(cycleAt>=0&&kindAt>cycleAt,
             "trainer: generator diverts collector rows before kind check");
-        check(gen.Contains("return rows + collector"),
-            "trainer: generator returns base + collector rows");
+        check(gen.Contains("return rows + catalogue + collector"),
+            "trainer: generator returns base + catalogue + collector rows");
         string main=gen.Substring(gen.IndexOf("def main():",
             StringComparison.Ordinal));
         check(main.IndexOf("build_corpus(skill_ids)",
@@ -82,7 +82,7 @@ internal static class TrainerTests
         string training=File.ReadAllText(Path.Combine(root,
             "src/OMNIX.Core/Agent/TrainingModes.cs"));
         check(training.Contains("FeatureCache.Count < 120000"),
-            "trainer: feature cache cap covers 19557-record corpus");
+            "trainer: feature cache cap covers 21022-record corpus");
         string attrs=File.ReadAllText(Path.Combine(root,
             ".gitattributes"));
         check(attrs.Contains("*.jsonl text eol=lf"),

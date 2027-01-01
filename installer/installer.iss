@@ -18,7 +18,7 @@
 
 #define MyAppName "OMNIX"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.3"
+  #define MyAppVersion "0.4"
 #endif
 #define MyAppPublisher "Mr Ali"
 
@@ -31,13 +31,13 @@
 ;           Bundles payload\vstor_redist.exe; needs no network at install.
 ; CI pins the expected SHA-256 of the Microsoft download with
 ; /DVstoSha256=<hex> (computed from its signature-verified copy), and
-; passes the version the same bare way (/DMyAppVersion=0.3-smoke).
+; passes the version the same bare way (define value unquoted).
 ; An ISCC /D<name>=<value> value is stored as a RAW string, not parsed
 ; as an ISPP expression (ISPP ParseDefinition: MakeStr(Value, V)), so
-; it must NOT be quoted: /DMyAppVersion='0.3-smoke' makes the quote
+; it must NOT be quoted: a quoted define value makes the quote
 ; characters part of the value, and every {#...} emission then carries
 ; them literally -- in [Code] the appVersion line expanded to
-; '... "v'0.2-smoke",' and Pascal Script aborted ("comma expected",
+; a malformed version string and Pascal Script aborted ("comma expected",
 ; PR209 windows-smoke lines 175, then 187 after a Copy()-based
 ; normalization that could not help because the quotes are content,
 ; not syntax). When the hash define is empty, the downloaded file is
@@ -759,6 +759,20 @@ begin
     Result := SuppressibleMsgBox(Text, Typ, Buttons, Default);
 end;
 
+{ Escape a value for a single-quoted PowerShell string literal:
+  double every single quote. Paths interpolated raw broke (or
+  worse, re-parsed) when the install folder, Desktop or Start
+  Menu group contained an apostrophe -- e.g. a profile under
+  C:\Users\O'Brien -- and the helper then never ran. }
+function PsSingleQuoted(const S: String): String;
+var
+  Escaped: String;
+begin
+  Escaped := S;
+  StringChangeEx(Escaped, '''', '''''', True);
+  Result := Escaped;
+end;
+
 { Bounded wait for EVERY external tool Setup launches: Inno's
   A raw unbounded wait alone let a hung tool hang Setup forever
   with no exit code and no diagnostic -- a wedged Task Scheduler
@@ -966,8 +980,8 @@ begin
   end;
 end;
 
-{ Numeric dotted-version compare for the downgrade gate: '0.2' and
-  '0.2-smoke' are the same version, '0.10' is newer than '0.2'.
+{ Numeric dotted-version compare for the downgrade gate: a smoke
+  suffix is the same version, and ten is newer than two.
   Non-numeric suffixes carry no ordering and are ignored. }
 function VersionPart(const S: String; const Part: Integer): Integer;
 var
@@ -5313,10 +5327,10 @@ begin
     if FileExists(ExpandConstant('{app}') + '\payload-manifest.txt') then
     begin
       if not RunSetupPowerShell('-NoProfile -NonInteractive -Command "$keep = @(Get-Content -LiteralPath ''' +
-        ExpandConstant('{app}') + '\payload-manifest.txt''); if ($keep.Count -lt 12 -or $keep -notcontains ''OMNIX.Core.dll'' -or $keep -notcontains ''OMNIX-payload-manifest.txt'' -or -not ($keep -contains ''OMNIX.Excel.dll'' -or $keep -contains ''OMNIX.Word.dll'' -or $keep -contains ''OMNIX.PowerPoint.dll'' -or $keep -contains ''OMNIX.Excel.vsto'' -or $keep -contains ''OMNIX.Word.vsto'' -or $keep -contains ''OMNIX.PowerPoint.vsto'')) { Write-Output ''STALE_PAYLOAD_SWEEP_WITHHELD: payload manifest identity check failed''; exit 0 }; Get-ChildItem -LiteralPath ''' +
-        ExpandConstant('{app}') + ''' -File | Where-Object { $keep -notcontains $_.Name -and $_.Name -notlike ''unins*'' -and $_.Name -ne ''payload-manifest.txt'' -and $_.Name -notlike ''*.pending.txt*'' } | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force; Write-Output (''STALE_PAYLOAD_REMOVED: '' + $_.Name) }"',
-        ResultCode) then
-        InstallLog('WARNING: stale payload sweep helper did not run; stale files may remain.');
+        PsSingleQuoted(ExpandConstant('{app}')) + '\payload-manifest.txt''); if ($keep.Count -lt 12 -or $keep -notcontains ''OMNIX.Core.dll'' -or $keep -notcontains ''OMNIX-payload-manifest.txt'' -or -not ($keep -contains ''OMNIX.Excel.dll'' -or $keep -contains ''OMNIX.Word.dll'' -or $keep -contains ''OMNIX.PowerPoint.dll'' -or $keep -contains ''OMNIX.Excel.vsto'' -or $keep -contains ''OMNIX.Word.vsto'' -or $keep -contains ''OMNIX.PowerPoint.vsto'')) { Write-Output ''STALE_PAYLOAD_SWEEP_WITHHELD: payload manifest identity check failed''; exit 0 }; Get-ChildItem -LiteralPath ''' +
+        PsSingleQuoted(ExpandConstant('{app}')) + ''' -File | Where-Object { $keep -notcontains $_.Name -and $_.Name -notlike ''unins*'' -and $_.Name -ne ''payload-manifest.txt'' -and $_.Name -notlike ''*.pending.txt*'' } | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force; Write-Output (''STALE_PAYLOAD_REMOVED: '' + $_.Name) }"',
+        ResultCode) or (ResultCode <> 0) then
+        InstallLog('WARNING: stale payload sweep helper exit=' + IntToStr(ResultCode) + '; stale files may remain.');
     end;
 
     { Verify 21 = payload identity + registration shape proven,
@@ -6114,6 +6128,19 @@ begin
      PathEntryExists(ExpandConstant('{%USERPROFILE}') +
         '\AppData\Roaming\OMNIX') then
     Residue := Residue + '- fallback Roaming OMNIX remains' + #13#10;
+  { Environment-fallback trees (see the sweep): probe the
+    LOCALAPPDATA / APPDATA variable folders too, or a surviving
+    tree there passed as a clean uninstall. }
+  if (ExpandConstant('{%LOCALAPPDATA}') <> '') and
+     (CompareText(ExpandConstant('{%LOCALAPPDATA}') + '\OMNIX',
+        ExpandConstant('{localappdata}') + '\OMNIX') <> 0) and
+     PathEntryExists(ExpandConstant('{%LOCALAPPDATA}') + '\OMNIX') then
+    Residue := Residue + '- LOCALAPPDATA-environment OMNIX remains' + #13#10;
+  if (ExpandConstant('{%APPDATA}') <> '') and
+     (CompareText(ExpandConstant('{%APPDATA}') + '\OMNIX',
+        ExpandConstant('{userappdata}') + '\OMNIX') <> 0) and
+     PathEntryExists(ExpandConstant('{%APPDATA}') + '\OMNIX') then
+    Residue := Residue + '- APPDATA-environment OMNIX remains' + #13#10;
   if StartMenuShortcutRemains(ExpandConstant('{group}')) or
      StartMenuShortcutRemains(ExpandConstant('{userprograms}') + '\OMNIX') or
      StartMenuShortcutRemains(ExpandConstant('{commonprograms}') + '\OMNIX') then
@@ -6316,7 +6343,7 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   ResultCode: Integer;
-  TrustHelper, TmpDir, TempDir, ProfileDir: String;
+  TrustHelper, TmpDir, TempDir, ProfileDir, EnvDir: String;
   Residue: String;
 begin
   if CurUninstallStep = usUninstall then
@@ -6354,11 +6381,18 @@ begin
       the user made and the (possibly custom-named) Start Menu
       group. Only .lnk files whose target is under the install
       folder are removed; foreign shortcuts stay. }
-    RunSetupPowerShell('-NoProfile -NonInteractive -Command "$shell = New-Object -ComObject WScript.Shell; $app = ''' +
-      ExpandConstant('{app}') + '''; foreach ($dir in @(''' +
-      ExpandConstant('{userdesktop}') + ''', ''' +
-      ExpandConstant('{group}') + ''')) { if (Test-Path -LiteralPath $dir) { Get-ChildItem -LiteralPath $dir -Filter ''*.lnk'' -ErrorAction SilentlyContinue | ForEach-Object { try { $t = $shell.CreateShortcut($_.FullName).TargetPath; if ($t -and $t.StartsWith($app, [StringComparison]::OrdinalIgnoreCase)) { Remove-Item -LiteralPath $_.FullName -Force; Write-Output (''SHORTCUT_REMOVED: '' + $_.FullName) } } catch { } } } }"',
-      ResultCode);
+    { Paths ride PsSingleQuoted: an apostrophe in the profile,
+      Desktop or group path broke the command outright and the
+      shortcuts survived a "complete" uninstall. The target test
+      needs a separator boundary: a bare prefix match also
+      deleted shortcuts into a sibling folder such as
+      OMNIX-backup. A failed sweep is residue, never silent. }
+    if (not RunSetupPowerShell('-NoProfile -NonInteractive -Command "$shell = New-Object -ComObject WScript.Shell; $app = ''' +
+      PsSingleQuoted(ExpandConstant('{app}')) + '''; $appPrefix = $app.TrimEnd(''\'') + ''\''; foreach ($dir in @(''' +
+      PsSingleQuoted(ExpandConstant('{userdesktop}')) + ''', ''' +
+      PsSingleQuoted(ExpandConstant('{group}')) + ''')) { if (Test-Path -LiteralPath $dir) { Get-ChildItem -LiteralPath $dir -Filter ''*.lnk'' -ErrorAction SilentlyContinue | ForEach-Object { try { $t = $shell.CreateShortcut($_.FullName).TargetPath; if ($t -and ($t.Equals($app, [StringComparison]::OrdinalIgnoreCase) -or $t.StartsWith($appPrefix, [StringComparison]::OrdinalIgnoreCase))) { Remove-Item -LiteralPath $_.FullName -Force; Write-Output (''SHORTCUT_REMOVED: '' + $_.FullName) } } catch { } } } }"',
+      ResultCode)) or (ResultCode <> 0) then
+      UninstallWarn('UNINSTALL_WARNING: Desktop/Start Menu shortcut sweep exit=' + IntToStr(ResultCode) + '; OMNIX shortcuts may remain.');
     RemoveDevCertificate();
     { Fallback for a missing trust helper/manifest: sweep our VSTO
       inclusion entries directly (no-op when VSTOInstaller already
@@ -6502,6 +6536,43 @@ begin
         PathEntryExists(ProfileDir + '\AppData\Roaming\OMNIX')) then
       Residue := Residue + ProfileDir +
         '\AppData OMNIX (unsafe USERPROFILE base, not swept)' + #13#10;
+    { Environment-fallback data trees: the runtime
+      (OmnixDataPaths) resolves special folder, then the
+      LOCALAPPDATA / APPDATA environment variables, then
+      USERPROFILE. When the special folder is empty and the
+      variable points somewhere else (redirected profile), the
+      OMNIX tree lives under the variable's folder -- neither
+      the Inno constants nor the USERPROFILE fallback above
+      name it, so settings with DPAPI keys survived uninstall.
+      Sweep both variables when they differ, guarded like TEMP. }
+    EnvDir := ExpandConstant('{%LOCALAPPDATA}');
+    if (EnvDir <> '') and
+       (CompareText(EnvDir + '\OMNIX',
+          ExpandConstant('{localappdata}') + '\OMNIX') <> 0) then
+    begin
+      if SafeEnvSweepBase(EnvDir) then
+      begin
+        if not RemoveTreeWithRetry(EnvDir + '\OMNIX') then
+          Residue := Residue + EnvDir + '\OMNIX' + #13#10;
+      end
+      else if PathEntryExists(EnvDir + '\OMNIX') then
+        Residue := Residue + EnvDir +
+          '\OMNIX (unsafe LOCALAPPDATA base, not swept)' + #13#10;
+    end;
+    EnvDir := ExpandConstant('{%APPDATA}');
+    if (EnvDir <> '') and
+       (CompareText(EnvDir + '\OMNIX',
+          ExpandConstant('{userappdata}') + '\OMNIX') <> 0) then
+    begin
+      if SafeEnvSweepBase(EnvDir) then
+      begin
+        if not RemoveTreeWithRetry(EnvDir + '\OMNIX') then
+          Residue := Residue + EnvDir + '\OMNIX' + #13#10;
+      end
+      else if PathEntryExists(EnvDir + '\OMNIX') then
+        Residue := Residue + EnvDir +
+          '\OMNIX (unsafe APPDATA base, not swept)' + #13#10;
+    end;
     { LocalAppData last: InstallLog writes there, so nothing may log
       after this sweep or it recreates the folder. Suppress logging
       first: VerifyUninstallComplete below probes the maintenance

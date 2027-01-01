@@ -165,13 +165,13 @@ internal static class BughuntUi2237Tests
         check(BidiText.SafeDisplayName("gpt\u180E-4o") == "gpt-4o",
             "ui2237: Mongolian vowel separator stripped");
 
-        // --- Localization parity stays 410/410. ---
+        // --- Localization parity stays 412/412. ---
         int enKeys = en.Split(new[] { "x:Key=" },
             StringSplitOptions.None).Length - 1;
         int faKeys = fa.Split(new[] { "x:Key=" },
             StringSplitOptions.None).Length - 1;
-        check(enKeys == 410 && faKeys == 410,
-            "ui2237: localization keys 410/410 (en=" + enKeys +
+        check(enKeys == 412 && faKeys == 412,
+            "ui2237: localization keys 412/412 (en=" + enKeys +
             " fa=" + faKeys + ")");
     }
 }

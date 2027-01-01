@@ -90,9 +90,7 @@ internal static class BughuntDb1107bTests
             "bughunt-db1107: long-key cash book parses");
         if (spec == null) return;
         var plan = DatabaseCompiler.Compile(spec);
-        var agg = plan.Stages.FirstOrDefault(
-            s => s.Id == "db-aggregate-cash_book-balance");
-        string formula = agg == null ? "" : (string)agg.Args["formula"];
+        string formula = StageLookup.CellFormula(plan, "balance", "db-aggregate-") ?? "";
         Check(formula.Contains("SUMPRODUCT(") &&
               formula.Contains("SUBSTITUTE($B5,\"*\",\"\")") &&
               formula.Contains(">255") &&

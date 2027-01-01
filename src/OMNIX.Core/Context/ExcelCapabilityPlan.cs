@@ -255,6 +255,10 @@ namespace OMNIX.Core.Context
               "Place outline summary rows below/above detail and summary columns right/left of detail.",
               "سطرهای خلاصهٔ طرح کلی را پایین/بالای جزئیات و ستون‌های خلاصه را راست/چپ جزئیات بگذارید.",
               "sheet,summaryBelow=true,summaryRight=true"),
+            E("page.setup","Page Layout",
+              "Apply whole print setup once: orientation, A4, fit-to-pages (wide/tall), repeated rows, footer, gridlines. Guarded per property.",
+              "تنظیم کامل چاپ را یک‌جا اعمال کنید: جهت، A4، برازش به صفحه‌ها، سطر تکرارشونده، پابرگ و خط‌های شبکه.",
+              "sheet,orientation=portrait|landscape,fitWide=0..10,fitTall=0..100,repeatRows=$4:$4,footer,gridlines=true|false OR items=[{sheet,...}] for many sheets in one stage", true),
             E("page.scale","Page Layout",
               "Scale the printout to a percentage (clears fit-to-pages).",
               "چاپ را به یک درصد مقیاس کنید (برازش به صفحه‌ها پاک می‌شود).",
@@ -2263,9 +2267,85 @@ namespace OMNIX.Core.Context
             return a;
         }
 
+        // Sheet-batch capabilities (cycle9 speed): the four
+        // per-sheet cosmetic finishers a compiled build used to
+        // pay one stage round trip per sheet for (tab colour,
+        // freeze, print setup, banding: 39 of fuel's 128 stages)
+        // accept items=[{sheet,...}] and apply every item
+        // exactly as a standalone call. No new capability id,
+        // so the catalog count is unchanged. Cycle10 adds
+        // conditional.cell_value: negative-balance guard rules
+        // were one stage per sheet run (9 of fuel's 93) for a
+        // single FormatConditions.Add each.
+        public static bool IsSheetBatchCapability(string id)
+        {
+            switch ((id ?? "").Trim().ToLowerInvariant())
+            {
+                case "worksheet.tab_color":
+                case "window.freeze_panes":
+                case "page.setup":
+                case "conditional.formula":
+                case "conditional.cell_value":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
         public static bool ValidateFeatureArgs(string id, JObject a)
         {
             a = StripNullArgs(a);
+            if (IsSheetBatchCapability(id) && Has(a, "items"))
+            {
+                // Validate every item under this same capability
+                // BEFORE any item applies: a bad late item must
+                // not strand earlier sheets under a failed
+                // stage. Each item names its sheet explicitly:
+                // a batch item silently retargeting the active
+                // sheet would paint/freeze/print the wrong
+                // sheet. Top-level sheet/address may mirror the
+                // first item (reveal/journal target); any other
+                // top-level argument beside items is ambiguous
+                // and refused instead of silently ignored.
+                foreach (var prop in a.Properties())
+                {
+                    string key = prop.Name;
+                    if (key != "items" && key != "sheet" &&
+                        key != "address" &&
+                        key != "_pinnedWorkbook")
+                        throw new ArgumentException(
+                            id + " items cannot be combined with '" +
+                            key + "'; put it inside each item.");
+                }
+                var batchItems = a["items"] as JArray;
+                if (batchItems == null || batchItems.Count < 1 ||
+                    batchItems.Count > 32)
+                    throw new ArgumentException(
+                        id + " items must contain 1-32 sheets.");
+                var seenSheets = new HashSet<string>(
+                    StringComparer.OrdinalIgnoreCase);
+                foreach (var token in batchItems)
+                {
+                    var item = token as JObject;
+                    if (item == null)
+                        throw new ArgumentException(
+                            id + " items must be objects.");
+                    if (Has(item, "items"))
+                        throw new ArgumentException(
+                            id + " items cannot nest items.");
+                    string sheet = BoundedText(item, "sheet", 255)
+                        .Trim();
+                    if (sheet.Length == 0)
+                        throw new ArgumentException(
+                            id + " batch item needs an explicit sheet.");
+                    if (!seenSheets.Add(sheet))
+                        throw new ArgumentException(
+                            id + " batch names sheet '" + sheet +
+                            "' twice.");
+                    ValidateFeatureArgs(id, item);
+                }
+                return true;
+            }
             switch ((id ?? "").Trim().ToLowerInvariant())
             {
                 case "worksheet.add":
@@ -2318,6 +2398,47 @@ namespace OMNIX.Core.Context
                             "destinationAddress must be one cell or exactly " +
                             src.Rows + " rows x " + src.Columns +
                             " columns (the source shape); a larger destination would tile the copy over it.");
+                    return true;
+                }
+                case "validation.batch":
+                {
+                    // Validate every item under its own capability
+                    // BEFORE any item applies: a bad late item
+                    // must not strand earlier validations under a
+                    // failed stage. Only typed validations batch;
+                    // anything else fails closed here.
+                    var items = a["items"] as JArray;
+                    if (items == null || items.Count < 1 ||
+                        items.Count > 32)
+                        throw new ArgumentException(
+                            "validation.batch items must contain " +
+                            "1-32 validations.");
+                    foreach (var token in items)
+                    {
+                        var item = token as JObject;
+                        if (item == null)
+                            throw new ArgumentException(
+                                "validation.batch items must be " +
+                                "objects.");
+                        string itemCapability = S(item,
+                            "capability", "").Trim()
+                            .ToLowerInvariant();
+                        switch (itemCapability)
+                        {
+                            case "validation.list":
+                            case "validation.decimal":
+                            case "validation.date":
+                            case "validation.text_length":
+                            case "validation.custom_formula":
+                                break;
+                            default:
+                                throw new ArgumentException(
+                                    "validation.batch item capability " +
+                                    "must be a typed validation, got '" +
+                                    itemCapability + "'.");
+                        }
+                        ValidateFeatureArgs(itemCapability, item);
+                    }
                     return true;
                 }
                 case "validation.list":
@@ -2561,6 +2682,32 @@ namespace OMNIX.Core.Context
                             "set at least one of pagesWide, pagesTall.");
                     if (Has(a, "pagesWide")) I(a, "pagesWide", 1, 1, 100);
                     if (Has(a, "pagesTall")) I(a, "pagesTall", 0, 0, 100);
+                    return true;
+                case "page.setup":
+                    // Whole print setup in one guarded batch
+                    // (database build ds-print stage). Partial args
+                    // set only what they name; empty is refused.
+                    if (!Has(a, "orientation") && !Has(a, "fitWide") &&
+                        !Has(a, "fitTall") && !Has(a, "repeatRows") &&
+                        !Has(a, "footer") && !Has(a, "gridlines"))
+                        throw new ArgumentException(
+                            "set at least one of orientation, fitWide, fitTall, repeatRows, footer, gridlines.");
+                    if (Has(a, "orientation"))
+                        Choice(a, "orientation", "portrait",
+                            "portrait", "landscape");
+                    if (Has(a, "fitWide")) I(a, "fitWide", 1, 0, 10);
+                    if (Has(a, "fitTall")) I(a, "fitTall", 0, 0, 100);
+                    if (Has(a, "repeatRows") &&
+                        !System.Text.RegularExpressions.Regex.IsMatch(
+                            S(a, "repeatRows", ""),
+                            @"^\$[1-9][0-9]{0,6}:\$[1-9][0-9]{0,6}$"))
+                        throw new ArgumentException(
+                            "repeatRows must be like $4:$4.");
+                    if (Has(a, "footer"))
+                        OMNIX.Core.Security.OfficeWriteSafety
+                            .ValidateExcelDesignFooterText(
+                                S(a, "footer", ""));
+                    if (Has(a, "gridlines")) B(a, "gridlines", false);
                     return true;
                 case "page.margins":
                     // Partial args set only what they name (the
@@ -3291,6 +3438,34 @@ namespace OMNIX.Core.Context
                         (below ? "below" : "above") + " detail, columns " + (right ? "right" : "left") + " of detail.";
                     detailFa = "خلاصه‌های طرح کلی در " + SheetLabel(a) + ": سطرها " +
                         (below ? "پایین" : "بالای") + " جزئیات، ستون‌ها " + (right ? "راست" : "چپ") + " جزئیات.";
+                    break;
+                }
+                case "page.setup":
+                {
+                    ValidateFeatureArgs(entry.Id, a);
+                    var printItems = a["items"] as JArray;
+                    if (printItems != null)
+                    {
+                        var names = printItems.OfType<JObject>()
+                            .Select(item => S(item, "sheet", ""))
+                            .ToArray();
+                        detailEn = "Apply print setup once on " +
+                            printItems.Count + " sheets (" +
+                            string.Join(", ", names) +
+                            ") (orientation/A4/fit/repeat rows/footer/gridlines, guarded per property).";
+                        detailFa = "تنظیم چاپ را یک‌جا روی " +
+                            printItems.Count + " برگ (" +
+                            string.Join("، ", names) +
+                            ") اعمال کنید.";
+                    }
+                    else
+                    {
+                        detailEn = "Apply print setup once on " +
+                            SheetLabel(a) +
+                            " (orientation/A4/fit/repeat rows/footer/gridlines, guarded per property).";
+                        detailFa = "تنظیم چاپ را یک‌جا روی " +
+                            SheetLabel(a) + " اعمال کنید.";
+                    }
                     break;
                 }
                 case "page.scale":

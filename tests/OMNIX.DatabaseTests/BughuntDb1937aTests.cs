@@ -73,18 +73,19 @@ internal static class BughuntDb1937aTests
             string.Join("; ", errors));
         if (spec == null) return;
         var plan = DatabaseCompiler.Compile(spec);
-        Func<string, string> capability = id =>
+        Func<string, string> capability = field =>
         {
-            var stage = plan.Stages.FirstOrDefault(s => s.Id == id);
-            return stage == null ? "" : (string)stage.Args["capability"] ?? "";
+            var item = StageLookup.ValidationItem(plan, spec,
+                "sales", field);
+            return item == null ? "" : (string)item["capability"] ?? "";
         };
-        Check(capability("db-validate-sales-amount") == "validation.decimal",
+        Check(capability("amount") == "validation.decimal",
             "db1937a validation: money column gets decimal validation");
-        Check(capability("db-validate-sales-when") == "validation.date",
+        Check(capability("when") == "validation.date",
             "db1937a validation: date column gets date validation");
-        Check(capability("db-validate-sales-name") == "validation.text_length",
+        Check(capability("name") == "validation.text_length",
             "db1937a validation: required text gets text-length validation");
-        Check(capability("db-validate-sales-note") == "",
+        Check(capability("note") == "",
             "db1937a validation: optional text stays unvalidated");
         // Columns: id A, note B, name C, amount D, when E. fix6
         // counts a row when ANY typed field is non-blank (stronger

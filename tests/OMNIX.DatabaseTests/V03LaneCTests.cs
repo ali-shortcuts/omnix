@@ -77,17 +77,22 @@ internal static class V03LaneCTests
     private static void NumericTotalsSelfTest(
         CompiledDatabasePlan plan, string sheet, string name)
     {
-        var totals = plan.Stages.FirstOrDefault(s =>
-            s.Tool == "insert_formula" &&
-            (string)s.Args["sheet"] == sheet &&
-            (((string)s.Args["formula"] ?? "").StartsWith("=SUM(") ||
-             ((string)s.Args["formula"] ?? "").StartsWith("=SUMIFS(")));
-        Check(totals != null, name + ": live SUM totals stage");
-        if (totals == null) return;
-        var m = Regex.Match((string)totals.Args["formula"],
+        string totalsFormula = plan.Stages
+            .Where(s => s.Tool == "insert_formula" &&
+                s.Id.StartsWith("ds-totals-") &&
+                (string)s.Args["sheet"] == sheet &&
+                s.Args["cells"] is JArray)
+            .SelectMany(s => ((JArray)s.Args["cells"])
+                .OfType<JObject>())
+            .Select(c => (string)c["formula"] ?? "")
+            .FirstOrDefault(f => f.StartsWith("=SUM(") ||
+                f.StartsWith("=SUMIFS("));
+        Check(totalsFormula != null, name + ": live SUM totals stage");
+        if (totalsFormula == null) return;
+        var m = Regex.Match(totalsFormula,
             @"^=SUM(?:IFS)?\(\$?([A-Z]+)\$?(\d+):\$?([A-Z]+)\$?(\d+)[,)]");
         Check(m.Success, name + ": totals formula is a live range SUM/SUMIFS",
-            (string)totals.Args["formula"]);
+            totalsFormula);
         if (!m.Success) return;
         int firstRow = int.Parse(m.Groups[2].Value);
         int lastRow = int.Parse(m.Groups[4].Value);
@@ -123,8 +128,10 @@ internal static class V03LaneCTests
             name + ": totals land with the sheet, not late design",
             "create=" + create + " totals=" + totals +
             " of " + plan.Stages.Count);
-        Check(!plan.Stages.Any(s => s.Id.StartsWith("ds-print-")),
-            name + ": no duplicate page-orientation stage");
+        Check(plan.Stages.Where(s => s.Id.StartsWith("ds-print-"))
+                  .Sum(s => ((JArray)s.Args["args"]["items"]).Count) ==
+                  plan.Sheets.Count,
+            name + ": one end print-setup item per sheet");
     }
 
     public static void Run(Action<bool, string> check)
@@ -369,8 +376,8 @@ internal static class V03LaneCTests
             "lanec follow: first reveal shows");
         Check(!gate.ShouldReveal("Loans", "A5:F104", 500),
             "lanec follow: duplicate reveal suppressed");
-        Check(!gate.ShouldReveal("Loans", "A206:F206", 60),
-            "lanec follow: same-sheet churn throttled");
+        Check(gate.ShouldReveal("Loans", "A206:F206", 60),
+            "lanec follow: different target always shows (exact)");
         Check(gate.ShouldReveal("Books", "A1:C5", 70),
             "lanec follow: sheet change always shows");
         Check(gate.ShouldReveal("Books", "A206:C206", 5000),

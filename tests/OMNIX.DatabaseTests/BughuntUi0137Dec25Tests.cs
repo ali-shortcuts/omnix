@@ -127,7 +127,7 @@ internal static class BughuntUi0137Dec25Tests
               Has(chat, "ReviewPanel.IsKeyboardFocusWithin"),
             "ui0137d25: review close/rebuild re-home focus");
 
-        check(CountKeys(en) == 410 && CountKeys(fa) == 410,
-            "ui0137d25: fa/en key parity 410=410");
+        check(CountKeys(en) == 412 && CountKeys(fa) == 412,
+            "ui0137d25: fa/en key parity 412=412");
     }
 }

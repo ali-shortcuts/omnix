@@ -24,7 +24,7 @@ internal static class DocsVersionTests
         { "docs/ISOLATED-OFFICE-LAB.md", new[] { "10.0.60910" } },
         // Internal knowledge-pack schema version; users see only the
         // two-number display form (explained next to the example).
-        { "docs/LEARNING.md", new[] { "1.2.0" } },
+        { "docs/LEARNING.md", new[] { "1.3.0" } },
         // Third-party npm package version.
         { "docs/OPENCODE-FEASIBILITY.md", new[] { "v2.6.4" } },
         // IP addresses / ranges in the SSRF block list, not versions.
@@ -121,9 +121,9 @@ internal static class DocsVersionTests
         string competitor = Read(root, "docs/COMPETITOR-RESEARCH.md");
         string trace = Read(root, "docs/REQUIREMENTS-TRACEABILITY.md");
 
-        check(readme.Contains("Release status: v0.3") &&
+        check(readme.Contains("Release status: v0.4") &&
               readme.Contains("exactly two numbers"),
-            "docs-version: README states v0.3 and the two-number rule");
+            "docs-version: README states v0.4 and the two-number rule");
         check(contributing.Contains("Version numbers are always two numbers") &&
               contributing.Contains("Never\n  add a third number segment"),
             "docs-version: CONTRIBUTING states the two-number rule without an example violation");
@@ -202,7 +202,7 @@ internal static class DocsVersionTests
         string afghanSkill = Read(root, "docs/AFGHAN-SKILL.md");
         check(DatabaseTemplates.Names.Length == 13 &&
               afghanSkill.Contains("lists all 13 templates") &&
-              afghanSkill.Contains("carries 13 recipes"),
+              afghanSkill.Contains("carries 78 recipes"),
             "docs-version: template/recipe counts match code (13)");
 
         string skillPack = Read(root, "skills/afghan-business/SKILL.md");

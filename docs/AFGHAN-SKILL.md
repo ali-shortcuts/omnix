@@ -67,8 +67,9 @@ rejects `{weight}*{rate}*{purity}`-style custom specs).
 - `DatabaseTemplates.PromptSection()` (injected by the gateway) carries
   the domain→template map and the mandatory-terms rule.
 - `KnowledgePack.BundledPack()` seeds recipes for all templates, so
-  `knowledge/knowledge-pack.json` carries 13 recipes (one seed per
-  template), checksum pinned in tests.
+  `knowledge/knowledge-pack.json` carries 78 recipes (13 template seeds +
+  65 catalogue-category seeds from the 1,464-type template catalogue,
+  incl. ISCO-08 Afghanistan occupations), checksum pinned in tests.
 - Not wired (needs parent/other-owner change): free-text intent
   pre-routing in the gateway before the model call. `AfghanIntent.Detect`
   is ready for it: call it on the user request; if `Template` is set,

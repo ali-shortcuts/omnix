@@ -8,6 +8,7 @@ using Newtonsoft.Json.Linq;
 using OMNIX.Core.Context;
 using OMNIX.Core.Tools;
 using OMNIX.Core.Logging;
+using OMNIX.Core.Util;
 
 namespace OMNIX.Core.Agent
 {
@@ -37,6 +38,34 @@ namespace OMNIX.Core.Agent
         // VerifyAll rechecks them — a cosmetic step may stay waived,
         // a functional step keeps Complete false until it passes.
         private readonly HashSet<string> _warningContinued = new HashSet<string>(StringComparer.Ordinal);
+        // Steps applied with verification deferred to the one final
+        // pass (StageRunner.CanDeferVerification: cosmetic/format/
+        // validation). Done for ORDERING like a waived step, but
+        // Complete stays false until VerifyAll actually passes
+        // them — deferral is batching, never a waiver. A deferred
+        // cosmetic step that still fails at the final pass becomes
+        // waived_cosmetic there, exactly as the old per-stage
+        // warning path ended.
+        private readonly HashSet<string> _deferred = new HashSet<string>(StringComparer.Ordinal);
+        public int DeferredStepCount { get { return _deferred.Count; } }
+
+        /// <summary>Compiled-runner seam: mark a cosmetic/format/
+        /// validation stage applied, checks deferred to final
+        /// VerifyAll (verify once per sheet, not per column).</summary>
+        public string DeferStep(string id)
+        {
+            if (id == null || _plan == null ||
+                !Steps.Any(st => (string)st["id"] == id))
+                return "POSTCONDITIONS FAILED: cannot defer unknown step " + id;
+            _applied.Add(id); _deferred.Add(id);
+            _currentStepId = null;
+            Ledger(Steps.First(st => (string)st["id"] == id),
+                "applied_deferred", "applying", "deferred",
+                "verify=final_pass");
+            Checkpoint();
+            return "POSTCONDITIONS DEFERRED: " + id +
+                " (final verification pass). " + Summary();
+        }
 
         private static bool IsCosmetic(JObject step)
         {
@@ -60,7 +89,8 @@ namespace OMNIX.Core.Agent
         private JObject NextPendingStep()
         {
             return Steps.FirstOrDefault(s => !_passed.Contains((string)s["id"]) &&
-                !_warningContinued.Contains((string)s["id"]));
+                !_warningContinued.Contains((string)s["id"]) &&
+                !_deferred.Contains((string)s["id"]));
         }
 
         private readonly Dictionary<string,int> _attempts = new Dictionary<string,int>(StringComparer.Ordinal);
@@ -181,7 +211,7 @@ namespace OMNIX.Core.Agent
         {
             OriginalRequest = request ?? ""; Required = required; _plan = null; _host = null;
             _compiledPlan = false; _checkpointCalls = 0;
-            _applied.Clear(); _started.Clear(); _passed.Clear(); _warningContinued.Clear(); _attempts.Clear();
+            _applied.Clear(); _started.Clear(); _passed.Clear(); _warningContinued.Clear(); _deferred.Clear(); _attempts.Clear();
             _ledgerState.Clear(); _ledgerChecks.Clear();
             _currentStepId = null; _lastCompletedSegment = null;
             LastPlanRejectionDetail = null;
@@ -351,7 +381,7 @@ namespace OMNIX.Core.Agent
         // passes mode/confirmation/skill gates and native checks.
         public List<ToolCall> PendingStepCalls()
         {
-            return Steps.Where(s => !_passed.Contains((string)s["id"]) && !_warningContinued.Contains((string)s["id"]))
+            return Steps.Where(s => !_passed.Contains((string)s["id"]) && !_warningContinued.Contains((string)s["id"]) && !_deferred.Contains((string)s["id"]))
                 .Select(s => new ToolCall { Name = (string)s["tool"],
                     ArgumentsJson = s["args"].ToString(Formatting.None) }).ToList();
         }
@@ -968,7 +998,7 @@ namespace OMNIX.Core.Agent
                     // creation) may not.
                     // sheet.heading excluded: it refuses a non-empty
                     // target, so replaying a landed heading throws.
-                    if (new[]{"shape.text","shape.format","table.cell_text","table.cell_shading","table.cell_alignment","paragraph.write","range.fill_down","validation.list","window.freeze_panes","worksheet.tab_color","page.orientation","conditional.clear"}.Contains(id)) return false;
+                    if (new[]{"shape.text","shape.format","table.cell_text","table.cell_shading","table.cell_alignment","paragraph.write","range.fill_down","validation.list","validation.custom_formula","validation.decimal","validation.date","validation.text_length","validation.batch","window.freeze_panes","worksheet.tab_color","page.orientation","page.setup","conditional.clear"}.Contains(id)) return false;
                 }
                 catch { }
             }
@@ -1038,6 +1068,9 @@ namespace OMNIX.Core.Agent
                 foreach (string id in (saved["warning"] as JArray ?? new JArray()).Values<string>())
                     if (ids.Contains(id))
                     { _warningContinued.Add(id); _applied.Add(id); }
+                foreach (string id in (saved["deferred"] as JArray ?? new JArray()).Values<string>())
+                    if (ids.Contains(id))
+                    { _deferred.Add(id); _applied.Add(id); }
                 var attempts = saved["attempts"] as JObject;
                 if (attempts != null) foreach (var a in attempts.Properties())
                     if (ids.Contains(a.Name)) _attempts[a.Name] = Math.Max(0, Math.Min(3, (int)a.Value));
@@ -1112,7 +1145,7 @@ namespace OMNIX.Core.Agent
             }
         }
 
-        public async Task<string> VerifyAllAsync(IPlanVerificationHost host, CancellationToken ct, Action validateScope)
+        public async Task<string> VerifyAllAsync(IPlanVerificationHost host, CancellationToken ct, Action validateScope, bool onlyUnpassed = false)
         {
             if (_plan == null) return "No execution plan exists.";
             var details = new List<string>();
@@ -1123,9 +1156,13 @@ namespace OMNIX.Core.Agent
                 ct.ThrowIfCancellationRequested();
                 string id = (string)step["id"];
                 if (!_applied.Contains(id)) continue;
+                // Verify once: a step already passed as it landed
+                // is not re-read in the final pass. Only deferred,
+                // waived and never-passed steps are checked here.
+                if (onlyUnpassed && _passed.Contains(id)) continue;
                 var failures = await CheckAsync(host, step, ct, validateScope).ConfigureAwait(true);
-                if (failures.Count == 0) { _passed.Add(id); _warningContinued.Remove(id); }
-                else { _passed.Remove(id); if (!(_warningContinued.Contains(id) && IsCosmetic(step))) details.Add(id + ": " + string.Join("; ", failures)); }
+                if (failures.Count == 0) { _passed.Add(id); _warningContinued.Remove(id); _deferred.Remove(id); }
+                else { _passed.Remove(id); if (_deferred.Contains(id) && IsCosmetic(step)) { _deferred.Remove(id); _warningContinued.Add(id); } else if (!(_warningContinued.Contains(id) && IsCosmetic(step))) details.Add(id + ": " + string.Join("; ", failures)); }
                 string state = failures.Count == 0
                     ? "verified" : "needs_repair";
                 if (LedgerStateChanged(step, state))
@@ -1144,19 +1181,41 @@ namespace OMNIX.Core.Agent
             return Summary() + (details.Count == 0 ? "" : "\n" + string.Join("\n", details));
         }
 
+        // Time-sliced verify yield, shared across steps so the
+        // final VerifyAll pass slices across stage boundaries too
+        // (a fresh gate per step would yield once per step again).
+        private readonly UiYieldGate _verifyYieldGate =
+            new UiYieldGate();
+
         private async Task<List<string>> CheckAsync(IPlanVerificationHost host, JObject step, CancellationToken ct, Action validateScope)
         {
             var failures = new List<string>();
             foreach (var token in (JArray)step["checks"])
             {
                 // Yield between native operations so UI can paint/Stop; never move
-                // Office COM to worker threads. Task.Yield, not Delay(1): Windows
-                // timer granularity makes Delay(1) cost ~15ms per check.
+                // Office COM to worker threads. UiPump, not Task.Yield: Yield
+                // resumes at Normal priority, ahead of Input, so clicks starved
+                // for the whole verify pass (Ali v0.3: pane hung while working).
+                // Time-sliced (UiYieldGate): yielding before every
+                // one of the final pass's hundreds of checks paid a
+                // dispatcher round trip per check; input latency is
+                // still bounded by the gate interval + one check,
+                // and Stop/scope below stay per-check.
+                if (_verifyYieldGate.ShouldYield(
+                        UiYieldGate.NowMs()))
+                {
+                    // Cancellable: Stop behind a flooded
+                    // Background queue must land during the
+                    // final verify pass too (the pace yield
+                    // was made escapable in cycle7; this one
+                    // still waited for a queue slot that a
+                    // shutdown could abort away entirely).
 #if OMNIX_PURE_TEST
-                await Task.Yield();
+                    await UiPump.YieldAsync(ct);
 #else
-                if (host is IVisibleOfficeExecutionHost) await Task.Yield();
+                    if (host is IVisibleOfficeExecutionHost) await UiPump.YieldAsync(ct);
 #endif
+                }
                 ct.ThrowIfCancellationRequested();
                 validateScope?.Invoke();
                 ct.ThrowIfCancellationRequested();
@@ -1165,7 +1224,7 @@ namespace OMNIX.Core.Agent
             return failures;
         }
 
-        public string VerifyAll(IPlanVerificationHost host)
+        public string VerifyAll(IPlanVerificationHost host, bool onlyUnpassed = false)
         {
             if (_plan == null) return "No execution plan exists.";
             var details = new List<string>();
@@ -1173,9 +1232,10 @@ namespace OMNIX.Core.Agent
             {
                 string id = (string)step["id"];
                 if (!_applied.Contains(id)) continue;
+                if (onlyUnpassed && _passed.Contains(id)) continue;
                 var failures = Check(host,step);
-                if (failures.Count == 0) { _passed.Add(id); _warningContinued.Remove(id); }
-                else { _passed.Remove(id); if (!(_warningContinued.Contains(id) && IsCosmetic(step))) details.Add(id + ": " + string.Join("; ", failures)); }
+                if (failures.Count == 0) { _passed.Add(id); _warningContinued.Remove(id); _deferred.Remove(id); }
+                else { _passed.Remove(id); if (_deferred.Contains(id) && IsCosmetic(step)) { _deferred.Remove(id); _warningContinued.Add(id); } else if (!(_warningContinued.Contains(id) && IsCosmetic(step))) details.Add(id + ": " + string.Join("; ", failures)); }
                 string state = failures.Count == 0
                     ? "verified" : "needs_repair";
                 if (LedgerStateChanged(step, state))
@@ -1293,11 +1353,11 @@ namespace OMNIX.Core.Agent
         public string Summary()
         {
             return _plan == null ? "Plan: required before writing." : "Plan status: " + (Complete ? "verified" : _applied.Count>0 ? "partial" : "planned") + "; " +
-                string.Join(", ",Steps.Select(s=>(string)s["id"]+":"+(_passed.Contains((string)s["id"])?"verified":_warningContinued.Contains((string)s["id"])?(IsCosmetic(s)?"waived_cosmetic":"waived_unverified"):_applied.Contains((string)s["id"])?"needs_repair":"pending")));
+                string.Join(", ",Steps.Select(s=>(string)s["id"]+":"+(_passed.Contains((string)s["id"])?"verified":_warningContinued.Contains((string)s["id"])?(IsCosmetic(s)?"waived_cosmetic":"waived_unverified"):_deferred.Contains((string)s["id"])?"deferred":_applied.Contains((string)s["id"])?"needs_repair":"pending")));
         }
         public string Snapshot()
         {
-            return new JObject { ["version"]=2, ["host"]=_host, ["request"]=OriginalRequest, ["plan"]=_plan, ["applied"]=new JArray(_applied), ["started"]=new JArray(_started), ["warning"]=new JArray(_warningContinued), ["attempts"]=JObject.FromObject(_attempts), ["status"]=Summary() }.ToString(Formatting.None);
+            return new JObject { ["version"]=2, ["host"]=_host, ["request"]=OriginalRequest, ["plan"]=_plan, ["applied"]=new JArray(_applied), ["started"]=new JArray(_started), ["warning"]=new JArray(_warningContinued), ["deferred"]=new JArray(_deferred), ["attempts"]=JObject.FromObject(_attempts), ["status"]=Summary() }.ToString(Formatting.None);
         }
         private void Checkpoint(bool force = false)
         {
@@ -1352,7 +1412,8 @@ namespace OMNIX.Core.Agent
             string id = (string)step["id"];
             if (_started.Contains(id) || _applied.Contains(id))
                 return "NEXT ACTION: inspect the target and verify_execution_plan before repairing step " + id + ". It may already have applied. Retain the original checks; do not replay additive creation.";
-            return "NEXT ACTION: execute exactly this next accepted step: " + step.ToString(Formatting.None) + ". Do not skip it or claim completion early.";
+            return "NEXT ACTION: execute exactly this next accepted step: " + step.ToString(Formatting.None) +
+                ". Call its \"tool\" with only its \"args\" (native parameters = args; text envelope = {\"tool\":<tool>,\"args\":<args>}); never send id/checks as args. Do not skip it or claim completion early.";
         }
     }
 }

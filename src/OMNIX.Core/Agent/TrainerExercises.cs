@@ -50,8 +50,8 @@ namespace OMNIX.Core.Agent
             return list;
         }
         // MEM (shard 13 OOM): RunCycle only needs aggregates,
-        // but Build materialized all ~839k exercises (43 modes
-        // x 19,557 records, each with concatenated prompt
+        // but Build materialized all ~901k exercises (43 modes
+        // x 21,022 records, each with concatenated prompt
         // strings) and retained them while TrainAll's models
         // were still alive. Streaming emit keeps one exercise
         // at a time; counts/difficulty values are identical.
@@ -78,7 +78,7 @@ namespace OMNIX.Core.Agent
             // Excluded-position maps (trainer speed 2026-12-27 02:37):
             // peers/sameSkill used to materialize a filtered copy of
             // the whole kind/skill group for every record (skill
-            // groups sum to ~25.5M copied refs at 19,557 records,
+            // groups sum to ~25.5M copied refs at 21,022 records,
             // the dominant Build allocation). A hash pick from the
             // filtered list is the k-th group element skipping the
             // excluded positions, so precomputing those positions

@@ -123,6 +123,14 @@ public static class ProviderSecurityLaneTests
         check(frag.IndexOf("fakefragtoken123", StringComparison.Ordinal) < 0 &&
               frag.Contains("#<redacted>"),
             "lane11: URL fragment token redacted in local logs");
+        // Register the id half first (as SettingsManager
+        // does for a stored key): removing only it must
+        // not leave ".fakesecretpart" behind. Without
+        // this the check passed sharded and failed
+        // unsharded, where an earlier group had already
+        // registered the same hex id.
+        LogRedactor.RegisterKnownSecret(
+            "0123456789abcdef0123456789abcdef");
         string dotted = LogRedactor.Redact(
             "key 0123456789abcdef0123456789abcdef.fakesecretpart end");
         check(dotted.IndexOf("fakesecretpart", StringComparison.Ordinal) < 0,

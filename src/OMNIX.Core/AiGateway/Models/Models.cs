@@ -340,13 +340,35 @@ namespace OMNIX.Core.AiGateway
                 if (text.Length > maxChars) text = text.Substring(0, maxChars);
             }
 
+            // Long-prompt attachment: history replay is bounded, so
+            // say plainly that the full file text was in the original
+            // message instead of letting the model guess at a
+            // truncated middle. Metadata survives for retry.
+            if (turn.HasTextAttachment)
+            {
+                string marker = "\n[OMNIX: this message carried a long prompt " +
+                    "attached as " + turn.TextAttachmentFileName + " (" +
+                    turn.TextAttachmentChars + " characters); its full text " +
+                    "was delivered in that original message and is bounded " +
+                    "here to keep request memory small. Ask the user to " +
+                    "resend it if a missing detail is required.]";
+                text = text.Length + marker.Length <= maxChars
+                    ? text + marker
+                    : TruncatePreservingEnds(text,
+                        Math.Max(0, maxChars - marker.Length)) + marker;
+                if (text.Length > maxChars) text = text.Substring(0, maxChars);
+            }
+
             if (text.Length == 0 && !turn.HasImages) return null;
             return new ChatTurn
             {
                 Role = turn.Role,
                 Text = text,
                 Images = null,
-                TimestampUtc = turn.TimestampUtc
+                TimestampUtc = turn.TimestampUtc,
+                TextAttachmentFileName = turn.TextAttachmentFileName,
+                TextAttachmentChars = turn.TextAttachmentChars,
+                TextAttachmentSha256 = turn.TextAttachmentSha256
             };
         }
 
@@ -417,13 +439,23 @@ namespace OMNIX.Core.AiGateway
         private static ChatTurn CloneCurrentTurn(ChatTurn turn, int maxChars)
         {
             string text = turn.Text ?? string.Empty;
+            // A long prompt OMNIX converted to a text-file attachment
+            // is handed over in full, in numbered parts: truncating
+            // it here would silently drop the user's prompt, which is
+            // exactly the choke this feature removes. The attachment
+            // cap (plus part headers) is its bound instead.
+            bool isAttachment = turn.HasTextAttachment;
+            int hardCap = isAttachment
+                ? LongPromptAttachment.MaxAttachmentChars + 64 * 1024
+                : MaxCurrentTurnChars;
             // Compact endpoints: truncate preserving both ends instead
             // of rejecting a long tool result the model still needs.
-            if (maxChars < MaxCurrentTurnChars && text.Length > maxChars)
+            if (!isAttachment && maxChars < MaxCurrentTurnChars && text.Length > maxChars)
                 text = TruncatePreservingEnds(text, maxChars);
-            if (text.Length > MaxCurrentTurnChars)
-                throw OmnixException.Model(
-                    "This message is too large for one OMNIX request (maximum 64 KB of text). Split it into smaller messages.");
+            if (text.Length > hardCap)
+                throw OmnixException.Model(isAttachment
+                    ? "This attached prompt is too large for one OMNIX request. Split it into smaller files."
+                    : "This message is too large for one OMNIX request (maximum 64 KB of text). Split it into smaller messages.");
 
             List<ImageAttachment> images = null;
             if (turn.Images != null && turn.Images.Count > 16)
@@ -458,7 +490,10 @@ namespace OMNIX.Core.AiGateway
                 Role = turn.Role,
                 Text = text,
                 Images = images,
-                TimestampUtc = turn.TimestampUtc
+                TimestampUtc = turn.TimestampUtc,
+                TextAttachmentFileName = turn.TextAttachmentFileName,
+                TextAttachmentChars = turn.TextAttachmentChars,
+                TextAttachmentSha256 = turn.TextAttachmentSha256
             };
         }
 

@@ -80,14 +80,14 @@ internal static class BughuntDb0537Tests
             string.Join("; ", errors));
         if (grocery == null) return;
         var plan = DatabaseCompiler.Compile(grocery);
-        var stage = plan.Stages
-            .FirstOrDefault(s => s.Id == "db-validate-sales-date");
+        var stage = StageLookup.ValidationItem(plan, grocery,
+            "sales", "date");
         Check(stage != null, "bughunt-db0537: jalali stage exists");
         if (stage == null) return;
         // db0607: the readable exact check (~5,400 chars) exceeds
         // Excel's 255-char validation Formula1 cap; the union keeps
         // HEAD's compact <=255 rule (no helper column/stages).
-        string formula = (string)stage.Args["args"]["formula"];
+        string formula = (string)stage["formula"];
         // e211 compact rule: bitmask leap (exact 1200..1600, pinned
         // in db2207) + digit-exact TEXT round-trip fits Excel's
         // 255-char validation cap; Dari/Arabic digits are normalised
@@ -98,7 +98,8 @@ internal static class BughuntDb0537Tests
             "bughunt-db0537: jalali formula leap-exact, digit-exact, <=255",
             formula);
         var highlight = plan.Stages.FirstOrDefault(
-            s => s.Id == "db-jalali-sales-date");
+            s => s.Id == "db-jalali-sales-date" ||
+                 s.Id.StartsWith("db-jalali-batch-"));
         string highlightArgs = highlight == null ? ""
             : highlight.Args.ToString();
         Check(highlightArgs.Contains("۰") &&

@@ -204,7 +204,11 @@ internal static class SecurityTests
             "{\"version\":\"1..0\",\"recipes\":[]}",
             "{\"version\":\"1.0.0\",\"recipes\":[" + new string('[', 200) + new string(']', 200) + "]}",
             good.Substring(0, good.Length / 2),
-            good.Replace("\"1.2.0\"", "\"1.2.1\"")
+            // Tampered version: checksum must fail whatever the
+            // bundled pack version is (1.2.0 -> 1.3.0 bump made
+            // the old literal replace a no-op good pack).
+            good.Replace("\"" + bundled.Version + "\"",
+                "\"" + bundled.Version + "9\"")
         };
         foreach (string input in fuzz)
         {

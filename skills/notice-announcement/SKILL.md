@@ -17,6 +17,7 @@ priority: 10
 - audience named.
 - posted date and expiry of notice.
 - large readable heading for wall print.
+- Typed first: execute_office_capability document.template_notice {language,organization,noticeNumber,date,title,audience,body,effectiveDate,deadline,phone,from,attachments} — عنوان/متن only from the user, مهلت/تطبیق never before تاریخ نشر, missing نمبر/مخاطبین/مهلت/تماس stay listed placeholders; never hand-build.
 - Tool: load_skill, then execute_office_capability; preview/confirm, read-back verify, exact report. Simple Dari/English; never invent names/rates/dates; AFN/USD separate.
 ## Checks
 - FORBIDDEN: notice without date/deadline.

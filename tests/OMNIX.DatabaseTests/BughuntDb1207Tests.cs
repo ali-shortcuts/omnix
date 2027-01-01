@@ -74,9 +74,7 @@ internal static class BughuntDb1207Tests
             "bughunt-db1207: numeric-text code spec parses");
         if (spec == null) return;
         var plan = DatabaseCompiler.Compile(spec);
-        var agg = plan.Stages.FirstOrDefault(
-            s => s.Id == "db-aggregate-goods-stock");
-        string formula = agg == null ? "" : (string)agg.Args["formula"];
+        string formula = StageLookup.CellFormula(plan, "stock", "db-aggregate-") ?? "";
         Check(formula.Contains("SUMPRODUCT(") &&
               formula.Contains("VALUE($B5)"),
             "bughunt-db1207: numeric-looking key uses SUMPRODUCT twin",

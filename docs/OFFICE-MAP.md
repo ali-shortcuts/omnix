@@ -8,8 +8,8 @@ tables from that file when entries change, do not hand-edit rows.
 
 - **Full map, honest wiring.** Every core tab of Excel, Word and PowerPoint, its
   groups and principal controls, the properties/options each control sets, and
-  exactly how OMNIX is wired to it. All **323** catalogued capabilities
-  (**161** Excel, **83** Word, **79** PowerPoint) are wired to a mapped control;
+  exactly how OMNIX is wired to it. All **340** catalogued capabilities
+  (**163** Excel, **98** Word, **79** PowerPoint) are wired to a mapped control;
   controls without wiring are labelled `not-implemented` or `excluded`.
   No larger number is claimed anywhere: map entries are locations, not extra powers.
 - **Governed exact-tab access.** `show_office_tool {tab, control}` (or an exact
@@ -90,8 +90,8 @@ genspark-ai/genoffice (tracked-change diffs/rollback, file-level).
 
 | Host | Tabs mapped | Control entries | implemented | partial | not-implemented | excluded | Capabilities wired |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Excel | 17 | 59 | 12 | 33 | 5 | 9 | 161 |
-| Word | 16 | 55 | 7 | 22 | 19 | 7 | 83 |
+| Excel | 17 | 59 | 12 | 33 | 5 | 9 | 163 |
+| Word | 16 | 55 | 7 | 22 | 19 | 7 | 88 |
 | PowerPoint | 18 | 51 | 3 | 24 | 16 | 8 | 79 |
 
 `partial` = a wired path exists but is narrower than the native control (the note
@@ -127,7 +127,7 @@ operations are wired. Neither word means proven on a real Office machine.
 | Insert (`TabInsert`) | Comments | Comment / Note | cell note text, visibility | note.add,note.delete,note.visible | partial | legacy notes only; modern threaded comments not wired |
 | Insert (`TabInsert`) | Text | Text Box / Header & Footer / WordArt / Symbols | text box, header/footer text | shape.add,shape.text,page.header_footer,page.header_footer_sides | partial | no WordArt/symbol gallery |
 | Draw | Tools | Draw / Ink to Shape / Ink to Math | pen, ink strokes | — | not-implemented | Draw tab visibility depends on Office options/touch; ink is not wired |
-| Page Layout (`TabPageLayoutExcel`) | Page Setup | Margins / Orientation / Size / Print Area / Breaks / Background / Print Titles | margins, orientation, paper, fit/scale, print area/titles, page order, centering | page.margins,page.orientation,page.paper,page.fit,page.scale,page.center,page.order,print_area.set,print_area.clear,print_titles.rows,print_titles.columns,print_titles.clear | partial | no manual page breaks/background picture |
+| Page Layout (`TabPageLayoutExcel`) | Page Setup | Margins / Orientation / Size / Print Area / Breaks / Background / Print Titles | margins, orientation, paper, fit/scale, print area/titles, page order, centering | page.setup,page.margins,page.orientation,page.paper,page.fit,page.scale,page.center,page.order,print_area.set,print_area.clear,print_titles.rows,print_titles.columns,print_titles.clear | partial | no manual page breaks/background picture |
 | Page Layout (`TabPageLayoutExcel`) | Scale to Fit | Width / Height / Scale | pagesWide,pagesTall,scale percent | page.fit,page.scale | implemented |  |
 | Page Layout (`TabPageLayoutExcel`) | Sheet Options | Gridlines / Headings (view & print) | visible true/false | view.gridlines,view.headings,page.paper | partial | print gridlines/headings ride on page.paper options |
 | Page Layout (`TabPageLayoutExcel`) | Arrange | Bring Forward / Send Backward / Selection Pane / Align / Rotate | z-order, position, rotation, visibility | shape.zorder,shape.position,shape.rotate,shape.visible | partial | no selection pane/align-to-objects |
@@ -138,7 +138,7 @@ operations are wired. Neither word means proven on a real Office machine.
 | Formulas (`TabFormulas`) | Calculation | Calculation Options / Calculate Now / Calculate Sheet | calc mode auto/manual, full recalculation | calc.mode,workbook.calculate_full,worksheet.calculate | partial | manual mode preview warns formulas go stale; no iterative-calc settings |
 | Data (`TabData`) | Get & Transform Data | Get Data / From Table/Range / Queries & Connections | Power Query, external connections | — | excluded | external connections/credentials/SSRF risk; data arrives through bounded OMNIX tools |
 | Data (`TabData`) | Sort & Filter | Sort / Filter / Clear / Reapply / Advanced | sort keys+order+header, filter field+criteria, top/custom/by-color, advanced filter | sort.range,sort.multi,filter.apply,filter.clear,filter.remove,filter.top_items,filter.custom,filter.by_color,range.advanced_filter | implemented |  |
-| Data (`TabData`) | Data Tools | Text to Columns / Flash Fill / Remove Duplicates / Data Validation / Consolidate / What-If Analysis | delimiters, duplicate columns, validation type+alert, goal seek | range.text_to_columns,range.remove_duplicates,validation.list,validation.whole_number,validation.decimal,validation.date,validation.text_length,validation.time,validation.custom_formula,validation.alert,validation.clear,goal_seek | partial | no Flash Fill/Consolidate/Solver/scenarios/data tables |
+| Data (`TabData`) | Data Tools | Text to Columns / Flash Fill / Remove Duplicates / Data Validation / Consolidate / What-If Analysis | delimiters, duplicate columns, validation type+alert, goal seek | range.text_to_columns,range.remove_duplicates,validation.list,validation.batch,validation.whole_number,validation.decimal,validation.date,validation.text_length,validation.time,validation.custom_formula,validation.alert,validation.clear,goal_seek | partial | no Flash Fill/Consolidate/Solver/scenarios/data tables |
 | Data (`TabData`) | Forecast | What-If Analysis (Goal Seek) | formulaCell, goal, changingCell | goal_seek | partial | Goal Seek only |
 | Data (`TabData`) | Outline | Group / Ungroup / Subtotal / Show/Hide Detail | group rows/columns, outline levels, summary position, subtotal function | outline.group_rows,outline.ungroup_rows,outline.group_columns,outline.ungroup_columns,outline.show_levels,outline.summary_position,range.subtotal | implemented |  |
 | Review (`TabReview`) | Proofing | Spelling / Thesaurus / Workbook Statistics | proofing language | — | not-implemented | no spell-check capability |
@@ -220,7 +220,7 @@ operations are wired. Neither word means proven on a real Office machine.
 | Insert (`TabInsert`) | Add-ins | Get Add-ins / My Add-ins | add-in install | — | excluded | add-in installation excluded |
 | Review (`TabReview`) | Speech / Accessibility / OneNote | Read Aloud / Check Accessibility / Linked Notes | speech, accessibility, OneNote links | — | not-implemented |  |
 | View (`TabView`) | Immersive / Page Movement | Immersive Reader / Focus / Vertical-Horizontal Scrolling / Side to Side | reading views | — | not-implemented |  |
-| Home (`TabHome`) | Editing | OMNIX templates (official letter / meeting minutes) | Dari/English letter and minutes with placeholders, never invented data | document.template_letter,document.template_minutes | implemented | OMNIX Object Model operation; no native button |
+| Home (`TabHome`) | Editing | OMNIX templates (official letter / meeting minutes / CV) | Dari/English letter, minutes and خلص سوانح with placeholders, never invented data | document.template_letter,document.template_minutes,document.template_cv | implemented | OMNIX Object Model operation; no native button |
 
 ## PowerPoint
 

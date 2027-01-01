@@ -177,7 +177,10 @@ internal static class LaneMathTests
         // must be 833+833=1666, never the unrounded 1665.
         var plan = DatabaseCompiler.Compile(spec);
         var totals = plan.Stages.Where(s => s.Id.StartsWith("ds-totals-") &&
-            s.Id.EndsWith("-total")).ToList();
+            s.Args["cells"] is JArray &&
+            ((JArray)s.Args["cells"]).OfType<JObject>()
+                .Any(c => (string)c["field"] == "total" &&
+                    c["formula"] != null)).ToList();
         Check(totals.Count >= 1 && totals.All(s => s.Checks.OfType<JObject>().Any(c =>
                 (string)c["kind"] == "formula" &&
                 Convert.ToDouble(c["value"]) == 1666)),
@@ -271,9 +274,15 @@ internal static class LaneMathTests
             // splits into the same 3 metrics.
             var plan = DatabaseCompiler.Compile(spec);
             var balanceTotals = plan.Stages
-                .Where(s => s.Id.StartsWith("ds-totals-") && s.Id.Contains("balance"))
-                .SelectMany(s => s.Checks.OfType<JObject>())
-                .Where(c => (string)c["kind"] == "formula")
+                .Where(s => s.Id.StartsWith("ds-totals-") &&
+                    s.Args["cells"] is JArray)
+                .SelectMany(s => ((JArray)s.Args["cells"])
+                    .OfType<JObject>()
+                    .Where(c => (string)c["field"] == "balance" &&
+                        c["formula"] != null)
+                    .Select(c => s.Checks.OfType<JObject>()
+                        .First(ch => (string)ch["address"] ==
+                            (string)c["address"])))
                 .Select(c => Convert.ToDouble(c["value"])).OrderBy(v => v).ToList();
             Check(balanceTotals.Count == 3 && balanceTotals[0] == 0 &&
                   balanceTotals[1] == 30 && balanceTotals[2] == 600 &&

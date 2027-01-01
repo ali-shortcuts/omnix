@@ -6,12 +6,12 @@
 
 **Excel · Word · PowerPoint**
 
-[![Release](https://img.shields.io/github/v/release/ali-shortcuts/omnix?label=release&color=0f766e)](https://github.com/ali-shortcuts/omnix/releases/tag/v0.3)
+[![Release](https://img.shields.io/github/v/release/ali-shortcuts/omnix?label=release&color=0f766e)](https://github.com/ali-shortcuts/omnix/releases/tag/v0.4)
 [![CI](https://img.shields.io/github/actions/workflow/status/ali-shortcuts/omnix/build.yml?branch=main&label=Windows%20CI&color=2563eb)](https://github.com/ali-shortcuts/omnix/actions)
 [![License](https://img.shields.io/github/license/ali-shortcuts/omnix?color=7c3aed)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Office-0ea5e9)](#requirements)
 
-**[⬇ Download OMNIX v0.3](https://github.com/ali-shortcuts/omnix/releases/tag/v0.3)** ·
+**[⬇ Download OMNIX v0.4](https://github.com/ali-shortcuts/omnix/releases/tag/v0.4)** ·
 [Engineering playbook](docs/ENGINEERING-PLAYBOOK.md) ·
 [Documentation](docs/README.md) ·
 [Report a bug](https://github.com/ali-shortcuts/omnix/issues/new/choose)
@@ -21,7 +21,7 @@
 ---
 
 > [!IMPORTANT]
-> **Release status: v0.3.** OMNIX passes **84,504 tests** locally; a full green Windows CI run for this build and real desktop Excel, Word, and PowerPoint validation are still pending, tracked in [issue #53](https://github.com/ali-shortcuts/omnix/issues/53). Version numbers are always **exactly two numbers** — the version moves only on an owner-approved release, and v1.0 waits for complete real-Office proof.
+> **Release status: v0.4.** OMNIX passes **90,492 tests** locally; a full green Windows CI run for this build and real desktop Excel, Word, and PowerPoint validation are still pending, tracked in [issue #53](https://github.com/ali-shortcuts/omnix/issues/53). Version numbers are always **exactly two numbers** — the version moves only on an owner-approved release, and v1.0 waits for complete real-Office proof.
 
 ## ✨ What is OMNIX?
 
@@ -39,8 +39,8 @@ You ask in plain language. OMNIX reads the relevant Office context, plans the wo
 
 | Installer | Size | Best for |
 | --- | ---: | --- |
-| **[OMNIX-Setup-0.3-Lite.exe](https://github.com/ali-shortcuts/omnix/releases/tag/v0.3)** | **4,628,575 bytes (~4.6 MB)** | Most users with internet access |
-| **[OMNIX-Setup-0.3-Offline.exe](https://github.com/ali-shortcuts/omnix/releases/tag/v0.3)** | **46,277,971 bytes (~46.3 MB)** | Offline or USB installation; everything bundled |
+| **[OMNIX-Setup-0.4-Lite.exe](https://github.com/ali-shortcuts/omnix/releases/tag/v0.4)** | **See release page** | Most users with internet access |
+| **[OMNIX-Setup-0.4-Offline.exe](https://github.com/ali-shortcuts/omnix/releases/tag/v0.4)** | **See release page** | Offline or USB installation; everything bundled |
 | `SHA256SUMS.txt` | — | Verify both installers |
 
 ### Install in four steps
@@ -49,6 +49,22 @@ You ask in plain language. OMNIX reads the relevant Office context, plans the wo
 2. Run the installer.
 3. If Windows asks for a restart, restart and run Setup again.
 4. Open Office and look for the **OMNIX** tab.
+
+### One-line install (PowerShell)
+
+Close Excel, Word, and PowerPoint, open PowerShell, and run:
+
+```powershell
+irm https://raw.githubusercontent.com/ali-shortcuts/omnix/main/install.ps1 | iex
+```
+
+The script ([`install.ps1`](install.ps1)) downloads the Lite
+installer from the latest release, verifies its SHA-256 against
+that release's `SHA256SUMS.txt`, and runs it only when the hash
+matches. After this first install you never need the command
+again: updates happen inside OMNIX — the **Update** badge at the
+top of the pane downloads the new Lite installer, verifies its
+SHA-256, and starts it.
 
 > [!TIP]
 > Lite downloads the Microsoft VSTO runtime only when it is missing, after consent and SHA-256/Authenticode checks. Offline already contains the runtime, which is why it is larger.
@@ -104,19 +120,19 @@ It handles Jalali dates, AFN and USD separation, local headings, right-to-left l
 - **Reversible work** — journalled changes, accept/reject review, and guarded undo where Office allows it.
 - **Bug monitor** — failures are recorded locally in one sendable JSON file; nothing is uploaded automatically.
 
-## 📊 OMNIX v0.3 at a glance
+## 📊 OMNIX v0.4 at a glance
 
 | Measure | Current value |
 | --- | ---: |
-| Automated tests | **84,504 tests** |
-| Office capabilities | **323** |
-| Excel capabilities | **161** |
-| Word capabilities | **83** |
+| Automated tests | **90,492 tests** |
+| Office capabilities | **340** |
+| Excel capabilities | **163** |
+| Word capabilities | **98** |
 | PowerPoint capabilities | **79** |
-| UI localization | **410 localization keys** |
+| UI localization | **412 localization keys** |
 | UI languages | Persian RTL / English LTR |
-| Lite installer | **4,628,575 bytes (~4.6 MB)** |
-| Offline installer | **46,277,971 bytes (~46.3 MB)** |
+| Lite installer | **Size published with the v0.4 release** |
+| Offline installer | **Size published with the v0.4 release** |
 
 The interface is fully selectable: Persian shows Persian with correct right-to-left layout; English shows English with correct left-to-right layout. Switching does not require restarting Office.
 
@@ -143,7 +159,7 @@ Ask for a school, clinic, shop, fuel station, payroll system, government registe
 - drop-down validation and lookup formulas;
 - totals, balances, stock, and summary metrics;
 - frozen panes, print setup, tab colors, and RTL/LTR sheet direction;
-- visible staged progress with **Stop** and speed control;
+- live progress on the document itself, elapsed seconds in chat, Ctrl+C stops;
 - a final verification pass before it calls the work done.
 
 Sample rows are clearly marked as examples. OMNIX does not invent prices, salary rates, tax rates, or government thresholds.
@@ -186,7 +202,7 @@ Each Office window keeps its own workspace, provider state, cancellation token, 
 
 ## ✅ Honest status
 
-**Proven:** deterministic database logic, capability registry and dispatch, provider routing, installer lifecycle, packaging, security gates, localization parity, and **84,504 tests** in automated Windows and Linux CI.
+**Proven:** deterministic database logic, capability registry and dispatch, provider routing, installer lifecycle, packaging, security gates, localization parity, and **90,492 tests** in automated Windows and Linux CI.
 
 **Not yet proven:** the complete experience inside real desktop Microsoft Office on a user machine. That is exactly what [issue #53](https://github.com/ali-shortcuts/omnix/issues/53) tracks. OMNIX will not claim production proof from CI alone.
 

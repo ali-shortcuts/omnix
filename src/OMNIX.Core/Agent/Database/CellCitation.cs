@@ -219,6 +219,25 @@ namespace OMNIX.Core.Agent.Database
             return first <= last;
         }
 
+        private static bool FreezeBatchNamesSheet(
+            CompiledStage stage, string sheet)
+        {
+            var args = stage.Args == null ? null
+                : stage.Args["args"] as Newtonsoft.Json.Linq.JObject;
+            var items = args == null ? null
+                : args["items"] as Newtonsoft.Json.Linq.JArray;
+            if (items == null) return false;
+            foreach (var token in items)
+            {
+                var item = token as Newtonsoft.Json.Linq.JObject;
+                if (item != null && string.Equals(
+                        (string)item["sheet"], sheet,
+                        StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
         public static List<CellCitation> Build(DatabaseSpec spec, CompiledDatabasePlan plan,
             int completedStages = int.MaxValue)
         {
@@ -282,8 +301,20 @@ namespace OMNIX.Core.Agent.Database
                 // Ready range / formula columns are only true once the
                 // freeze / fill stages ran; a build that stopped right
                 // after creating the table must not cite them as ready.
-                bool freezePlanned = Planned("db-freeze-" + entity.Key);
-                if (!freezePlanned || Created("db-freeze-" + entity.Key))
+                // Freeze batches across sheets (db-freeze-0
+                // items=[{sheet,...}]): planned/created is the
+                // batch stage naming this sheet, not a
+                // per-entity db-freeze-{key} stage.
+                int freezeIndex = stages.FindIndex(s =>
+                    s != null && (s.Id ?? "").StartsWith(
+                        "db-freeze-", StringComparison.Ordinal) &&
+                    FreezeBatchNamesSheet(s, entity.Sheet));
+                bool freezePlanned = freezeIndex >= 0 ||
+                    Planned("db-freeze-" + entity.Key);
+                bool freezeCreated = freezeIndex >= 0
+                    ? freezeIndex < completedStages
+                    : Created("db-freeze-" + entity.Key);
+                if (!freezePlanned || freezeCreated)
                     citations.Add(new CellCitation
                     {
                         Sheet = entity.Sheet,
@@ -316,29 +347,59 @@ namespace OMNIX.Core.Agent.Database
                     {
                         if (s == null) return false;
                         string stageId = s.OriginalId ?? s.Id;
-                        if (stageId == null || !stageId.StartsWith(
-                                "db-fill-" + entity.Key + "-"))
+                        if (stageId == null ||
+                            (!stageId.StartsWith(
+                                "db-fill-" + entity.Key + "-") &&
+                             !stageId.StartsWith(
+                                "db-aggregate-fill-" + entity.Key + "-")))
                             return false;
                         var args = s.Args == null ? null
                             : s.Args["args"] as Newtonsoft.Json.Linq.JObject;
                         var sheetToken = args == null ? null : args["sheet"];
-                        var addressToken = args == null ? null
-                            : args["address"];
                         string sheet = sheetToken != null &&
                             sheetToken.Type ==
                                 Newtonsoft.Json.Linq.JTokenType.String
                             ? (string)sheetToken : null;
                         if (sheet != null && sheet != entity.Sheet)
                             return false;
-                        string address = addressToken != null &&
+                        // Batched fill: top address is only the first
+                        // run; every items[] address is a real fill
+                        // range on this sheet. A malformed item fails
+                        // closed (coverage cannot be disproven).
+                        var addresses = new System.Collections.Generic
+                            .List<string>();
+                        var addressToken = args == null ? null
+                            : args["address"];
+                        addresses.Add(addressToken != null &&
                             addressToken.Type ==
                                 Newtonsoft.Json.Linq.JTokenType.String
-                            ? (string)addressToken : null;
-                        int fillFirst, fillLast;
-                        return address == null ||
-                            !TryAddressColumns(address,
-                                out fillFirst, out fillLast) ||
-                            AddressCoversColumn(address, columnLetter);
+                            ? (string)addressToken : null);
+                        var items = args == null ? null
+                            : args["items"] as Newtonsoft.Json.Linq.JArray;
+                        if (items != null)
+                            foreach (var token in items)
+                            {
+                                var item = token as
+                                    Newtonsoft.Json.Linq.JObject;
+                                var itemAddress = item == null ? null
+                                    : item["address"];
+                                addresses.Add(itemAddress != null &&
+                                    itemAddress.Type == Newtonsoft.Json
+                                        .Linq.JTokenType.String
+                                    ? (string)itemAddress : null);
+                            }
+                        foreach (string address in addresses)
+                        {
+                            int fillFirst, fillLast;
+                            if (address == null ||
+                                !TryAddressColumns(address,
+                                    out fillFirst, out fillLast))
+                                return true;
+                            if (AddressCoversColumn(address,
+                                    columnLetter))
+                                return true;
+                        }
+                        return false;
                     });
                     if ((coveringFill != null &&
                          !Created(coveringFill.OriginalId ??
@@ -359,10 +420,11 @@ namespace OMNIX.Core.Agent.Database
                 }
             }
 
-            if (spec.Summary != null && spec.Summary.Metrics != null &&
-                spec.Summary.Metrics.Count > 0 && Created("db-summary"))
+            var keptMetrics = DatabaseCompiler.KeptSummaryMetrics(spec);
+            if (spec.Summary != null && keptMetrics.Count > 0 &&
+                Created("db-summary"))
             {
-                int rows = spec.Summary.Metrics.Count + (spec.SampleData ? 1 : 0);
+                int rows = keptMetrics.Count + (spec.SampleData ? 1 : 0);
                 citations.Add(new CellCitation
                 {
                     Sheet = spec.Summary.Sheet,
@@ -371,9 +433,9 @@ namespace OMNIX.Core.Agent.Database
                     Label = spec.Summary.Title,
                     Kind = CitationKind.Summary
                 });
-                for (int i = 0; i < spec.Summary.Metrics.Count; i++)
+                for (int i = 0; i < keptMetrics.Count; i++)
                 {
-                    var metric = spec.Summary.Metrics[i];
+                    var metric = keptMetrics[i];
                     if (metric == null) continue;
                     citations.Add(new CellCitation
                     {

@@ -37,7 +37,7 @@ namespace OMNIX.Core.Context
     /// and principal controls, the properties/options each control sets,
     /// and exactly how (or whether) OMNIX is wired to it. Counts are
     /// computed from the entries below — this map deliberately makes no
-    /// claim beyond the 323 catalogued capabilities (161 Excel / 83 Word /
+    /// claim beyond the 326 catalogued capabilities (163 Excel / 84 Word /
     /// 79 PowerPoint) plus the whitelisted tools; controls without wiring
     /// are labelled not-implemented or excluded, never implied available.
     /// Tab/control names follow the English desktop Office UI (2016-2024 /
@@ -299,7 +299,7 @@ namespace OMNIX.Core.Context
             // Draw (optional tab)
             x.Add(E(h,"Draw","","Tools","Draw / Ink to Shape / Ink to Math","","pen, ink strokes","", "not-implemented","Draw tab visibility depends on Office options/touch; ink is not wired"));
             // Page Layout
-            x.Add(E(h,"Page Layout","TabPageLayoutExcel","Page Setup","Margins / Orientation / Size / Print Area / Breaks / Background / Print Titles","","margins, orientation, paper, fit/scale, print area/titles, page order, centering","page.margins,page.orientation,page.paper,page.fit,page.scale,page.center,page.order,print_area.set,print_area.clear,print_titles.rows,print_titles.columns,print_titles.clear","partial","no manual page breaks/background picture"));
+            x.Add(E(h,"Page Layout","TabPageLayoutExcel","Page Setup","Margins / Orientation / Size / Print Area / Breaks / Background / Print Titles","","margins, orientation, paper, fit/scale, print area/titles, page order, centering","page.setup,page.margins,page.orientation,page.paper,page.fit,page.scale,page.center,page.order,print_area.set,print_area.clear,print_titles.rows,print_titles.columns,print_titles.clear","partial","no manual page breaks/background picture"));
             x.Add(E(h,"Page Layout","TabPageLayoutExcel","Scale to Fit","Width / Height / Scale","","pagesWide,pagesTall,scale percent","page.fit,page.scale","implemented"));
             x.Add(E(h,"Page Layout","TabPageLayoutExcel","Sheet Options","Gridlines / Headings (view & print)","","visible true/false","view.gridlines,view.headings,page.paper","partial","print gridlines/headings ride on page.paper options"));
             x.Add(E(h,"Page Layout","TabPageLayoutExcel","Arrange","Bring Forward / Send Backward / Selection Pane / Align / Rotate","","z-order, position, rotation, visibility","shape.zorder,shape.position,shape.rotate,shape.visible","partial","no selection pane/align-to-objects"));
@@ -312,7 +312,7 @@ namespace OMNIX.Core.Context
             // Data
             x.Add(E(h,"Data","TabData","Get & Transform Data","Get Data / From Table/Range / Queries & Connections","","Power Query, external connections","", "excluded","external connections/credentials/SSRF risk; data arrives through bounded OMNIX tools"));
             x.Add(E(h,"Data","TabData","Sort & Filter","Sort / Filter / Clear / Reapply / Advanced","","sort keys+order+header, filter field+criteria, top/custom/by-color, advanced filter","sort.range,sort.multi,filter.apply,filter.clear,filter.remove,filter.top_items,filter.custom,filter.by_color,range.advanced_filter","implemented"));
-            x.Add(E(h,"Data","TabData","Data Tools","Text to Columns / Flash Fill / Remove Duplicates / Data Validation / Consolidate / What-If Analysis","","delimiters, duplicate columns, validation type+alert, goal seek","range.text_to_columns,range.remove_duplicates,validation.list,validation.whole_number,validation.decimal,validation.date,validation.text_length,validation.time,validation.custom_formula,validation.alert,validation.clear,goal_seek","partial","no Flash Fill/Consolidate/Solver/scenarios/data tables"));
+            x.Add(E(h,"Data","TabData","Data Tools","Text to Columns / Flash Fill / Remove Duplicates / Data Validation / Consolidate / What-If Analysis","","delimiters, duplicate columns, validation type+alert, goal seek","range.text_to_columns,range.remove_duplicates,validation.list,validation.batch,validation.whole_number,validation.decimal,validation.date,validation.text_length,validation.time,validation.custom_formula,validation.alert,validation.clear,goal_seek","partial","no Flash Fill/Consolidate/Solver/scenarios/data tables"));
             x.Add(E(h,"Data","TabData","Forecast","What-If Analysis (Goal Seek)","","formulaCell, goal, changingCell","goal_seek","partial","Goal Seek only"));
             x.Add(E(h,"Data","TabData","Outline","Group / Ungroup / Subtotal / Show/Hide Detail","","group rows/columns, outline levels, summary position, subtotal function","outline.group_rows,outline.ungroup_rows,outline.group_columns,outline.ungroup_columns,outline.show_levels,outline.summary_position,range.subtotal","implemented"));
             // Review
@@ -409,7 +409,7 @@ namespace OMNIX.Core.Context
             x.Add(E(h,"Insert","TabInsert","Add-ins","Get Add-ins / My Add-ins","","add-in install","", "excluded","add-in installation excluded"));
             x.Add(E(h,"Review","TabReview","Speech / Accessibility / OneNote","Read Aloud / Check Accessibility / Linked Notes","","speech, accessibility, OneNote links","", "not-implemented",""));
             x.Add(E(h,"View","TabView","Immersive / Page Movement","Immersive Reader / Focus / Vertical-Horizontal Scrolling / Side to Side","","reading views","", "not-implemented",""));
-            x.Add(E(h,"Home","TabHome","Editing","OMNIX templates (official letter / meeting minutes)","","Dari/English letter and minutes with placeholders, never invented data","document.template_letter,document.template_minutes","implemented","OMNIX Object Model operation; no native button"));
+            x.Add(E(h,"Home","TabHome","Editing","OMNIX templates (official letter / meeting minutes / CV / inquiry / proposal / certificate / contract / petition / introduction / leave request / invitation / notice / resignation / job application / commitment / receipt / guarantee)","","Dari/English letter, minutes, خلص سوانح, استعلام, پیشنهاد, تقدیرنامه, قرارداد, عریضه, معرفی‌نامه, درخواست رخصتی, دعوت‌نامه, اطلاعیه, استعفانامه, درخواست وظیفه, تعهدنامه, رسید پول and ضمانت‌نامه with placeholders, never invented data","document.template_letter,document.template_minutes,document.template_cv,document.template_inquiry,document.template_proposal,document.template_certificate,document.template_contract,document.template_petition,document.template_introduction,document.template_leave,document.template_invitation,document.template_notice,document.template_resignation,document.template_job_application,document.template_commitment,document.template_receipt,document.template_guarantee","implemented","OMNIX Object Model operation; no native button"));
         }
 
         // ---------------- PowerPoint ----------------

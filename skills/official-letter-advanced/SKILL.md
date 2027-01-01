@@ -12,12 +12,13 @@ language: fa,en
 priority: 10
 ---
 ## Instructions
-- Scope/entities: Letterhead(organization,branch); Meta(نمبر,date Jalali,مرسل‌الیه,موضوع); Body(intro,request,closing); Sign(name,title,امضا,مهر,attachments).
+- Letterhead(organization,branch); Meta(نمبر,date,مرسل‌الیه,موضوع); Body; Sign(امضا,مهر,attachments).
 - موضوع one clear line.
 - نمبر/date placeholders listed when missing, never invented.
 - attachments count matches list.
 - respectful Dari official tone, canonical terms (ریاست، شعبه، اجراات).
-- Tool: load_skill, then execute_office_capability; preview/confirm, read-back verify, exact report. Simple Dari/English; never invent names/rates/dates; AFN/USD separate.
+- Typed first: document.template_letter, document.template_petition, document.template_introduction, document.template_leave, document.template_notice, document.template_resignation, document.template_job_application, document.template_commitment, document.template_guarantee (مکتوب/عریضه/معرفی‌نامه/درخواست رخصتی/اطلاعیه/استعفانامه/درخواست وظیفه/تعهدنامه/ضمانت‌نامه); never hand-build.
+- load_skill, execute_office_capability; preview, read-back verify. Never invent names/dates.
 ## Checks
 - FORBIDDEN: invented letter number/signature.
 - Iranian substitutes for Afghan terms.
@@ -30,9 +31,9 @@ priority: 10
 ## Learn / self-improve
 - LEARN یادگیری only after verified success: anonymized structure-only recipe, no names/amounts/rows. Never silently self-modify skills/settings/permissions; propose, user approves, eval before promotion.
 ## Dari dictionary
-- مکتوب رسمی پیشرفته: امضا, مرسل‌الیه, مهر, موضوع, مکتوب رسمی ریاست, نامه اداری. Canonical Afghan terms only: دکان، تانگ تیل، طلا فروشی، خوراکه فروشی، دواخانه، رستورانت، مکتب، شفاخانه، پوهنتون، موتر، معاش، حاضری، قرض، باقی‌مانده، موجودی، افغانی/دالر separate.
+- مکتوب رسمی پیشرفته: امضا, مرسل‌الیه, مهر, موضوع, مکتوب رسمی ریاست, نامه اداری. Canonical Afghan terms only.
 ## Action / click map
-- Reveal exact word target before execute_office_capability; verify after. NEVER write title/header/totals/derived formula cells or outside the inspected target.
+- Reveal exact target; verify after. NEVER write outside inspected target, NEVER invent نمبر/date/signature.
 ## Examples
 - «مکتوب رسمی به ریاست معارف بنویس» -> load_skill {official-letter-advanced}, then execute_office_capability; verify and report in Dari.
 - "Write an official letter to the education directorate" -> load_skill {official-letter-advanced}, then execute_office_capability; verify and report.

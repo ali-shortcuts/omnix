@@ -37,7 +37,7 @@ using OMNIX.Core.Ui;
 //     the sweep at a device path.
 //  5. UI exact-rule pins (Ali): activity header is
 //     exactly "Waiting for model", no "Still waiting"
-//     text anywhere, fa/en key parity stays 410.
+//     text anywhere, fa/en key parity stays 412.
 internal static class BughuntUi0107d26Tests
 {
     private static string RepoRoot()
@@ -94,8 +94,8 @@ internal static class BughuntUi0107d26Tests
         int heldOut = 0;
         foreach (var e in examples)
             if (TrainingModes.IsHeldOutText(e.Text)) heldOut++;
-        check(examples.Count == 19557,
-            "ui0107d26: corpus examples 19557 (got " +
+        check(examples.Count == 21022,
+            "ui0107d26: corpus examples 21022 (got " +
             examples.Count + ")");
         check(heldOut == HeldOutAfterFold,
             "ui0107d26: held-out split re-baselined (got " +
@@ -138,8 +138,8 @@ internal static class BughuntUi0107d26Tests
             StringSplitOptions.None).Length - 1;
         int enKeys = enXml.Split(new[] { "x:Key=\"" },
             StringSplitOptions.None).Length - 1;
-        check(faKeys == 410 && enKeys == 410,
-            "ui0107d26 pin: fa/en keys 410");
+        check(faKeys == 412 && enKeys == 412,
+            "ui0107d26 pin: fa/en keys 412");
         // Update check still fail-closed on a draft.
         check(UpdateCheck.ParseRelease(
                 "{\"draft\":true,\"tag_name\":\"v9.9\"}",
@@ -152,5 +152,5 @@ internal static class BughuntUi0107d26Tests
     // 1310/1492 -> 1300/1493 and NB 1186 -> 1187
     // are split-composition noise: the fold renames
     // the token consistently in train and test.
-    private const int HeldOutAfterFold = 3951;
+    private const int HeldOutAfterFold = 4261;
 }

@@ -6,7 +6,7 @@ version: 1.0
 host: word
 title_en: Invitation letter
 title_fa: دعوت‌نامه
-triggers: invitation letter, دعوت‌نامه محفل, کارت دعوت
+triggers: invitation letter, دعوت‌نامه, دعوت نامه, دعوت‌نامه محفل, کارت دعوت, بلنلیک
 task_types: edit, format, report
 language: fa,en
 priority: 10
@@ -17,7 +17,7 @@ priority: 10
 - guest title respectful.
 - map/address detail as given.
 - RSVP contact exact.
-- Tool: load_skill, then execute_office_capability; preview/confirm, read-back verify, exact report. Simple Dari/English; never invent names/rates/dates; AFN/USD separate.
+- Tool: load_skill, then execute_office_capability document.template_invitation {language,host,guest,event,body,date,time,venue,rsvpBy,phone,from} (typed دعوت‌نامه; never hand-build); preview/confirm, read-back verify, exact report. Simple Dari/English; never invent names/rates/dates; AFN/USD separate.
 ## Checks
 - FORBIDDEN: wrong date/venue.
 - guest name misspelled.

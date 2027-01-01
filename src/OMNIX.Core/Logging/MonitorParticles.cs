@@ -504,15 +504,25 @@ namespace OMNIX.Core.Logging
                     ";before=" + PageSetupValue.Format(
                         snapshot[i], spec.Kind), null);
                 long writeStart = RuntimeDiagnosticJournal.StartTimer();
-                attempted[i] = true;
+                // Already at the expected value: the snapshot read
+                // IS the proof, and a PageSetup write is the
+                // expensive leg (printer-driver round trip per
+                // property). Skip it; the readback loop below
+                // still verifies, and rollback skips this spec
+                // (attempted stays false: nothing was written).
+                bool already = PageSetupValue.Matches(
+                    spec.Expected, snapshot[i], spec.Kind,
+                    spec.Tolerance);
+                attempted[i] = !already;
                 try
                 {
-                    spec.Write(spec.Expected);
+                    if (!already) spec.Write(spec.Expected);
                     applied[i] = true;
                     Particle(tool, stage, sheet, range, capability,
                         explicitRequest, spec, "applied",
                         "expected=" + PageSetupValue.Format(
                             spec.Expected, spec.Kind) +
+                        (already ? ";already=true" : "") +
                         ";stepMs=" + RuntimeDiagnosticJournal
                             .ElapsedMs(writeStart), null);
                 }
@@ -616,9 +626,24 @@ namespace OMNIX.Core.Logging
             string stage, string sheet, string range,
             IList<PageSetupSpec> specs)
         {
+            List<string> ignored;
+            return ExecuteCosmeticBatched(tool, stage, sheet, range,
+                specs, out ignored);
+        }
+
+        /// <summary>As above, reporting exactly which properties
+        /// failed: FitToPagesTall alone failing must not roll back
+        /// or fail the whole fit (guard), while Zoom/FitToPagesWide
+        /// failing is a real failure for an explicit page.fit.</summary>
+        public static bool ExecuteCosmeticBatched(string tool,
+            string stage, string sheet, string range,
+            IList<PageSetupSpec> specs, out List<string> failedProperties)
+        {
+            failedProperties = new List<string>();
             if (specs == null || specs.Count == 0) return true;
             long groupStart = RuntimeDiagnosticJournal.StartTimer();
             int verified = 0;
+            int alreadyCount = 0;
             var applied = new System.Collections.Generic.List<string>();
             var failed = new System.Collections.Generic.List<string>();
             foreach (var spec in specs)
@@ -637,6 +662,23 @@ namespace OMNIX.Core.Logging
                         spec, "snapshot_failed",
                         "rootCause=page_setup_snapshot_failed", ex);
                     failed.Add(spec.Property);
+                    continue;
+                }
+                // Already at the expected value (fresh-sheet
+                // defaults: A4/portrait/gridlines-off on many
+                // locales): snapshot read is the verification.
+                // Skipping write+readback saves 2 of the 3
+                // PageSetup COM round trips for that property;
+                // writes are the printer-driver-expensive leg.
+                if (PageSetupValue.Matches(spec.Expected, before,
+                        spec.Kind, spec.Tolerance))
+                {
+                    verified++;
+                    alreadyCount++;
+                    applied.Add(spec.Property + "=" +
+                        PageSetupValue.Format(spec.Expected,
+                            spec.Kind)
+                            .Replace(";", "_").Replace(",", "_"));
                     continue;
                 }
                 try
@@ -682,6 +724,8 @@ namespace OMNIX.Core.Logging
                 failed.Count == 0 ? "verified" : "warning_continued",
                 "properties=" + specs.Count +
                 ";verified=" + verified +
+                (alreadyCount > 0
+                    ? ";already=" + alreadyCount : "") +
                 ";applied=" + string.Join(",", applied.ToArray()) +
                 (failed.Count > 0
                     ? ";failed=" + string.Join(",", failed.ToArray())
@@ -689,6 +733,7 @@ namespace OMNIX.Core.Logging
                 ";totalMs=" + RuntimeDiagnosticJournal
                     .ElapsedMs(groupStart),
                 null);
+            failedProperties = failed;
             return failed.Count == 0;
         }
 

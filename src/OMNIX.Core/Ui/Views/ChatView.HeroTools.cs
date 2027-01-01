@@ -10,7 +10,8 @@ using OMNIX.Core.Logging;
 
 namespace OMNIX.Core.Ui
 {
-    /// <summary>Empty-chat hero (Shortcut Kernel + Preview badge),
+    /// <summary>Empty-chat welcome (neon code-bird over the
+    /// glowing A + Preview pill, Ali approved image 2026-12-31),
     /// categorized Tools panel, and the ☰ update-check hook.
     /// Split from ChatView.xaml.cs to keep that file navigable.</summary>
     public partial class ChatView
@@ -18,16 +19,27 @@ namespace OMNIX.Core.Ui
         private DispatcherTimer _kernelTimer;
         private DispatcherTimer _toolsSearchTimer;
         private bool _heroHooksWired;
+        private bool _neonBuilt;
         private double _kernelAngle;
+        private System.Windows.Media.TranslateTransform _orbitNodeMove;
+        private System.Windows.Media.ScaleTransform _corePulse;
+        private System.Windows.Media.TranslateTransform _birdSway;
+        // One bitmap-cached layer per twinkle group: animating
+        // layer Opacity composites the cached bitmap, while the
+        // old shared-brush opacity animation invalidated every
+        // glyph TextBlock in the group and re-rasterized ~28
+        // glyphs per group on every 50 ms tick.
+        private readonly Canvas[] _twinkleLayers = new Canvas[3];
 
         /// <summary>Raised by the ☰ Check-for-updates item; the
         /// workspace header owns the update banner/button.</summary>
         public event EventHandler CheckUpdatesRequested;
 
-        /// <summary>Hero visible only with zero turns in bubble view.
-        /// The orbit animation is one light 60 ms timer, stopped as
-        /// soon as a message exists or the pane unloads — Office
-        /// never pays for it during real work.</summary>
+        /// <summary>Welcome visible only with zero turns. The neon
+        /// animation is one light timer, paused the moment the
+        /// pane hides, a request runs (busy), a message exists or
+        /// the pane unloads — Office never pays for decoration
+        /// during real work (Ali 2026-12-31).</summary>
         private void UpdateEmptyHero()
         {
             if (!_heroHooksWired)
@@ -36,17 +48,90 @@ namespace OMNIX.Core.Ui
                 // Reparent/reload and tab switches: hero + animation
                 // must re-sync instead of staying stale/static.
                 Loaded += (sender, args) => UpdateEmptyHero();
+                Unloaded += (sender, args) => StopKernelAnimation();
                 IsVisibleChanged += (sender, args) => UpdateEmptyHero();
                 ToolsBorder.PreviewKeyDown += OnToolsPreviewKeyDown;
             }
-            // Every empty new chat carries the Preview badge (Ali),
+            // Every empty new chat carries the Preview pill (Ali),
             // including the plain-transcript view: gating on
             // the old transcript gate hid the badge there.
             bool empty = _allTurns.Count == 0 && IsVisible;
             EmptyHero.Visibility = empty
                 ? Visibility.Visible : Visibility.Collapsed;
-            if (empty) StartKernelAnimation();
+            if (empty) BuildNeonBird();
+            if (NeonBirdLayout.ShouldAnimate(empty, _busy,
+                    MotionAllowed()))
+                StartKernelAnimation();
             else StopKernelAnimation();
+        }
+
+        // One shared FontFamily: constructing it per glyph
+        // (84x) repeated font-family resolution on first open.
+        private static readonly FontFamily NeonGlyphFont =
+            new FontFamily("Consolas, Courier New");
+
+        /// <summary>Materialize the readable code glyphs once
+        /// (bounded count, shared brushes per twinkle group).
+        /// Glow elements are bitmap-cached in XAML; only
+        /// transforms and three cached-layer opacities animate.</summary>
+        private void BuildNeonBird()
+        {
+            if (_neonBuilt) return;
+            // _neonBuilt is set only after a complete build:
+            // setting it first meant one mid-build failure left
+            // partial glyphs, null transforms, and no retry —
+            // the animation tick then threw on every frame.
+            NeonBirdLayer.Children.Clear();
+            var cyan = new[]
+            {
+                Color.FromRgb(0x2E, 0xE6, 0xE6),
+                Color.FromRgb(0x5F, 0xF2, 0xD8),
+                Color.FromRgb(0x1E, 0xB8, 0xE6)
+            };
+            var brushes = new SolidColorBrush[3];
+            for (int i = 0; i < 3; i++)
+            {
+                // Frozen: twinkle animates the cached layer's
+                // Opacity, never the brush, so glyph rendering
+                // is never invalidated by a tick.
+                brushes[i] = new SolidColorBrush(cyan[i]);
+                brushes[i].Freeze();
+                _twinkleLayers[i] = new Canvas
+                {
+                    Width = NeonBirdLayout.CanvasSize,
+                    Height = NeonBirdLayout.CanvasSize,
+                    IsHitTestVisible = false,
+                    CacheMode = new System.Windows.Media
+                        .BitmapCache(1.5)
+                };
+                NeonBirdLayer.Children.Add(_twinkleLayers[i]);
+            }
+            _birdSway = new System.Windows.Media.TranslateTransform();
+            NeonBirdLayer.RenderTransform = _birdSway;
+            foreach (var glyph in NeonBirdLayout.Glyphs())
+            {
+                var text = new TextBlock
+                {
+                    Text = glyph.Text,
+                    FontFamily = NeonGlyphFont,
+                    FontSize = glyph.Size,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = brushes[glyph.TwinkleGroup],
+                    Opacity = glyph.Opacity,
+                    Tag = glyph.TwinkleGroup,
+                    IsHitTestVisible = false
+                };
+                Canvas.SetLeft(text, glyph.X);
+                Canvas.SetTop(text, glyph.Y);
+                _twinkleLayers[glyph.TwinkleGroup]
+                    .Children.Add(text);
+            }
+            _orbitNodeMove =
+                new System.Windows.Media.TranslateTransform();
+            NeonOrbitNode.RenderTransform = _orbitNodeMove;
+            _corePulse = new System.Windows.Media.ScaleTransform(1, 1);
+            NeonCore.RenderTransform = _corePulse;
+            _neonBuilt = true;
         }
 
         /// <summary>Windows "Show animations" (ClientAreaAnimation):
@@ -62,44 +147,79 @@ namespace OMNIX.Core.Ui
         private void StartKernelAnimation()
         {
             if (!MotionAllowed()) { StopKernelAnimation(); return; }
+            BuildNeonBird();
             if (_kernelTimer != null) return;
-            // Reduced motion: Windows "animation effects" off means
-            // the hero stays still (badge/text still show).
-            try
+            // Transform-only animation at ~20 fps: orbit node
+            // travels the tilted ellipse, bird sways a few px,
+            // core pulses by scale, glyph twinkle is three cached-
+            // layer opacities. No layout pass, no per-glyph work,
+            // no glyph re-rasterization per tick.
+            _kernelTimer = new DispatcherTimer(
+                DispatcherPriority.Background)
             {
-                if (!SystemParameters.ClientAreaAnimation) return;
-            }
-            catch { }
-            _kernelTimer = new DispatcherTimer
-            {
-                Interval = TimeSpan.FromMilliseconds(60)
+                Interval = TimeSpan.FromMilliseconds(50)
             };
+            double originX, originY;
+            NeonBirdLayout.OrbitPoint(0, out originX, out originY);
             _kernelTimer.Tick += (sender, args) =>
             {
-                if (!MotionAllowed()) { StopKernelAnimation(); return; }
-                if (!IsVisible ||
-                    EmptyHero.Visibility != Visibility.Visible)
+                if (!_neonBuilt || _orbitNodeMove == null ||
+                    _corePulse == null || _birdSway == null ||
+                    !NeonBirdLayout.ShouldAnimate(
+                        IsVisible &&
+                        EmptyHero.Visibility == Visibility.Visible,
+                        _busy, MotionAllowed()))
+                {
+                    StopKernelAnimation();
                     return;
-                _kernelAngle = (_kernelAngle + 0.045) %
+                }
+                _kernelAngle = (_kernelAngle + 0.055) %
                     (2 * Math.PI);
-                Canvas.SetLeft(KernelNode,
-                    85 + 60 * Math.Cos(_kernelAngle) - 6.5);
-                Canvas.SetTop(KernelNode,
-                    85 + 60 * Math.Sin(_kernelAngle) - 6.5);
-                double pulse = 24 + 3 * Math.Sin(_kernelAngle * 2);
-                KernelCore.Width = pulse;
-                KernelCore.Height = pulse;
-                Canvas.SetLeft(KernelCore, 85 - pulse / 2);
-                Canvas.SetTop(KernelCore, 85 - pulse / 2);
+                double x, y;
+                NeonBirdLayout.OrbitPoint(_kernelAngle,
+                    out x, out y);
+                _orbitNodeMove.X = x - originX;
+                _orbitNodeMove.Y = y - originY;
+                double pulse = 1 + 0.10 *
+                    Math.Sin(_kernelAngle * 2);
+                _corePulse.ScaleX = pulse;
+                _corePulse.ScaleY = pulse;
+                _birdSway.X = 3.5 * Math.Sin(_kernelAngle * 0.5);
+                _birdSway.Y = 2.5 * Math.Cos(_kernelAngle * 0.5);
+                for (int i = 0; i < 3; i++)
+                {
+                    if (_twinkleLayers[i] == null) continue;
+                    double phase = _kernelAngle * 1.5 + i * 2.1;
+                    // Floor 0.85: the old 0.44 trough multiplied
+                    // faint glyphs to ~0.15 effective opacity —
+                    // unreadable. Twinkle stays a shimmer, never
+                    // a fade-out (readable-code rule).
+                    _twinkleLayers[i].Opacity =
+                        0.925 + 0.075 * Math.Sin(phase);
+                }
             };
             _kernelTimer.Start();
         }
 
         private void StopKernelAnimation()
         {
-            if (_kernelTimer == null) return;
-            _kernelTimer.Stop();
-            _kernelTimer = null;
+            if (_kernelTimer != null)
+            {
+                _kernelTimer.Stop();
+                _kernelTimer = null;
+            }
+            // Paused = the composed still mark, not a frozen
+            // mid-twinkle frame (dim brushes, swayed bird,
+            // displaced orbit node) for reduced-motion/hidden.
+            if (_orbitNodeMove != null)
+            { _orbitNodeMove.X = 0; _orbitNodeMove.Y = 0; }
+            if (_birdSway != null)
+            { _birdSway.X = 0; _birdSway.Y = 0; }
+            if (_corePulse != null)
+            { _corePulse.ScaleX = 1; _corePulse.ScaleY = 1; }
+            for (int i = 0; i < _twinkleLayers.Length; i++)
+                if (_twinkleLayers[i] != null)
+                    _twinkleLayers[i].Opacity = 1;
         }
 
         private IInputElement _toolsReturnFocus;

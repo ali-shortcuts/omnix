@@ -97,9 +97,7 @@ internal static class BughuntDb1037Tests
                 "expected " + expected[i] + " got " + value);
         }
         var plan = DatabaseCompiler.Compile(spec);
-        var agg = plan.Stages.FirstOrDefault(
-            s => s.Id == "db-aggregate-cash_book-balance");
-        string formula = agg == null ? "" : (string)agg.Args["formula"];
+        string formula = StageLookup.CellFormula(plan, "balance", "db-aggregate-") ?? "";
         // Expanding range: absolute start, RELATIVE end row so fill-down
         // grows it row by row ($C$5:$C5 at the first data row).
         Check(formula.Contains("$C$5:$C5") && formula.Contains("$D$5:$D5"),

@@ -17,6 +17,7 @@ priority: 10
 - evidence matches CV, no new claims.
 - one page.
 - respectful Dari/English tone.
+- Typed first: document.template_job_application {position,applicant,education,body,deadline,attachments}; بست/evidence only from user/CV.
 - Tool: load_skill, then execute_office_capability; preview/confirm, read-back verify, exact report. Simple Dari/English; never invent names/rates/dates; AFN/USD separate.
 ## Checks
 - FORBIDDEN: claims not in CV/user facts.

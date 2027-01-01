@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a problem with OMNIX v0.3 in Word, Excel, or PowerPoint
+description: Report a problem with OMNIX v0.4 in Word, Excel, or PowerPoint
 title: "[Bug]: "
 labels: ["bug"]
 body:
@@ -55,7 +55,7 @@ body:
     id: package
     attributes:
       label: OMNIX package
-      description: Which v0.3 package did you install?
+      description: Which v0.4 package did you install?
       options:
         - Lite
         - Offline

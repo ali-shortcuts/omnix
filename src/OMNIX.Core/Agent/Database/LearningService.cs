@@ -376,12 +376,54 @@ namespace OMNIX.Core.Agent.Database
             catch { return null; }
         }
 
+        /// <summary>Top-k catalogue structure hint for this
+        /// request's words (1,459-type seeds), or null. Cached
+        /// against the same file stamps as PromptHint plus the
+        /// exact request text: the system prompt is rebuilt every
+        /// gateway round and re-merging every recipe per round
+        /// was the cost PromptHint's cache removed.</summary>
+        private static string _cachedCatalogueKey;
+        private static string _cachedCatalogueRequest;
+        private static string _cachedCatalogueHint;
+
+        public string CatalogueHint(string requestText)
+        {
+            if (IsPaused ||
+                string.IsNullOrWhiteSpace(requestText))
+                return null;
+            try
+            {
+                string key = HintStamp(_recipesPath) + "|" +
+                    HintStamp(_packPath);
+                lock (HintCacheLock)
+                {
+                    if (_cachedCatalogueKey == key &&
+                        _cachedCatalogueRequest == requestText)
+                        return _cachedCatalogueHint;
+                }
+                string hint = RecipeAdvisor.CatalogueHint(
+                    requestText, OpenRecipes().Recipes,
+                    LoadCurrentPackCached());
+                lock (HintCacheLock)
+                {
+                    _cachedCatalogueKey = key;
+                    _cachedCatalogueRequest = requestText;
+                    _cachedCatalogueHint = hint;
+                }
+                return hint;
+            }
+            catch { return null; }
+        }
+
         private static void InvalidateHintCache()
         {
             lock (HintCacheLock)
             {
                 _cachedHintKey = null;
                 _cachedHint = null;
+                _cachedCatalogueKey = null;
+                _cachedCatalogueRequest = null;
+                _cachedCatalogueHint = null;
             }
         }
 

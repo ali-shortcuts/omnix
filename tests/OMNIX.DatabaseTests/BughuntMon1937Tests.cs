@@ -131,7 +131,7 @@ internal static class BughuntMon1937Tests
                     ["operation"] = "seeded_fail1937",
                     ["status"] = "failed", ["summary"] = "seeded",
                     ["tsUtc"] = "2026-01-02T00:00:00.000Z",
-                    ["lastSeenUtc"] = "2027-01-01T00:00:00.000Z",
+                    ["lastSeenUtc"] = "2037-01-01T00:00:00.000Z",
                     ["repeatCount"] = 7, ["durationMs"] = 5
                 },
                 new JObject
@@ -156,7 +156,7 @@ internal static class BughuntMon1937Tests
                   .Contains("2026-01-01T00:00:00") &&
               Newtonsoft.Json.JsonConvert.SerializeObject(
                   doc7["summary"]["lastTsUtc"])
-                  .Contains("2027-01-01T00:00:00") &&
+                  .Contains("2037-01-01T00:00:00") &&
               (int)doc7["summary"]["lastFailure"]["repeatCount"] == 7,
             "mon1937: summary span is min/max incl. lastSeenUtc [" +
               ("" + doc7["summary"]["firstTsUtc"]).Replace("-", "/") + ".." +

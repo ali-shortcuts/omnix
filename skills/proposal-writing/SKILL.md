@@ -17,6 +17,7 @@ priority: 10
 - timeline dates consistent with activities.
 - indicators measurable (number+unit).
 - assumptions and risks stated.
+- Official پیشنهاد منظوری (to a مقام, seeking approval) is NOT a project proposal: use execute_office_capability document.template_proposal {language,organization,letterNumber,date,to,subject,background,proposal,justification,cost,from,attachments}; never invent the proposal or مبلغ.
 - Tool: load_skill, then execute_office_capability; preview/confirm, read-back verify, exact report. Simple Dari/English; never invent names/rates/dates; AFN/USD separate.
 ## Checks
 - FORBIDDEN: budget lines that do not sum to total.

@@ -10,7 +10,7 @@ namespace OMNIX.Core.Agent.Database
     /// workflow template. Each operation compiles, through the same
     /// deterministic DatabaseSpecParser + DatabaseCompiler used by
     /// build_database, to a real staged plan (preview/confirm/live build/
-    /// verify). This is counted separately from the 323 native Office
+    /// verify). This is counted separately from the 324 native Office
     /// capabilities; no descriptor exists without a compilable plan.
     ///
     /// Triple wave (v0.2): 30 -> 105 distinct workflows (75 domain

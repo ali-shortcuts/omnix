@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 
 namespace OMNIX.Core.Tools
 {
@@ -324,6 +325,21 @@ namespace OMNIX.Core.Tools
             if (settingMs <= 0) return 0;
             return Math.Max(1, Math.Min(2000, settingMs));
         }
+
+        /// <summary>Total artificial pacing allowed per request
+        /// outside teaching mode. The per-stage preset multiplied
+        /// by stage count was the cost: default Normal 250 ms ×
+        /// every stage (plus the inspect pace) meant ~20 s of pure
+        /// Task.Delay on a shop build and ~37 s on fuel_station,
+        /// on top of the real COM work — the build looked slow
+        /// even when every stage itself was fast. Pacing exists
+        /// only so the first reveals can paint and be seen; after
+        /// this budget the executor still yields at Background
+        /// dispatcher priority between stages (UiPump), so input
+        /// and rendering stay ahead of the build, but no further
+        /// timer wait is charged. Teaching mode is the explicit
+        /// opt-in to watch every stage slowly and is exempt.</summary>
+        public const int MaxTotalPaceMsPerRequest = 2000;
 
         /// <summary>
         /// Short local status target label, e.g. "Sheet1!A1:F20" or "Slide 3".
@@ -977,7 +993,10 @@ namespace OMNIX.Core.Tools
                 long elapsed = nowMs - _lastMs;
                 if (sameTarget && elapsed < DuplicateWindowMs)
                     return false;
-                if (elapsed < MinIntervalMs) return false;
+                // No min-interval for a DIFFERENT target: throttling
+                // dropped the exact sheet/cell being worked on, so
+                // follow-along lagged behind the real action (Ali:
+                // not accurate). Duplicate suppression only.
             }
             _sheet = sheet;
             _address = address;
@@ -990,6 +1009,182 @@ namespace OMNIX.Core.Tools
             _sheet = null;
             _address = null;
             _lastMs = -1;
+        }
+
+        /// <summary>The gate records a target when it allows
+        /// the reveal, before the host COM runs. When that
+        /// reveal then fails or is skipped (sheet not created
+        /// yet, range invalid), the recorded target suppressed
+        /// the retry of the exact cell being worked on for the
+        /// whole duplicate window — follow-along stayed on the
+        /// wrong sheet while the journal said throttled.
+        /// Forget that one target so the next attempt shows;
+        /// a different recorded target is untouched.</summary>
+        public void Forget(string sheet, string address)
+        {
+            if (string.Equals(sheet ?? "", _sheet ?? "",
+                    StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(address ?? "", _address ?? "",
+                    StringComparison.OrdinalIgnoreCase))
+                Reset();
+        }
+    }
+
+    /// <summary>
+    /// Live follow-along display + journal text (Ali 2026-12-31:
+    /// while OMNIX works, Excel itself shows the real sheet/cell
+    /// being touched, the tool doing it and the ribbon tab it
+    /// belongs to — and the monitor log records exactly that, so
+    /// a bug file proves where OMNIX actually was). The status-bar
+    /// line is for the user's eyes on their own document (real
+    /// sheet name); the journal detail carries only a sheet hash
+    /// + cell address, never document content.
+    /// </summary>
+    public static class LiveFollow
+    {
+        /// <summary>Excel status-bar line, e.g.
+        /// "OMNIX ▸ insert_formula · فروش!D2 · Formulas".
+        /// Empty when there is nothing real to show.</summary>
+        public static string StatusText(string tool, string sheet,
+            string address, string ribbonTab)
+        {
+            tool = Clean(tool, 48);
+            sheet = Clean(sheet, 64);
+            address = Clean(address, 24);
+            ribbonTab = Clean(ribbonTab, 32);
+            if (tool.Length == 0 && sheet.Length == 0) return "";
+            var sb = new System.Text.StringBuilder("OMNIX ▸ ");
+            sb.Append(tool.Length > 0 ? tool : "working");
+            if (sheet.Length > 0)
+            {
+                sb.Append(" · ").Append(sheet);
+                if (address.Length > 0)
+                    sb.Append('!').Append(address);
+            }
+            if (ribbonTab.Length > 0)
+                sb.Append(" · ").Append(RibbonLabel(ribbonTab));
+            return sb.ToString();
+        }
+
+        /// <summary>Journal detail for one reveal decision:
+        /// shown/throttled/skipped plus the exact tool, ribbon
+        /// tab, sheet hash and cell. Sheet names stay out of the
+        /// log (hash only, same rule as office_reveal).</summary>
+        public static string JournalDetail(string outcome,
+            string ribbonTab, string sheetHash, string address)
+        {
+            return "outcome=" + Clean(outcome, 24) +
+                ";ribbon=" + Clean(ribbonTab, 32) +
+                ";sheetHash=" + Clean(sheetHash, 24) +
+                ";cell=" + Clean(address, 24);
+        }
+
+        /// <summary>"TabFormulas" → "Formulas" for display; plain
+        /// labels pass through.</summary>
+        public static string RibbonLabel(string tabIdMso)
+        {
+            string tab = Clean(tabIdMso, 32);
+            if (tab.StartsWith("Tab", StringComparison.Ordinal) &&
+                tab.Length > 3)
+                return tab.Substring(3);
+            return tab;
+        }
+
+        /// <summary>Pure A1 address for a row/column extent,
+        /// byte-identical to Range.Address[false,false]
+        /// ("B2", "B2:I11"): the follow-along gate can decide
+        /// duplicate/throttle from arguments alone, before any
+        /// worksheet enumeration or Range COM call is spent on a
+        /// reveal that will be throttled away. Out-of-grid
+        /// inputs clamp to the sheet bounds.</summary>
+        public static string AddressFor(int row, int column,
+            int rows, int columns)
+        {
+            row = Math.Max(1, Math.Min(1048576, row));
+            column = Math.Max(1, Math.Min(16384, column));
+            int lastRow = Math.Max(row,
+                Math.Min(1048576, row + Math.Max(1, rows) - 1));
+            int lastColumn = Math.Max(column,
+                Math.Min(16384, column + Math.Max(1, columns) - 1));
+            string first = ColumnLetters(column) + row;
+            if (lastRow == row && lastColumn == column)
+                return first;
+            return first + ":" + ColumnLetters(lastColumn) +
+                lastRow;
+        }
+
+        private static string ColumnLetters(int column)
+        {
+            var sb = new System.Text.StringBuilder();
+            while (column > 0)
+            {
+                column--;
+                sb.Insert(0, (char)('A' + column % 26));
+                column /= 26;
+            }
+            return sb.ToString();
+        }
+
+        private static string Clean(string value, int maxChars)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return "";
+            var sb = new System.Text.StringBuilder();
+            foreach (char ch in value.Trim())
+            {
+                if (sb.Length >= maxChars) break;
+                if (char.IsControl(ch) || ch == ';') continue;
+                sb.Append(ch);
+            }
+            return sb.ToString().Trim();
+        }
+    }
+
+    /// <summary>Per-request artificial-pacing budget (see
+    /// VisualLoop.MaxTotalPaceMsPerRequest). Grant() returns how
+    /// much of a requested per-stage pace may actually be waited:
+    /// the full preset while budget remains, a partial final
+    /// grant, then 0 — the caller must still yield (UiPump,
+    /// Background priority) on a 0 grant so clicks and painting
+    /// run between stages. Teaching mode grants in full and
+    /// spends nothing: it is the explicit slow-watch opt-in.
+    /// Thread-safe (CAS): pacing normally runs on the Office
+    /// dispatcher, but a cancelled request unwinding on another
+    /// thread while the next request resets/grants must never
+    /// overspend the budget or tear the counter. Reset at
+    /// request start; if a caller forgets, the failure
+    /// direction is less pacing, never more. A single grant is
+    /// clamped to the EffectivePaceMs ceiling (2000) so a
+    /// corrupt setting can never become an unbounded
+    /// Task.Delay even in teaching mode.</summary>
+    public sealed class PaceBudget
+    {
+        public const int MaxGrantMs = 2000;
+
+        private int _spentMs;
+
+        public int SpentMs
+        { get { return Volatile.Read(ref _spentMs); } }
+
+        public void Reset()
+        { Interlocked.Exchange(ref _spentMs, 0); }
+
+        public int Grant(int requestedMs, bool teachingMode)
+        {
+            if (requestedMs <= 0) return 0;
+            int requested = Math.Min(requestedMs, MaxGrantMs);
+            if (teachingMode) return requested;
+            while (true)
+            {
+                int spent = Volatile.Read(ref _spentMs);
+                int remaining =
+                    VisualLoop.MaxTotalPaceMsPerRequest - spent;
+                if (remaining <= 0) return 0;
+                int granted = Math.Min(requested, remaining);
+                if (Interlocked.CompareExchange(
+                        ref _spentMs, spent + granted, spent) ==
+                    spent)
+                    return granted;
+            }
         }
     }
 }

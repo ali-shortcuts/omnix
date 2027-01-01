@@ -23,7 +23,7 @@
 //     model only, Ctrl+C stop present and no
 //     Stop button, no switch-provider dialog
 //     text, masked API key with eye toggle,
-//     fa/en 410 keys, placeholder parity.
+//     fa/en 412 keys, placeholder parity.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -136,7 +136,7 @@ internal static class BughuntUi2337d26Tests
         int heldOut = 0;
         foreach (var e in examples)
             if (TrainingModes.IsHeldOutText(e.Text)) heldOut++;
-        check(examples.Count == 19557 && heldOut == 3951,
+        check(examples.Count == 21022 && heldOut == 4261,
             "ui2337d26: corpus/split unchanged (got " +
             examples.Count + "/" + heldOut + ")");
 
@@ -216,7 +216,7 @@ internal static class BughuntUi2337d26Tests
             "ui2337d26 pin: masked API key with eye toggle");
         var en = Strings(enXml);
         var fa = Strings(faXml);
-        bool parity = en.Count == 410 && fa.Count == 410;
+        bool parity = en.Count == 412 && fa.Count == 412;
         foreach (var kv in en)
         {
             string faValue;
@@ -226,6 +226,6 @@ internal static class BughuntUi2337d26Tests
                 parity = false;
         }
         check(parity,
-            "ui2337d26 pin: fa/en 410 keys, placeholder parity");
+            "ui2337d26 pin: fa/en 412 keys, placeholder parity");
     }
 }

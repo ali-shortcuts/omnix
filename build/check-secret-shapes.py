@@ -117,14 +117,12 @@ GENERIC_SKIP = ("example", "placeholder", "your", "{", "}", "<", ">", "%",
                 "...", "redacted", "masked", "http", " + ")
 
 # Cheap prefilter: a file with none of these substrings cannot match.
-TRIGGERS = ("sk-", "gsk_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_",
-            "github_pat_", "glpat-", "AKIA", "ASIA", "xox", "xapp-",
-            "AIza", "ya29.", "GOCSPX-", "AQ.", "PRIVATE KEY", "eyJ",
-            "_live_", "_test_", "whsec_", "hf_", "xai-", "pplx-",
-            "npm_", "pypi-", "nvapi-", "csk-", "fw_", "r8_", "SG.",
-            "sq0", "dop_v1_", "shpat_", "sbp_", ":AA", "earer",
-            "://", "assword", "wd=", "ccountKey", "ecret", "oken",
-            "api_key", "apikey", "api-key")
+# Derived from TRIGGER_OF so a pattern class can never be silently
+# unscanned (ABIA/ACCA AWS ids and shpca/pa/ss Shopify shapes were
+# missing from the hand-written list and early-returned clean).
+TRIGGERS = tuple(sorted({t for ts in TRIGGER_OF.values() for t in ts}
+                        | {"ecret", "oken", "api_key", "apikey",
+                           "api-key"}))
 
 
 def entropy(s):

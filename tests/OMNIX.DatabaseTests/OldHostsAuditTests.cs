@@ -81,9 +81,9 @@ internal static class OldHostsAuditTests
                   csproj.Contains("<LogicalName>OMNIX." + host + ".OmnixRibbon.xml</LogicalName>") &&
                   csproj.Contains("<OfficeApplication>" + host + "</OfficeApplication>"),
                 tag + "LoadBehavior 3 + ribbon resource logical name");
-            check(assemblyInfo.Contains("AssemblyVersion(\"0.3.0.0\")") &&
+            check(assemblyInfo.Contains("AssemblyVersion(\"0.4.0.0\")") &&
                   assemblyInfo.Contains("[assembly: ComVisible(false)]"),
-                tag + "assembly v0.3 internal, ComVisible false");
+                tag + "assembly v0.4 internal, ComVisible false");
             check(ribbon.Contains("\"" + ribbonIds[i] + "\"") &&
                   ribbon.Contains("\"OMNIX." + host + ".OmnixRibbon.xml\""),
                 tag + "GetCustomUI ribbonID + resource name match csproj");

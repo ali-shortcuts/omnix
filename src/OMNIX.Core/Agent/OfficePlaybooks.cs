@@ -159,9 +159,25 @@ namespace OMNIX.Core.Agent
         {
             // A huge integer overflowed the (int) cast
             // instead of naming the bound.
-            long value;
-            if(!HasContent(options,"startIndex") || options["startIndex"].Type!=JTokenType.Integer ||
-               !long.TryParse(options["startIndex"].ToString(),out value) || value<1 || value>9997)
+            long value=0;
+            // Schema accepts localized digit strings ("۲") for
+            // integer props and the executor coerces them; the
+            // compiler path refused exactly that Dari shape.
+            bool parsed=false;
+            if(HasContent(options,"startIndex"))
+            {
+                var token=options["startIndex"];
+                if(token.Type==JTokenType.Integer)
+                    parsed=long.TryParse(token.ToString(),out value);
+                else if(token.Type==JTokenType.String)
+                {
+                    int localized=0;
+                    parsed=Util.LocalizedNumber.TryParseInteger(
+                        (string)token,out localized);
+                    value=localized;
+                }
+            }
+            if(!parsed || value<1 || value>9997)
                 throw new ArgumentException("startIndex must be an integer between 1 and 9997 (inspect the presentation first).");
             return (int)value;
         }

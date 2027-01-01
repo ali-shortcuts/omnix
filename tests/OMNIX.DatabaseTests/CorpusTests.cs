@@ -622,8 +622,25 @@ internal static class CorpusTests
             double? expected = MetricValue(spec, entity, metric);
             if (expected == null) continue;
             _valuesReconciled++;
-            // The summary stage must carry a formula of the right aggregate.
             var summaryStage = plan.Stages.FirstOrDefault(s => s.Id == "db-summary");
+            // Zero over the samples (entity has rows) is filler:
+            // the metric row must be ABSENT, unique label or not
+            // (Ali's zero dashboard rows). No-sample entities
+            // keep their dashboard (empty start).
+            if (expected.Value == 0 && entity.Rows.Count > 0)
+            {
+                // Exact label cell, not substring: تعداد حاضری
+                // is a substring of تعداد حاضری حاضر.
+                if (summaryStage != null &&
+                    ((JArray)summaryStage.Args["rows"])
+                        .OfType<JArray>()
+                        .Any(r => r.Count > 0 &&
+                            (string)r[0] == metric.Label))
+                    Fail(where, "zero summary metric shown " +
+                        metric.Label);
+                continue;
+            }
+            // The summary stage must carry a formula of the right aggregate.
             if (summaryStage == null) { Fail(where, "no summary stage"); continue; }
             string needle = metric.Aggregate == "countif" ? "COUNTIF"
                 : metric.Aggregate == "sumif" ? "SUMIFS("
@@ -948,11 +965,21 @@ internal static class CorpusTests
         {
             case "count":
             {
-                var textField = entity.Fields.FirstOrDefault(f => f.Type == "text")
-                                ?? entity.Fields[0];
-                return entity.Rows.Count(r => r[textField.Key] != null &&
-                    r[textField.Key].Type != JTokenType.Null &&
-                    r[textField.Key].ToString().Length > 0);
+                // Mirror the compiler's CountAnyField: a row counts
+                // when ANY typed (non-computed) field is filled,
+                // cancelled rows excluded. Counting only the first
+                // text field read 0 for entities whose samples
+                // leave that field blank (gov attendance/leave),
+                // while Excel correctly counts the rows.
+                var typed = entity.Fields
+                    .Where(f => !f.IsComputed).ToList();
+                if (typed.Count == 0)
+                    typed = new List<DbField> { entity.Fields[0] };
+                return entity.Rows.Count(r =>
+                    !AccountingSemantics.IsExcludedRow(entity, r) &&
+                    typed.Any(f => r[f.Key] != null &&
+                        r[f.Key].Type != JTokenType.Null &&
+                        r[f.Key].ToString().Length > 0));
             }
             case "sum":
             case "average":

@@ -107,9 +107,9 @@ public static class BughuntUi2007Tests
         check(hero.Contains("SystemParameters.ClientAreaAnimation") &&
               hero.Contains("if (!MotionAllowed())") &&
               chatCs.Contains("if (!MotionAllowed())"),
-            "ui2007 motion: kernel and jump respect reduced motion");
-        check(chatXaml.Contains("KernelNode\" Canvas.Left=\"138.5\""),
-            "ui2007 motion: still kernel node has a real position");
+            "ui2007 motion: neon hero and jump respect reduced motion");
+        check(chatXaml.Contains("NeonOrbitNode\" Canvas.Left=\"246\""),
+            "ui2007 motion: still orbit node has a real position");
 
         // Preview badge on empty transcript chat too.
         check(hero.Contains(

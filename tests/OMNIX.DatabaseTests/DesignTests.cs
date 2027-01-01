@@ -33,6 +33,29 @@ internal static class DesignTests
         _eq(expected, actual, name);
     }
 
+    // Cycle8/13: header/title/totals-style/summary styling
+    // ride ds-hdr ranges stages batched across sheets; look
+    // the exact item up by its own sheet + address (items
+    // name their sheet; a single-sheet stage's items fall
+    // back to the stage sheet).
+    private static JObject DesignItem(
+        CompiledDatabasePlan plan, string sheet, string address)
+    {
+        foreach (var stage in plan.Stages.Where(s =>
+                     s.Id.StartsWith("ds-hdr-",
+                         StringComparison.Ordinal)))
+        {
+            var ranges = stage.Args["ranges"] as JArray;
+            if (ranges == null) continue;
+            foreach (var item in ranges.OfType<JObject>())
+                if ((string)item["address"] == address &&
+                    ((string)item["sheet"] ??
+                     (string)stage.Args["sheet"]) == sheet)
+                    return item;
+        }
+        return null;
+    }
+
     private static void ContrastTests()
     {
         // WCAG 2.2 AA: normal text >= 4.5:1, computed not eyeballed.
@@ -203,31 +226,46 @@ internal static class DesignTests
             "design fa: action map derived range");
 
         // Applied finishing stages.
-        var header = plan.Stages.FirstOrDefault(s => s.Id.StartsWith("ds-hdr-") &&
-            (string)s.Args["sheet"] == "شاگردان");
+        var header = plan.Stages.FirstOrDefault(s => s.Id.StartsWith("ds-hdr-"));
         Check(header != null, "design fa: header stage applied");
         if (header != null)
         {
             Eq("format_range", header.Tool, "design fa: header tool");
-            Eq("A4:G4", (string)header.Args["address"], "design fa: header range");
-            Eq(DesignSystem.Accent, (string)header.Args["fillColor"], "design fa: header stage fill");
-            Eq(DesignSystem.AccentInk, (string)header.Args["fontColor"], "design fa: header stage font");
-            Eq(true, (bool)header.Args["bold"], "design fa: header stage bold");
-            Eq("center", (string)header.Args["horizontalAlignment"], "design fa: header stage centred");
-            Eq(true, (bool)header.Args["wrapText"], "design fa: header stage wrap");
+            var headerItem = DesignItem(plan, "شاگردان", "A4:G4");
+            Check(headerItem != null, "design fa: header item merged");
+            if (headerItem != null)
+            {
+                Eq(DesignSystem.Accent, (string)headerItem["fillColor"], "design fa: header stage fill");
+                Eq(DesignSystem.AccentInk, (string)headerItem["fontColor"], "design fa: header stage font");
+                Eq(true, (bool)headerItem["bold"], "design fa: header stage bold");
+                Eq("center", (string)headerItem["horizontalAlignment"], "design fa: header stage centred");
+                Eq(true, (bool)headerItem["wrapText"], "design fa: header stage wrap");
+            }
         }
-        var tab = plan.Stages.FirstOrDefault(s => s.Id.StartsWith("ds-tab-") &&
-            (string)s.Args["args"]["sheet"] == "شاگردان");
-        Check(tab != null && (string)tab.Args["capability"] == "worksheet.tab_color" &&
-              (string)tab.Args["args"]["color"] == DesignSystem.TabData,
-            "design fa: tab colour stage applied");
-        var summaryTab = plan.Stages.FirstOrDefault(s => s.Id.StartsWith("ds-tab-") &&
-            (string)s.Args["args"]["color"] == DesignSystem.TabSummary);
-        Check(summaryTab != null, "design fa: summary tab colour distinct");
-        // v0.3: no ds-print stage — print setup is applied once
-        // per sheet from the create stage's design object.
-        Check(!plan.Stages.Any(s => s.Id.StartsWith("ds-print-")),
-            "design fa: no duplicate print-orientation stage");
+        // Cycle9: tab/print/band batch across sheets in
+        // items; per-sheet coverage is exact via items.
+        var tabItems = plan.Stages
+            .Where(s => s.Id.StartsWith("ds-tab-"))
+            .SelectMany(s => ((JArray)s.Args["args"]["items"])
+                .OfType<JObject>()).ToList();
+        var tab = tabItems.FirstOrDefault(item =>
+            (string)item["sheet"] == "شاگردان");
+        Check(tab != null &&
+              (string)tab["color"] == DesignSystem.TabData &&
+              plan.Stages.Where(s => s.Id.StartsWith("ds-tab-"))
+                  .All(s => (string)s.Args["capability"] ==
+                      "worksheet.tab_color"),
+            "design fa: tab colour item applied");
+        Check(tabItems.Any(item =>
+                (string)item["color"] == DesignSystem.TabSummary),
+            "design fa: summary tab colour distinct");
+        // Batch lane: print setup once per sheet at the end
+        // (batched ds-print page.setup items), deferred from
+        // create — never both, never per-create PageSetup COM.
+        Check(plan.Stages.Where(s => s.Id.StartsWith("ds-print-"))
+                  .Sum(s => ((JArray)s.Args["args"]["items"]).Count) ==
+                  plan.Sheets.Count,
+            "design fa: end print-setup item per sheet");
         var createDesign = Stage(plan, "db-create-students")
             .Args["design"] as JObject;
         Check(createDesign != null &&
@@ -235,57 +273,92 @@ internal static class DesignTests
                   DesignSystem.OrientationFor(
                       spec.Entities[0].Fields),
             "design fa: print orientation in create design");
-        var band = plan.Stages.FirstOrDefault(s => s.Id.StartsWith("ds-band-") &&
-            (string)s.Args["args"]["sheet"] == "شاگردان");
-        Check(band != null && (string)band.Args["capability"] == "conditional.formula" &&
-              (string)band.Args["args"]["formula"] == "=ROW()/2=ROUND(ROW()/2,0)" &&
-              (string)band.Args["args"]["fillColor"] == DesignSystem.BandFill,
-            "design fa: banding stage applied");
+        var band = plan.Stages
+            .Where(s => s.Id.StartsWith("ds-band-"))
+            .SelectMany(s => ((JArray)s.Args["args"]["items"])
+                .OfType<JObject>())
+            .FirstOrDefault(item =>
+                (string)item["sheet"] == "شاگردان");
+        Check(band != null &&
+              (string)band["formula"] == "=ROW()/2=ROUND(ROW()/2,0)" &&
+              (string)band["fillColor"] == DesignSystem.BandFill &&
+              plan.Stages.Where(s => s.Id.StartsWith("ds-band-"))
+                  .All(s => (string)s.Args["capability"] ==
+                      "conditional.formula"),
+            "design fa: banding item applied");
         var neg = plan.Stages.FirstOrDefault(s => s.Id.StartsWith("ds-neg-"));
         Check(neg != null && (string)neg.Args["capability"] == "conditional.cell_value" &&
               (string)neg.Args["args"]["fillColor"] == DesignSystem.DangerFill,
             "design fa: negative balance stage applied");
-        var title = plan.Stages.FirstOrDefault(s => s.Id.StartsWith("ds-title-") &&
-            (string)s.Args["sheet"] == "شاگردان");
-        Check(title != null && (string)title.Args["fillColor"] == DesignSystem.AccentTint &&
-              (int)title.Args["fontSize"] == DesignSystem.TitleFontSize,
-            "design fa: title banner stage applied");
+        var title = DesignItem(plan, "شاگردان", "A1:G1");
+        Check(title != null && (string)title["fillColor"] == DesignSystem.AccentTint &&
+              (int)title["fontSize"] == DesignSystem.TitleFontSize,
+            "design fa: title banner item applied");
 
         // Totals row written with live SUMs and exact expected sample values.
         var totalsBalance = plan.Stages.FirstOrDefault(s =>
-            s.Tool == "insert_formula" && (string)s.Args["address"] == "F206");
-        Check(totalsBalance != null && (string)totalsBalance.Args["formula"] == "=SUM(F5:F204)",
+            s.Id.StartsWith("ds-totals-") && s.Args["cells"] is JArray &&
+            ((JArray)s.Args["cells"]).OfType<JObject>()
+                .Any(c => (string)c["address"] == "F206"));
+        Check(totalsBalance != null &&
+              StageLookup.CellFormula(plan, "balance") == "=SUM(F5:F204)",
             "design fa: totals SUM stage");
         if (totalsBalance != null)
-            Eq(4000.0, Convert.ToDouble(totalsBalance.Checks[0]["value"]),
+            Eq(4000.0, Convert.ToDouble(totalsBalance.Checks
+                .OfType<JObject>()
+                .First(c => (string)c["address"] == "F206")["value"]),
                 "design fa: totals expected balance 4000");
-        var totalsLabel = plan.Stages.FirstOrDefault(s =>
-            s.Tool == "write_to_cell" && (string)s.Args["value"] == "مجموع");
+        var totalsLabel = plan.Stages
+            .Where(s => s.Args["cells"] is JArray)
+            .SelectMany(s => ((JArray)s.Args["cells"])
+                .OfType<JObject>())
+            .FirstOrDefault(c => (string)c["value"] == "مجموع");
         Check(totalsLabel != null, "design fa: totals label stage");
-        var totalsStyle = plan.Stages.FirstOrDefault(s => s.Id.StartsWith("ds-totals-style-"));
-        Check(totalsStyle != null && (bool)totalsStyle.Args["bold"] &&
-              (string)totalsStyle.Args["fillColor"] == DesignSystem.AccentTint,
+        var totalsStyle = plan.Stages
+            .Where(s => s.Id.StartsWith("ds-hdr-"))
+            .SelectMany(s => ((JArray)s.Args["ranges"])
+                .OfType<JObject>())
+            .FirstOrDefault(item =>
+                ((string)item["address"] ?? "")
+                    .StartsWith("A206", StringComparison.Ordinal));
+        Check(totalsStyle != null && (bool)totalsStyle["bold"] &&
+              (string)totalsStyle["fillColor"] == DesignSystem.AccentTint,
             "design fa: totals style bold tinted");
 
         // Per-column format stages carry design alignment + derived marking.
-        var nameFormat = Stage(plan, "db-format-students-name");
-        Check(nameFormat != null && (string)nameFormat.Args["horizontalAlignment"] == "right" &&
-              (string)nameFormat.Args["border"] == "thin",
-            "design fa: text column format stage");
-        var balanceFormat = Stage(plan, "db-format-students-balance");
+        var nameFormat = StageLookup.FormatItem(plan, spec, "students", "name");
+        var bodyFormat = StageLookup.FormatBodyItem(plan, spec, "students");
+        Check(nameFormat != null && (string)nameFormat["horizontalAlignment"] == "right" &&
+              bodyFormat != null && (string)bodyFormat["border"] == "thin",
+            "design fa: text column format stage, border batched on body");
+        var balanceFormat = StageLookup.FormatItem(plan, spec, "students", "balance");
         Check(balanceFormat != null &&
-              (string)balanceFormat.Args["fillColor"] == DesignSystem.DerivedFill &&
-              (bool)balanceFormat.Args["italic"] &&
-              (string)balanceFormat.Args["horizontalAlignment"] == "right",
+              (string)balanceFormat["fillColor"] == DesignSystem.DerivedFill &&
+              (bool)balanceFormat["italic"] &&
+              (string)balanceFormat["horizontalAlignment"] == "right",
             "design fa: derived column marked");
-        var feeFormat = Stage(plan, "db-format-students-fee");
+        var feeFormat = StageLookup.FormatItem(plan, spec, "students", "fee");
         Check(feeFormat != null &&
-              (string)feeFormat.Args["numberFormat"] == DesignSystem.MoneyFormatFa,
+              (string)feeFormat["numberFormat"] == DesignSystem.MoneyFormatFa,
             "design fa: money column format stage");
 
-        // Summary design: value column highlighted, note styled.
-        Check(Stage(plan, "ds-summary-value") != null, "design fa: summary value stage");
-        Check(Stage(plan, "ds-summary-note") != null, "design fa: summary note stage");
+        // Summary design: value column highlighted, note
+        // styled — merged into the summary sheet's ds-hdr
+        // ranges stage (cycle8), items exact.
+        var designItems = plan.Stages
+            .Where(s => s.Id.StartsWith("ds-hdr-"))
+            .SelectMany(s => ((JArray)s.Args["ranges"])
+                .OfType<JObject>()).ToList();
+        Check(designItems.Any(item =>
+                  ((string)item["address"] ?? "")
+                      .StartsWith("B5:B", StringComparison.Ordinal) &&
+                  (bool)item["bold"]),
+            "design fa: summary value item merged");
+        Check(designItems.Any(item =>
+                  item["autofitRows"] != null &&
+                  (bool)item["autofitRows"] &&
+                  (bool)item["wrapText"]),
+            "design fa: summary note item merged");
         var summaryDesign = DesignOf(Stage(plan, "db-summary"));
         Eq("summary", (string)summaryDesign["role"], "design fa: summary role");
         Eq(DesignSystem.TabSummary, (string)summaryDesign["tabColor"], "design fa: summary tab in design");
@@ -315,18 +388,33 @@ internal static class DesignTests
         Eq(DesignSystem.MoneyFormatEn, (string)cols[2]["numberFormat"], "design en: money format");
         Check(((string)design["print"]["footer"]).Contains("Page &P of &N"),
             "design en: footer page numbers");
-        var header = plan.Stages.FirstOrDefault(s => s.Id.StartsWith("ds-hdr-") &&
-            (string)s.Args["sheet"] == "Books");
-        Check(header != null && (string)header.Args["fillColor"] == DesignSystem.Accent,
+        var header = plan.Stages.FirstOrDefault(s => s.Id.StartsWith("ds-hdr-"));
+        var headerItemEn = DesignItem(plan, "Books", "A4:E4");
+        Check(header != null && headerItemEn != null &&
+              (string)headerItemEn["fillColor"] == DesignSystem.Accent,
             "design en: header stage applied");
         var totals = plan.Stages.FirstOrDefault(s =>
-            s.Tool == "insert_formula" && (string)s.Args["formula"] == "=SUM(E5:E104)");
+            s.Id.StartsWith("ds-totals-") &&
+            s.Args["cells"] is JArray &&
+            ((JArray)s.Args["cells"]).OfType<JObject>().Any(c =>
+                (string)c["formula"] == "=SUM(E5:E104)"));
         Check(totals != null, "design en: totals SUM stage");
         if (totals != null)
-            Eq(1500.0, Convert.ToDouble(totals.Checks[0]["value"]),
+            Eq(1500.0, Convert.ToDouble(totals.Checks
+                .OfType<JObject>()
+                .First(c => (string)c["kind"] == "formula" &&
+                    (string)c["address"] ==
+                    (string)((JArray)totals.Args["cells"])
+                        .OfType<JObject>()
+                        .First(cell => (string)cell["formula"] ==
+                            "=SUM(E5:E104)")["address"])
+                ["value"]),
                 "design en: totals expected value 1500");
-        var label = plan.Stages.FirstOrDefault(s =>
-            s.Tool == "write_to_cell" && (string)s.Args["value"] == "Total");
+        var label = plan.Stages
+            .Where(s => s.Args["cells"] is JArray)
+            .SelectMany(s => ((JArray)s.Args["cells"])
+                .OfType<JObject>())
+            .FirstOrDefault(c => (string)c["value"] == "Total");
         Check(label != null, "design en: totals label stage");
     }
 
@@ -364,9 +452,10 @@ internal static class DesignTests
         Check(create.Checks.Any(c => (string)c["kind"] == "heading" &&
               ((string)c["address"]).EndsWith("1")),
             "design consume fa: heading check is title row 1");
-        var titleStage = plan.Stages.FirstOrDefault(st => st.Id.StartsWith("ds-title-"));
-        Check(titleStage == null || ((string)titleStage.Args["address"]).EndsWith("1"),
-            "design consume fa: title style stage does not restyle subtitle");
+        var titleItem = DesignItem(plan, "شاگردان", "A1:C1");
+        Check(titleItem != null &&
+              !plan.Stages.Any(st => st.Id.StartsWith("ds-title-")),
+            "design consume fa: title item merged, row 1 only");
 
         // English: Gregorian date, left alignment.
         var enDesign = DesignSystem.SheetDesign(

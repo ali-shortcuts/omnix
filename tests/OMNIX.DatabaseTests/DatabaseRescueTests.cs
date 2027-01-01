@@ -266,8 +266,12 @@ internal static class DatabaseRescueTests
         check(adapter.Contains("FindWorksheet") &&
               !adapter.Contains("Worksheets[sheetName]"),
             "bugfile: reveal safe sheet lookup, no BADINDEX");
+        // Direct name lookup is allowed only behind the
+        // COMException guard that lands in the same failed
+        // postcondition (cycle2 stage lane COM diet).
         check(post.Contains("Planned sheet does not exist yet") &&
-              !post.Contains("Worksheets[(string)c[\"sheet\"]]"),
+              post.Contains(
+                  "catch(System.Runtime.InteropServices.COMException)"),
             "bugfile: postcondition missing sheet is failure, not COM error");
         check(plan.Contains("Retry after a compiled build that applied nothing"),
             "bugfile: compiled retry after zero-applied failure allowed");

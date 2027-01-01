@@ -224,12 +224,12 @@ internal static class BughuntUi1237Dec25Tests
                     kv.Value.ToString("R",
                         System.Globalization.CultureInfo.InvariantCulture))));
         check(scores.Count == 3 && comp.Count == 3 &&
-              scores["skill-a"] == -9.062689605138619 &&
-              scores["skill-b"] == -6.179487397874652 &&
-              scores["skill-c"] == -11.359557467526411 &&
-              comp["skill-a"] == 6.641269876261292 &&
-              comp["skill-b"] == 8.74945436884882 &&
-              comp["skill-c"] == 5.358266394213977 &&
+              scores["skill-a"] == -9.069046237416897 &&
+              scores["skill-b"] == -6.181324135912975 &&
+              scores["skill-c"] == -11.37038602209136 &&
+              comp["skill-a"] == 6.6442890936281565 &&
+              comp["skill-b"] == 8.752592735456243 &&
+              comp["skill-c"] == 5.360852331876163 &&
               nb.Predict("alpha beta") == "skill-b",
             "ui1237dec25: naive bayes golden unchanged");
 
@@ -258,12 +258,14 @@ internal static class BughuntUi1237Dec25Tests
                 System.Globalization.CultureInfo.InvariantCulture) +
             " firstTop=" + corpusNb.Predict(test[0].Text));
         // Re-baselined 2026-12-27 final integration: corpus
-        // 7,263 -> 19,557, split 5770/1493 -> 15606/3951,
-        // golden follows (correct 3387/3951 = 85.7%).
-        check(test.Count == 3951 && correct == 3387 &&
+        // 7,263 -> 21,021, split 5770/1493 -> 16760/4261.
+        // Re-baselined 2026-12-31: page.setup record makes
+        // 21,022, held-out stays 4261, correct unchanged
+        // (3621/4261 = 85.0%), IDF golden follows.
+        check(test.Count == 4261 && correct == 3621 &&
               compCorrect == 189 &&
               corpusNb.Predict(test[0].Text) == "excel-formulas" &&
-              Math.Abs(sortedSum - -59883.112471967885) < 1e-6,
+              Math.Abs(sortedSum - -60693.963746402565) < 1e-6,
             "ui1237dec25: naive bayes corpus results unchanged");
     }
 }

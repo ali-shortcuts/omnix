@@ -68,6 +68,51 @@ namespace OMNIX.Core.Context
             Add(x, "document.template_minutes", "Templates",
                 "Append meeting minutes (صورت‌جلسه) or English minutes at the document end; attendees/decisions are never invented. Journal-reversible while unchanged.",
                 "language=fa|en (default fa),title(optional, default صورت‌جلسه/Meeting minutes),date,time,place,attendees[],agenda[],decisions[{text,owner,due}],notes[],chair,recorder");
+            Add(x, "document.template_cv", "Templates",
+                "Append a Dari خلص سوانح / English CV at the document end from the user's real details only; missing name/contact stay listed placeholders, experience/education are never invented. Journal-reversible while unchanged.",
+                "language=fa|en (default fa),name,profession,phone,email,city,summary,experience[{role,organization,dates,details}],education[{degree,school,dates,details}],skills[],languages[]");
+            Add(x, "document.template_inquiry", "Templates",
+                "Append an Afghan official inquiry (استعلام, incl. استعلام قیمت / price inquiry) or English inquiry at the document end; questions, items and the reply deadline are never invented, missing number/date/deadline stay listed placeholders. Journal-reversible while unchanged.",
+                "language=fa|en (default fa),organization,letterNumber,date,to,subject,body,questions[],items[{name,quantity,specification}],replyBy,from,attachments[]");
+            Add(x, "document.template_proposal", "Templates",
+                "Append an Afghan official proposal (پیشنهاد seeking منظوری) or English proposal at the document end; the proposal and any amount come only from the user, missing مقام/منظوری stay listed placeholders. Journal-reversible while unchanged.",
+                "language=fa|en (default fa),organization,letterNumber,date,to,subject,background,proposal,justification,cost,from,attachments[]");
+            Add(x, "document.template_certificate", "Templates",
+                "Append a تقدیرنامه / تصدیق‌نامه (certificate of appreciation) or English certificate at the document end; the achievement comes only from the user, missing نمبر/تاریخ/گیرنده stay listed placeholders. Journal-reversible while unchanged.",
+                "language=fa|en (default fa),organization,certificateNumber,date,recipient,title(optional, default تقدیرنامه),achievement,from,attachments[]");
+            Add(x, "document.template_contract", "Templates",
+                "Append a قرارداد / توافق‌نامه (contract) or English contract draft at the document end; parties, amount and clauses come only from the user, missing parties/dates/witnesses stay listed placeholders; a draft for review, not legal advice. Journal-reversible while unchanged.",
+                "language=fa|en (default fa),title(optional, default قرارداد),contractNumber,date,place,partyOne,partyTwo,subject,amount,duration,startDate,endDate,terms[],witnesses[]");
+            Add(x, "document.template_petition", "Templates",
+                "Append an عریضه (formal petition to an authority) or English petition at the document end; subject plus شرح/درخواست come only from the user, missing petitioner/phone/اجراات stay listed placeholders. Journal-reversible while unchanged.",
+                "language=fa|en (default fa),to,subject,body,request,petitioner,fatherName,residence,phone,date,attachments[]");
+            Add(x, "document.template_introduction", "Templates",
+                "Append a معرفی‌نامه (introduction/referral letter) or English introduction letter at the document end; the person and purpose come only from the user, missing نمبر/اعتبار stay listed placeholders. Journal-reversible while unchanged.",
+                "language=fa|en (default fa),organization,letterNumber,date,to,person,role,purpose,validFrom,validUntil,from,attachments[]");
+            Add(x, "document.template_leave", "Templates",
+                "Append a درخواست رخصتی (leave request) or English leave request at the document end; the دلیل comes only from the user, مدت never longer than the date span, missing کارمند/نوع رخصتی/منظوری stay listed placeholders. Journal-reversible while unchanged.",
+                "language=fa|en (default fa),organization,to,employee,role,leaveType,startDate,endDate,days,reason,substitute,phone,date,attachments[]");
+            Add(x, "document.template_invitation", "Templates",
+                "Append a دعوت‌نامه (invitation) or English invitation at the document end; the محفل comes only from the user, مهلت تأیید حضور never after the event date, missing مهمان/تاریخ/ساعت/مکان/تماس stay listed placeholders. Journal-reversible while unchanged.",
+                "language=fa|en (default fa),host,guest,event,body,date,time,venue,rsvpBy,phone,from");
+            Add(x, "document.template_notice", "Templates",
+                "Append an اطلاعیه / اعلان (official notice) or English notice at the document end; title and متن come only from the user, مهلت/تطبیق never before the نشر date, missing نمبر/مخاطبین/مهلت/تماس stay listed placeholders. Journal-reversible while unchanged.",
+                "language=fa|en (default fa),organization,noticeNumber,date,title,audience,body,effectiveDate,deadline,phone,from,attachments[]");
+            Add(x, "document.template_resignation", "Templates",
+                "Append an استعفانامه (resignation letter) or English resignation at the document end; the دلیل comes only from the user, آخرین روز کاری never before the نامه date, missing کارمند/وظیفه/منظوری stay listed placeholders. Journal-reversible while unchanged.",
+                "language=fa|en (default fa),organization,to,employee,role,reason,body,date,effectiveDate,handover,phone,attachments[]");
+            Add(x, "document.template_job_application", "Templates",
+                "Append a درخواست وظیفه / عریضه استخدام (job application / cover letter) or English application at the document end; the بست comes only from the user, مهلت تسلیم never before the نامه date, missing درخواست‌دهنده/تحصیلات/مهلت/ضمایم stay listed placeholders. Journal-reversible while unchanged.",
+                "language=fa|en (default fa),organization,to,position,applicant,fatherName,education,body,phone,email,date,deadline,attachments[]");
+            Add(x, "document.template_commitment", "Templates",
+                "Append a تعهدنامه (commitment letter / undertaking) or English commitment at the document end; the commitments come only from the user and no penalty clause is invented, ختم اعتبار never before the نامه date, missing تعهددهنده/موضوع/اعتبار/شاهدان stay listed placeholders. Journal-reversible while unchanged.",
+                "language=fa|en (default fa),organization,person,fatherName,role,subject,commitments[],body,date,validUntil,consequence,witnesses[],phone,attachments[]");
+            Add(x, "document.template_receipt", "Templates",
+                "Append a رسید پول (money receipt) or English receipt at the document end; the amount, currency (AFN افغانی / USD دالر) and بابت come only from the user, مبلغ به عدد و حروف always equal, missing نمبر/تاریخ/نام‌ها stay listed placeholders. Journal-reversible while unchanged.",
+                "language=fa|en (default fa),organization,receiptNumber,date,receivedFrom,amount,currency=AFN|USD,purpose,paymentMethod,balance,receivedBy,phone,body");
+            Add(x, "document.template_guarantee", "Templates",
+                "Append a ضمانت‌نامه (guarantee letter) or English guarantee at the document end; the obligation comes only from the user and no liability is added, an amount needs its currency, ختم اعتبار never before the نامه date, missing ضامن/شخص/اعتبار/شاهدان stay listed placeholders. Journal-reversible while unchanged.",
+                "language=fa|en (default fa),organization,to,guarantor,guarantorFather,person,personFather,subject,obligation,amount,currency=AFN|USD,body,date,validUntil,witnesses[],phone,attachments[]");
             Add(x, "selection.direction", "Formatting",
                 "Set selected paragraphs to Persian/Dari RTL or English LTR: reading order, start alignment, proofing language and optional font (incl. complex-script font).",
                 "language=fa|en|direction=rtl|ltr,alignment=start|justify|center|keep (default start),fontName(optional)");
@@ -130,13 +175,42 @@ namespace OMNIX.Core.Context
             // (only templates/direction checked this before).
             RequireWritable(doc);
             if (id == "document.template_letter" ||
-                id == "document.template_minutes")
+                id == "document.template_minutes" ||
+                id == "document.template_inquiry" ||
+                id == "document.template_proposal" ||
+                id == "document.template_certificate" ||
+                id == "document.template_contract" ||
+                id == "document.template_petition" ||
+                id == "document.template_introduction" ||
+                id == "document.template_leave" ||
+                id == "document.template_invitation" ||
+                id == "document.template_notice" ||
+                id == "document.template_resignation" ||
+                id == "document.template_job_application" ||
+                id == "document.template_commitment" ||
+                id == "document.template_receipt" ||
+                id == "document.template_guarantee")
                 ValidateTemplateDates(a);
             var sel = app.Selection;
             switch (id)
             {
                 case "document.template_letter":
                 case "document.template_minutes":
+                case "document.template_cv":
+                case "document.template_inquiry":
+                case "document.template_proposal":
+                case "document.template_certificate":
+                case "document.template_contract":
+                case "document.template_petition":
+                case "document.template_introduction":
+                case "document.template_leave":
+                case "document.template_invitation":
+                case "document.template_notice":
+                case "document.template_resignation":
+                case "document.template_job_application":
+                case "document.template_commitment":
+                case "document.template_receipt":
+                case "document.template_guarantee":
                     RequireWritable(doc);
                     RequireAppendable(doc);
                     preview += "\nDocument: " + doc.Name + " (" +
@@ -258,12 +332,41 @@ namespace OMNIX.Core.Context
             WordLane.PreviewText(id, a);
             RequireWritable(doc);
             if (id == "document.template_letter" ||
-                id == "document.template_minutes")
+                id == "document.template_minutes" ||
+                id == "document.template_inquiry" ||
+                id == "document.template_proposal" ||
+                id == "document.template_certificate" ||
+                id == "document.template_contract" ||
+                id == "document.template_petition" ||
+                id == "document.template_introduction" ||
+                id == "document.template_leave" ||
+                id == "document.template_invitation" ||
+                id == "document.template_notice" ||
+                id == "document.template_resignation" ||
+                id == "document.template_job_application" ||
+                id == "document.template_commitment" ||
+                id == "document.template_receipt" ||
+                id == "document.template_guarantee")
                 ValidateTemplateDates(a);
             switch (id)
             {
                 case "document.template_letter":
                 case "document.template_minutes":
+                case "document.template_cv":
+                case "document.template_inquiry":
+                case "document.template_proposal":
+                case "document.template_certificate":
+                case "document.template_contract":
+                case "document.template_petition":
+                case "document.template_introduction":
+                case "document.template_leave":
+                case "document.template_invitation":
+                case "document.template_notice":
+                case "document.template_resignation":
+                case "document.template_job_application":
+                case "document.template_commitment":
+                case "document.template_receipt":
+                case "document.template_guarantee":
                     ApplyTemplate(doc, WordLane.PlanTemplate(id, a));
                     return true;
                 case "selection.direction":
@@ -543,6 +646,23 @@ namespace OMNIX.Core.Context
         private static void ValidateTemplateDates(JObject a)
         {
             ValidateNumericDate(CapabilityArgs.S(a, "date", ""), "date");
+            ValidateNumericDate(
+                CapabilityArgs.S(a, "replyBy", ""), "replyBy");
+            ValidateNumericDate(
+                CapabilityArgs.S(a, "startDate", ""), "startDate");
+            ValidateNumericDate(
+                CapabilityArgs.S(a, "endDate", ""), "endDate");
+            ValidateNumericDate(
+                CapabilityArgs.S(a, "validFrom", ""), "validFrom");
+            ValidateNumericDate(
+                CapabilityArgs.S(a, "validUntil", ""), "validUntil");
+            ValidateNumericDate(
+                CapabilityArgs.S(a, "rsvpBy", ""), "rsvpBy");
+            ValidateNumericDate(
+                CapabilityArgs.S(a, "effectiveDate", ""),
+                "effectiveDate");
+            ValidateNumericDate(
+                CapabilityArgs.S(a, "deadline", ""), "deadline");
             ValidateNumericTime(CapabilityArgs.S(a, "time", ""), "time");
             var decisions = a == null ? null : a["decisions"] as JArray;
             if (decisions != null)

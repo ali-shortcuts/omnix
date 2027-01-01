@@ -84,15 +84,36 @@ public static class ModelAlignmentTests
             "حتماً:\n{\"tool\":\"list_office_capabilities\",\"args\":{\"query\":\"chart\"}"),
             ToolNames.ListOfficeCapabilities, "chart"),
             "align: prose + truncated read JSON salvaged");
-        check(ToolCallParser.Parse(
-            "{\"tool\":\"create_data_table\",\"args\":{\"sheet\":\"Data\",\"headers\":[\"نام\"]}") == null,
-            "align: truncated WRITE JSON never salvaged");
-        check(ToolCallParser.Parse(
-            "{\"tool\":\"submit_execution_plan\",\"args\":{\"steps\":[{\"id\":\"s1\"}") == null,
-            "align: truncated plan submit never salvaged");
-        check(ToolCallParser.Parse(
-            "{\"tool\":\"load_skill\",\"args\":{\"domain\":\"excel-datab") == null,
-            "align: mid-string truncation not salvaged");
+        // Cycle11: truncated write/plan/mid-string calls
+        // return named + SalvagedTruncated with sentinel
+        // args (schema-invalid, never execute) so the
+        // gateway repair turn runs; null was a silent
+        // empty final answer with no repair.
+        var truncWrite = ToolCallParser.Parse(
+            "{\"tool\":\"create_data_table\",\"args\":{\"sheet\":\"Data\",\"headers\":[\"نام\"]}");
+        string truncError;
+        check(truncWrite != null &&
+              truncWrite.Name == "create_data_table" &&
+              truncWrite.SalvagedTruncated &&
+              !ToolSchemas.ValidateArguments(truncWrite.Name,
+                  truncWrite.ArgumentsJson, out truncError),
+            "align: truncated WRITE JSON flagged, never executes");
+        var truncPlan = ToolCallParser.Parse(
+            "{\"tool\":\"submit_execution_plan\",\"args\":{\"steps\":[{\"id\":\"s1\"}");
+        check(truncPlan != null &&
+              truncPlan.Name == "submit_execution_plan" &&
+              truncPlan.SalvagedTruncated &&
+              !ToolSchemas.ValidateArguments(truncPlan.Name,
+                  truncPlan.ArgumentsJson, out truncError),
+            "align: truncated plan submit flagged, never executes");
+        var truncMid = ToolCallParser.Parse(
+            "{\"tool\":\"load_skill\",\"args\":{\"domain\":\"excel-datab");
+        check(truncMid != null &&
+              truncMid.Name == "load_skill" &&
+              truncMid.SalvagedTruncated &&
+              !ToolSchemas.ValidateArguments(truncMid.Name,
+                  truncMid.ArgumentsJson, out truncError),
+            "align: mid-string truncation flagged, never executes");
         check(ToolCallParser.CloseTruncatedJson(
             "{\"a\":1} trailing prose") == null,
             "align: complete JSON + prose is not truncation");

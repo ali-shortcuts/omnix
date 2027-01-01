@@ -428,6 +428,7 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
         <!-- Earlier-history loader: only present when older messages are not rendered. -->
@@ -458,46 +459,86 @@
                          AutomationProperties.AutomationId="OMNIX.ConversationBody" AutomationProperties.Name="{DynamicResource S.A11y.Conversation}">
                 <FlowDocument PagePadding="0" ColumnWidth="Infinity" FontFamily="Arial, Tahoma" FontSize="15.5" LineHeight="27" />
             </RichTextBox>
-            <!-- Empty-chat hero: Shortcut Kernel mark (A-shaped shortcut
-                 path around a living core dot, one orbiting node) +
-                 Preview badge. Shown only while the chat is empty;
-                 animation is a light dispatcher timer in code-behind
-                 that stops the moment a message exists. -->
+            <!-- Empty-chat welcome (Ali approved image 2026-12-31):
+                 neon code-bird — readable code glyphs (&lt;/&gt; {}
+                 [] =&gt; #) forming a bird sweeping over a glowing A
+                 with a tilted orbit ring and core orb, on black in
+                 both themes. Exactly two texts: the Preview pill
+                 and "How can OMNIX help?" — nothing else. Glyphs are
+                 materialized once in code-behind from the pure
+                 NeonBirdLayout; animation is transform-only and
+                 pauses while hidden or busy. -->
             <Grid x:Name="EmptyHero" IsHitTestVisible="False"
+                  Background="#FF000208"
                   AutomationProperties.AutomationId="OMNIX.EmptyHero">
-                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Margin="16">
-                    <Canvas x:Name="KernelCanvas" Width="170" Height="170"
-                            HorizontalAlignment="Center">
-                        <Ellipse Canvas.Left="25" Canvas.Top="25" Width="120" Height="120"
-                                 Stroke="{DynamicResource B.Border}" StrokeThickness="1.5"
-                                 StrokeDashArray="3 5" Opacity="0.7" />
-                        <Path Stroke="{DynamicResource B.Accent}" StrokeThickness="7"
-                              StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                              StrokeLineJoin="Round" Fill="Transparent"
-                              Data="M 38,132 L 85,38 L 132,132 M 58,96 L 112,96" />
-                        <Ellipse x:Name="KernelCore" Canvas.Left="73" Canvas.Top="73"
-                                 Width="24" Height="24"
-                                 Fill="{DynamicResource B.Accent}" />
-                        <Ellipse x:Name="KernelNode" Canvas.Left="138.5" Canvas.Top="78.5" Width="13" Height="13"
-                                 Fill="{DynamicResource B.Foreground}" />
-                    </Canvas>
-                    <Border HorizontalAlignment="Center" Margin="0,10,0,0"
-                            CornerRadius="10" Padding="12,3"
-                            Background="{DynamicResource B.Accent}"
+                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Margin="8">
+                    <Viewbox Stretch="Uniform" MaxWidth="330" MaxHeight="330"
+                             HorizontalAlignment="Center">
+                        <Canvas x:Name="NeonCanvas" Width="300" Height="300"
+                                AutomationProperties.AutomationId="OMNIX.NeonBirdCanvas">
+                            <!-- Bird glyph layers (twinkle groups) are
+                                 inserted behind the A in code-behind. -->
+                            <Canvas x:Name="NeonBirdLayer" Width="300" Height="300" />
+                            <!-- Orbit ring: tilted dashed ellipse around
+                                 the A; the node travels it by transform. -->
+                            <Ellipse Canvas.Left="42" Canvas.Top="156" Width="216" Height="80"
+                                     Stroke="#FF2EE6E6" StrokeThickness="1.6"
+                                     StrokeDashArray="4 4" Opacity="0.85"
+                                     RenderTransformOrigin="0.5,0.5">
+                                <Ellipse.RenderTransform>
+                                    <RotateTransform Angle="-20" />
+                                </Ellipse.RenderTransform>
+                            </Ellipse>
+                            <!-- Glowing A (Shortcut Kernel mark). -->
+                            <Path Stroke="#FFB8FFFF" StrokeThickness="3.2" CacheMode="BitmapCache"
+                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                  StrokeLineJoin="Round" Fill="Transparent"
+                                  Data="M 104,252 L 150,128 L 198,252 M 122,214 Q 150,196 180,214">
+                                <Path.Effect>
+                                    <DropShadowEffect Color="#FF2EE6E6" BlurRadius="14"
+                                                      ShadowDepth="0" Opacity="0.9" />
+                                </Path.Effect>
+                            </Path>
+                            <Ellipse x:Name="NeonCore" Canvas.Left="136" Canvas.Top="216" CacheMode="BitmapCache"
+                                     Width="28" Height="28"
+                                     RenderTransformOrigin="0.5,0.5">
+                                <Ellipse.Fill>
+                                    <RadialGradientBrush>
+                                        <GradientStop Color="#FFFFFFFF" Offset="0" />
+                                        <GradientStop Color="#FF7FF4F4" Offset="0.45" />
+                                        <GradientStop Color="#FF0E7C86" Offset="1" />
+                                    </RadialGradientBrush>
+                                </Ellipse.Fill>
+                                <Ellipse.Effect>
+                                    <DropShadowEffect Color="#FF2EE6E6" BlurRadius="18"
+                                                      ShadowDepth="0" Opacity="0.95" />
+                                </Ellipse.Effect>
+                            </Ellipse>
+                            <!-- Still position is a real orbit point
+                                 (angle 0), so reduced-motion users see
+                                 the composed mark, not a stray dot. -->
+                            <Ellipse x:Name="NeonOrbitNode" Canvas.Left="246" Canvas.Top="154" CacheMode="BitmapCache"
+                                     Width="11" Height="11" Fill="#FFD9FFFF">
+                                <Ellipse.Effect>
+                                    <DropShadowEffect Color="#FF2EE6E6" BlurRadius="10"
+                                                      ShadowDepth="0" Opacity="0.95" />
+                                </Ellipse.Effect>
+                            </Ellipse>
+                        </Canvas>
+                    </Viewbox>
+                    <Border HorizontalAlignment="Center" Margin="0,12,0,0"
+                            CornerRadius="11" Padding="16,3"
+                            Background="Transparent"
+                            BorderBrush="#FF2EE6E6" BorderThickness="1"
                             AutomationProperties.AutomationId="OMNIX.PreviewBadge">
                         <TextBlock Text="{DynamicResource S.Preview.Badge}"
-                                   FontSize="12.5" FontWeight="Bold"
-                                   Foreground="{DynamicResource B.AccentForeground}" />
+                                   FontSize="13"
+                                   Foreground="#FFB8FFFF" />
                     </Border>
                     <TextBlock Text="{DynamicResource S.Chat.EmptyTitle}"
                                FontSize="17" FontWeight="SemiBold"
                                HorizontalAlignment="Center" Margin="0,10,0,0"
-                               Foreground="{DynamicResource B.Foreground}" />
-                    <TextBlock Text="{DynamicResource S.Preview.Note}"
-                               FontSize="11.5" TextWrapping="Wrap" MaxWidth="280"
-                               TextAlignment="Center" HorizontalAlignment="Center"
-                               Margin="0,5,0,0"
-                               Foreground="{DynamicResource B.ForegroundDim}" />
+                               Foreground="#FFFFFFFF" />
                 </StackPanel>
             </Grid>
             <!-- Tools panel: categorized graphical cards over the
@@ -620,13 +661,32 @@
             </StackPanel>
         </Border>
 
+        <!-- Pending long-prompt text-file strip: the prompt itself
+             lives in the file, never rendered in the composer. -->
+        <Border x:Name="PendingTextBorder" Grid.Row="3" Visibility="Collapsed"
+                BorderBrush="{DynamicResource B.Border}" BorderThickness="0,1,0,0"
+                Background="{DynamicResource B.Surface}" Padding="8,3">
+            <StackPanel Orientation="Horizontal">
+                <TextBlock x:Name="PendingTextLabel" FontSize="12"
+                           VerticalAlignment="Center" Margin="0,0,6,0"
+                           TextWrapping="Wrap"
+                           AutomationProperties.AutomationId="OMNIX.PendingTextFile"
+                           Foreground="{DynamicResource B.ForegroundDim}" />
+                <Button x:Name="RemovePendingText" Style="{StaticResource MiniButton}"
+                        AutomationProperties.AutomationId="OMNIX.RemovePendingTextButton"
+                        AutomationProperties.Name="{DynamicResource S.A11y.RemoveTextFile}"
+                        ToolTip="{DynamicResource S.A11y.RemoveTextFile}"
+                        Content="✕" MinWidth="24" MinHeight="24" Click="OnRemovePendingText" VerticalAlignment="Center" />
+            </StackPanel>
+        </Border>
+
         <!-- Composer: ONE full-width frame. The input spans the whole pane
              width; attach + Ask/Plan/Edit sit tidy at the start of the
              frame's bottom bar and Send/Stop INSIDE the frame at its
              bottom-end (right in English LTR, left in Persian RTL: the
              Grid columns flip with FlowDirection). No side Send button
              squeezing the draft. Enter sends, Shift+Enter = new line. -->
-        <Border Grid.Row="3" Padding="6,5,6,3" Background="{DynamicResource B.Background}">
+        <Border Grid.Row="4" Padding="6,5,6,3" Background="{DynamicResource B.Background}">
             <Border x:Name="ComposerFrame" CornerRadius="10"
                     Background="{DynamicResource B.Surface}">
                 <Border.Style>
@@ -801,7 +861,7 @@
              values ellipsize with the full text in the tooltip
              (SetContextText). fa/en label via dictionary, value
              bidi-isolated in code. -->
-        <Border x:Name="ContextBar" Grid.Row="4" Background="{DynamicResource B.Surface}"
+        <Border x:Name="ContextBar" Grid.Row="5" Background="{DynamicResource B.Surface}"
                 BorderBrush="{DynamicResource B.Border}" BorderThickness="0,1,0,0" Padding="8,1"
                 AutomationProperties.AutomationId="OMNIX.ContextBar"
                 AutomationProperties.Name="{DynamicResource S.Chat.ContextSee}">

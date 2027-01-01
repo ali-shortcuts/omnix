@@ -125,18 +125,99 @@ namespace OMNIX.Core.Context
 
         public void RevealOperation(string toolName, ToolArguments args, OfficeExecutionStage stage)
         {
+            // Lane B: Word reveals journaled nothing
+            // (only Excel live_follow existed); the exact
+            // slide/paragraph/shape target is now recorded.
+            try
+            {
+                Logging.RuntimeDiagnosticJournal.Event(
+                    "live_follow", toolName,
+                    stage.ToString().ToLowerInvariant(),
+                    null, null,
+                    "outcome=attempted" +
+                    Logging.RuntimeDiagnosticJournal
+                        .RevealTargetDetailFromGetter(
+                            key => args.Token(key)));
+            }
+            catch { }
             if (toolName == ToolNames.ExecuteOfficeCapability)
             {
-                string capability = args.Get("capability", "");
+                // Execution lowercases the capability id
+                // (CapabilityArgs.Capability); reveal must too, or
+                // "Paragraph.Write" ran with no follow-along.
+                string capability = args.Get("capability", "")
+                    .Trim().ToLowerInvariant();
                 ActivateCapabilityRibbonTab(capability);
                 try
                 {
-                    if(capability=="paragraph.write")
+                    var doc = CapabilityArgs.ActiveWordDocument(_app);
+                    var target = OMNIX.Core.AiGateway.Http.ProviderProtocol
+                        .ParseObjectBounded(args.Get("args", "{}"));
+                    // Parse, never cast: paragraph/index/row may be
+                    // "2", 2.0 or Persian digits; the old (int) cast
+                    // threw and skipped even the scroll. A missing
+                    // document likewise skipped everything.
+                    int index = 0;
+                    bool hasIndex = target != null &&
+                        target["index"] != null &&
+                        HostGuards.TryParseIntArg(
+                            target["index"].ToString(), out index);
+                    if (doc != null && capability == "paragraph.write" &&
+                        target != null && target["paragraph"] != null &&
+                        HostGuards.TryParseIntArg(
+                            target["paragraph"].ToString(), out index) &&
+                        index >= 1 && index <= doc.Paragraphs.Count)
+                        doc.Paragraphs[index].Range.Select();
+                    else if (doc != null && hasIndex && index >= 1 &&
+                        (capability == "review.accept_one" ||
+                         capability == "review.reject_one") &&
+                        index <= doc.Revisions.Count)
+                        doc.Revisions[index].Range.Select();
+                    else if (doc != null && hasIndex && index >= 1 &&
+                        capability == "comment.delete_one" &&
+                        index <= doc.Comments.Count)
+                        doc.Comments[index].Scope.Select();
+                    else if (doc != null &&
+                        (capability == "document.template_letter" ||
+                         capability == "document.template_minutes" ||
+                         capability == "document.template_cv" ||
+                         capability == "document.template_inquiry" ||
+                         capability == "document.template_proposal" ||
+                         capability == "document.template_certificate" ||
+                         capability == "document.template_contract" ||
+                         capability == "document.template_petition" ||
+                         capability == "document.template_introduction" ||
+                         capability == "document.template_leave" ||
+                         capability == "document.template_invitation" ||
+                         capability == "document.template_notice" ||
+                         capability == "document.template_resignation" ||
+                         capability == "document.template_job_application" ||
+                         capability == "document.template_commitment" ||
+                         capability == "document.template_receipt" ||
+                         capability == "document.template_guarantee") &&
+                        stage == OfficeExecutionStage.Verify &&
+                        doc.Paragraphs.Count >= 1)
+                        // Templates append at the document end; at
+                        // Verify show what was actually appended.
+                        doc.Paragraphs[doc.Paragraphs.Count]
+                            .Range.Select();
+                    else if (capability.StartsWith("table.",
+                                 StringComparison.Ordinal) &&
+                        target != null && target["row"] != null &&
+                        target["column"] != null &&
+                        _app.Selection != null &&
+                        _app.Selection.Tables.Count >= 1)
                     {
-                        var target=OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(args.Get("args","{}"));
-                        int paragraph=(int)target["paragraph"];
-                        var doc=CapabilityArgs.ActiveWordDocument(_app);
-                        if(paragraph>=1 && paragraph<=doc.Paragraphs.Count) doc.Paragraphs[paragraph].Range.Select();
+                        int row, column;
+                        var table = _app.Selection.Tables[1];
+                        if (HostGuards.TryParseIntArg(
+                                target["row"].ToString(), out row) &&
+                            HostGuards.TryParseIntArg(
+                                target["column"].ToString(), out column) &&
+                            row >= 1 && row <= table.Rows.Count &&
+                            column >= 1 &&
+                            column <= table.Columns.Count)
+                            table.Cell(row, column).Range.Select();
                     }
                     if (_app.ActiveWindow != null && _app.Selection != null)
                         _app.ActiveWindow.ScrollIntoView(_app.Selection.Range, true);
@@ -883,7 +964,22 @@ namespace OMNIX.Core.Context
                     }
                 }
                 if ((capability == "document.template_letter" ||
-                     capability == "document.template_minutes") && args != null)
+                     capability == "document.template_minutes" ||
+                     capability == "document.template_cv" ||
+                     capability == "document.template_inquiry" ||
+                     capability == "document.template_proposal" ||
+                     capability == "document.template_certificate" ||
+                     capability == "document.template_contract" ||
+                     capability == "document.template_petition" ||
+                     capability == "document.template_introduction" ||
+                     capability == "document.template_leave" ||
+                     capability == "document.template_invitation" ||
+                     capability == "document.template_notice" ||
+                     capability == "document.template_resignation" ||
+                     capability == "document.template_job_application" ||
+                     capability == "document.template_commitment" ||
+                     capability == "document.template_receipt" ||
+                     capability == "document.template_guarantee") && args != null)
                 {
                     // Appended template snapshot: before is empty at the
                     // insertion point, after is the exact joined template
@@ -1191,6 +1287,21 @@ namespace OMNIX.Core.Context
                     snapshotCapability == "paragraph.write" ||
                     snapshotCapability == "document.template_letter" ||
                     snapshotCapability == "document.template_minutes" ||
+                    snapshotCapability == "document.template_cv" ||
+                    snapshotCapability == "document.template_inquiry" ||
+                    snapshotCapability == "document.template_proposal" ||
+                    snapshotCapability == "document.template_certificate" ||
+                    snapshotCapability == "document.template_contract" ||
+                    snapshotCapability == "document.template_petition" ||
+                    snapshotCapability == "document.template_introduction" ||
+                    snapshotCapability == "document.template_leave" ||
+                    snapshotCapability == "document.template_invitation" ||
+                    snapshotCapability == "document.template_notice" ||
+                    snapshotCapability == "document.template_resignation" ||
+                    snapshotCapability == "document.template_job_application" ||
+                    snapshotCapability == "document.template_commitment" ||
+                    snapshotCapability == "document.template_receipt" ||
+                    snapshotCapability == "document.template_guarantee" ||
                     snapshotCapability == "table.cell_text" ||
                     snapshotCapability == "text.find_replace" ||
                     WordReview.HeaderFooterStory(

@@ -11,7 +11,7 @@ namespace OMNIX.Core.Agent
     /// on top of the nine modes in TrainingModes and the seven exercise
     /// modes in TrainerExercises. Every mode is a real, distinct training
     /// algorithm or protocol run deterministically over the embedded
-    /// 19,557-record corpus and measured on the same held-out split
+    /// 21,022-record corpus and measured on the same held-out split
     /// (normalized-text group hash % 5 == 0, leakage-safe against
     /// duplicate prompts) unless the mode defines its own protocol
     /// (cross-validation, cross-lingual, few-shot, OOD, continual).
@@ -470,7 +470,7 @@ namespace OMNIX.Core.Agent
                 // Hang root cause (shards 10/13, silent
                 // 30+ min): Fingerprint iterated every
                 // prototype entry on EVERY Predict/Scores.
-                // At the 19,557-record corpus a centroid
+                // At the 21,022-record corpus a centroid
                 // holds ~10^5 label/feature entries and
                 // TrainAll predicts ~10^5 times across
                 // modes: ~10^10 iterations. Shape (label
@@ -892,7 +892,7 @@ namespace OMNIX.Core.Agent
             // arrays instead and Snapshots holds a label
             // shell (every label, no weights) -- use
             // ScoresSnapshot(epoch) for exact scores either
-            // way. MEM (shard 13 OOM): at the 19,557 corpus
+            // way. MEM (shard 13 OOM): at the 21,022 corpus
             // each epoch snapshot is 1,423,267 touched
             // entries; eight dictionary snapshots retained
             // ~545 MB, the compact form ~97 MB (feature-id

@@ -385,26 +385,69 @@ namespace OMNIX.Core.Tools
             catch { return ""; }
         }
 
+        // Per-request artificial-pacing budget: the preset is a
+        // total, not a per-stage multiplier (250 ms × ~80-150
+        // stages was 20-37 s of pure delay per build). Reset in
+        // ResetVisualLoop at request start.
+        private readonly PaceBudget _paceBudget = new PaceBudget();
+
+        // Time-sliced pace/verify yield, shared by PaceAsync
+        // and PaceVerify: every stage used to pay TWO
+        // Background dispatcher round trips (pace before
+        // apply, yield before verify) even at Instant pace
+        // with the budget spent — 160-300 queued continuations
+        // per build, each behind rendering/elapsed/neon work,
+        // which is itself a dispatcher gap. One yield per
+        // gate interval still paints the reveal and runs
+        // queued input at ~25 fps; Stop/scope stay per-stage
+        // synchronous checks, only the round trip is sliced.
+        // Reset in ResetVisualLoop so a request's first stage
+        // always yields (first reveal paints immediately).
+        private readonly UiYieldGate _paceYieldGate =
+            new UiYieldGate();
+
+        private async Task PaceYieldAsync(CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (_paceYieldGate.ShouldYield(UiYieldGate.NowMs()))
+                await UiPump.YieldAsync(ct);
+            ct.ThrowIfCancellationRequested();
+        }
+
         private async Task PaceAsync(IHostAdapter adapter, CancellationToken ct)
         {
             if (!(adapter is IVisibleOfficeExecutionHost)) return;
             var settings = Settings.SettingsManager.Instance.Settings;
-            int delay = VisualLoop.EffectivePaceMs(settings.ExecutionStepDelayMs, settings.ExecutionTeachingMode);
+            int delay = _paceBudget.Grant(
+                VisualLoop.EffectivePaceMs(settings.ExecutionStepDelayMs, settings.ExecutionTeachingMode),
+                settings.ExecutionTeachingMode);
             if (delay <= 0)
             {
-                // Instant mode: no timer wait at all (Task.Delay(1) still costs
-                // ~15 ms of Windows timer granularity per stage). Yield once so
-                // the selection reveal can paint and Stop can run.
+                // Instant mode, or pacing budget spent: no timer
+                // wait at all (Task.Delay(1) still costs ~15 ms of
+                // Windows timer granularity per stage). Yield once
+                // so the selection reveal can paint and Stop can
+                // run.
                 ct.ThrowIfCancellationRequested();
-                // Never the current-dispatcher shortcut: on a threadpool thread
-                // it creates an orphan dispatcher nobody pumps, hanging the
-                // build silently. Task.Yield resumes on the captured
-                // Office UI synchronization context.
-                await Task.Yield();
+                // UiPump posts the continuation at Background
+                // priority: Task.Yield resumes at Normal, ahead of
+                // Input, so tab clicks starved behind every stage
+                // and the pane looked hung (Ali v0.3). UiPump only
+                // touches the dispatcher when already on its
+                // thread, so no orphan-dispatcher hang.
+                // Cancellable yield: Stop must land even
+                // while the Background queue is flooded, and
+                // dispatcher shutdown must not hang the build
+                // on a posted operation that will never run.
+                // Time-sliced via _paceYieldGate (see above).
+                await PaceYieldAsync(ct);
             }
             else
             {
                 await Task.Delay(delay, ct).ConfigureAwait(true);
+                // The delay already let input/rendering run;
+                // do not pay a gated yield right after it.
+                _paceYieldGate.NoteYield(UiYieldGate.NowMs());
             }
             EnsureRequestScope(ct);
         }
@@ -756,6 +799,8 @@ namespace OMNIX.Core.Tools
             _structuralChecksUsed = 0;
             _visualRepairsUsed = 0;
             _specRetryBudget.Reset();
+            _paceBudget.Reset();
+            _paceYieldGate.Reset();
             _lastBuiltStageCall = null;
             _visualFixesTried.Clear();
         }
@@ -1024,12 +1069,46 @@ namespace OMNIX.Core.Tools
 
         public async Task<ToolResult> ExecuteAsync(ToolCall call, IHostAdapter adapter, CancellationToken ct)
         {
+            // Lane B: every write tool runs inside a no-drop
+            // monitor session (spool live, caps raised), not
+            // only build_database / predicted database
+            // requests. A long multi-write mutation outside a
+            // predicted build hit the document/breadcrumb caps
+            // and dropped exactly the action/reveal evidence
+            // (Ali v0.3: 272 dropped). Nested sessions count,
+            // so build_database inside this is unchanged.
+            // Normalize first: a namespaced/hyphenated dialect
+            // name ("functions.build_database") must open the
+            // session exactly like the canonical name -- the
+            // gateway normalizes before dispatch today, but the
+            // no-drop guarantee must not depend on caller order.
+            if (call != null && ToolNames.IsWriteTool(
+                    ToolNames.Normalize(call.Name)))
+            {
+                using (BugMonitor.BeginBuildSession(
+                    "write_tool"))
+                    return await ExecuteAsyncCore(call, adapter,
+                        ct).ConfigureAwait(true);
+            }
+            return await ExecuteAsyncCore(call, adapter, ct)
+                .ConfigureAwait(true);
+        }
+
+        private async Task<ToolResult> ExecuteAsyncCore(ToolCall call, IHostAdapter adapter, CancellationToken ct)
+        {
             EnsureRequestScope(ct);
 
             if (call == null || !ToolNames.IsWhitelisted(call.Name))
             {
                 RuntimeDiagnosticJournal.Event("executor_reject", call != null ? call.Name : null,
                     "not_whitelisted", null, null, null);
+                // Lane B: a rejected call is still an action:
+                // expected (tool + exact arguments the model
+                // emitted) vs actual (rejected) was missing, so
+                // a hallucinated tool name/args left no trace
+                // beyond the name.
+                RecordActionResult(call, "failed",
+                    "rejected: tool not whitelisted");
                 return ToolResult.Fail("Tool not whitelisted: " + (call != null ? call.Name : "(null)"));
             }
 
@@ -2747,7 +2826,9 @@ namespace OMNIX.Core.Tools
                         phase, null, null,
                         "stage=" + index + "/" + plan.Stages.Count +
                         ";id=" + stage.Id + ";ribbon=" + RibbonForTool(stage.Tool) +
-                        ";targetHash=" + TargetHash(stage));
+                        ";targetHash=" + TargetHash(stage) +
+                        StageItemsDetail(stage) +
+                        RevealTargetDetail(stage.RevealSheet, stage.RevealAddress));
                     if (phase == "apply")
                     {
                         _lastBuiltStageCall = currentStageCall;
@@ -2779,7 +2860,10 @@ namespace OMNIX.Core.Tools
                     try { teaching = Settings.SettingsManager.Instance.Settings.ExecutionTeachingMode; }
                     catch { }
                     if (teaching) await PaceAsync(adapter, ct).ConfigureAwait(true);
-                    else await Task.Yield();
+                    // Shared slice with PaceAsync: the apply
+                    // pace just yielded, so verify must not
+                    // pay a second round trip for this stage.
+                    else await PaceYieldAsync(ct);
                 },
                 MarkApplying = () => Execution.MarkApplying(),
                 OnWarningContinue = stage =>
@@ -2807,18 +2891,22 @@ namespace OMNIX.Core.Tools
                     RuntimeDiagnosticJournal.Event("database_stage",
                         stage.Tool,
                         outcome == "verified" || outcome == "warning" ||
+                        outcome == "deferred" ||
                         outcome == "unverified"
                             ? "stage_completed" : outcome,
                         elapsedMs, null,
                         "stage=" + (plan.Stages.IndexOf(stage) + 1) + "/" +
                         plan.Stages.Count + ";id=" + stage.Id +
                         ";outcome=" + outcome +
-                        ";targetHash=" + TargetHash(stage));
+                        ";targetHash=" + TargetHash(stage) +
+                        StageItemsDetail(stage) +
+                        RevealTargetDetail(stage.RevealSheet, stage.RevealAddress));
                     // Follow-along: a just-created sheet did not
                     // exist at apply-reveal time; show it now so
                     // the user sees each new sheet appear on Excel.
                     if (stage.Tool == ToolNames.CreateDataTable &&
                         (outcome == "verified" || outcome == "warning" ||
+                         outcome == "deferred" ||
                          outcome == "unverified"))
                         Reveal(adapter, RevealCall(stage, currentStageCall),
                             OfficeExecutionStage.Apply);
@@ -2827,6 +2915,7 @@ namespace OMNIX.Core.Tools
                     // texts it wrote.
                     bool applied = outcome == "verified" ||
                         outcome == "warning" ||
+                        outcome == "deferred" ||
                         outcome == "unverified";
                     RuntimeDiagnosticJournal.ActionResult(
                         stage.Tool,
@@ -2845,8 +2934,39 @@ namespace OMNIX.Core.Tools
                 },
                 Verify = verifier == null
                     ? (Func<CompiledStage, System.Threading.Tasks.Task<string>>)null
-                    : stage => Execution.AfterWriteAsync(verifier, ct, () => EnsureRequestScope(ct))
+                    : stage =>
+                    {
+                        // Verify once per sheet: cosmetic/format/
+                        // validation checks run in the one final
+                        // pass, not as a COM read-back per column.
+                        if (StageRunner.CanDeferVerification(stage))
+                            return System.Threading.Tasks.Task.FromResult(
+                                Execution.DeferStep(stage.Id));
+                        // Batch mode calculates manually: compute
+                        // before reading computed values back —
+                        // but only for stages whose checks read
+                        // computed state. A full-workbook calc
+                        // before every functional stage (35-68
+                        // per build) defeated the batch; formula
+                        // checks range.Calculate() themselves and
+                        // structural checks need no calc at all.
+                        var excel = adapter as ExcelHostAdapter;
+                        if (excel != null &&
+                            StageRunner.NeedsFullCalculation(stage))
+                            excel.CalculateNow();
+                        return Execution.AfterWriteAsync(verifier, ct,
+                            () => EnsureRequestScope(ct));
+                    }
             };
+            // Batch mode for the whole build: ScreenUpdating /
+            // EnableEvents off, Calculation manual, restored on
+            // every exit (success, partial, Stop) by the finally.
+            IDisposable batchScope = null;
+            var excelBatch = adapter as ExcelHostAdapter;
+            if (excelBatch != null)
+                batchScope = excelBatch.BeginDatabaseBatch();
+            try
+            {
             var run = await runner.RunAsync(plan.Stages).ConfigureAwait(true);
             int completed = run.Completed;
             if (!run.Success)
@@ -2901,8 +3021,9 @@ namespace OMNIX.Core.Tools
             string finalCheck;
             try
             {
+                if (excelBatch != null) excelBatch.CalculateNow();
                 finalCheck = verifier != null
-                    ? await Execution.VerifyAllAsync(verifier, ct, () => EnsureRequestScope(ct)).ConfigureAwait(true)
+                    ? await Execution.VerifyAllAsync(verifier, ct, () => EnsureRequestScope(ct), onlyUnpassed: true).ConfigureAwait(true)
                     : "native verification unavailable";
             }
             catch (OperationCanceledException)
@@ -2988,6 +3109,11 @@ namespace OMNIX.Core.Tools
             result.JournalEntry = JournalApplied(adapter, ToolNames.BuildDatabase,
                 call.ArgumentsJson, preview, citations, builtSnapshot);
             return result;
+            }
+            finally
+            {
+                if (batchScope != null) batchScope.Dispose();
+            }
         }
 
         // Learning consumption at preview time: proven-shape confidence or
@@ -3376,8 +3502,26 @@ namespace OMNIX.Core.Tools
             return StageTarget(stageCall);
         }
 
+        // Monitor exactness for batched stages: count + every
+        // item's exact sheet!address. The logic lives in the
+        // journal so the pure test slice proves it; see
+        // RuntimeDiagnosticJournal.StageItemsDetail.
+        private static string StageItemsDetail(CompiledStage stage)
+        {
+            return RuntimeDiagnosticJournal.StageItemsDetail(
+                stage == null ? null : stage.Args);
+        }
+
         // Reveal uses the compiled stage's exact sheet/range even when the
         // stage tool args nest them (capability args) or omit them.
+        // Tiny args only (cycle9): reveal reads sheet/address
+        // and, for capabilities, the capability id — merging
+        // the full stage args parsed + re-serialized the whole
+        // create payload (every sample row) per reveal, twice
+        // for create stages (apply + stage-end), on the UI
+        // thread. The stage tool name is preserved so ribbon
+        // mapping stays exact (formula->Formulas,
+        // validation->Data, freeze->View).
         private static ToolCall RevealCall(CompiledStage stage, ToolCall stageCall)
         {
             if (stage == null || string.IsNullOrEmpty(stage.RevealSheet))
@@ -3387,21 +3531,10 @@ namespace OMNIX.Core.Tools
                 ["sheet"] = stage.RevealSheet,
                 ["address"] = stage.RevealAddress ?? "A1"
             };
-            // Preserve the stage's real tool so ribbon mapping is exact
-            // (formula->Formulas, validation->Data, freeze->View), never
-            // rewritten to highlight_range/Home.
-            if (stageCall != null && !string.IsNullOrEmpty(stageCall.ArgumentsJson))
-            {
-                try
-                {
-                    var merged = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(stageCall.ArgumentsJson);
-                    merged["sheet"] = stage.RevealSheet;
-                    merged["address"] = stage.RevealAddress ?? "A1";
-                    return new ToolCall { Name = stage.Tool,
-                        ArgumentsJson = merged.ToString(Newtonsoft.Json.Formatting.None) };
-                }
-                catch { }
-            }
+            string capability = stage.Args == null ? null
+                : (string)stage.Args["capability"];
+            if (!string.IsNullOrEmpty(capability))
+                args["capability"] = capability;
             return new ToolCall { Name = stage.Tool,
                 ArgumentsJson = args.ToString(Newtonsoft.Json.Formatting.None) };
         }
@@ -3453,6 +3586,28 @@ namespace OMNIX.Core.Tools
         { return Hash16((stage == null ? "" : stage.RevealSheet) + "!" + (stage == null ? "" : stage.RevealAddress)); }
         private static string TargetHash(ToolCall call)
         { return Hash16(TargetDetail(call)); }
+        internal static string RevealTargetDetail(ToolCall call)
+        {
+            if (call == null) return "";
+            try
+            {
+                // Lane B: nested capability args, qualified
+                // Sheet!A1, destination-style keys and
+                // Word/PowerPoint slide/paragraph/shape
+                // targets (journal helper, pure-tested).
+                var args = ToolArguments.Parse(call.ArgumentsJson);
+                return RuntimeDiagnosticJournal
+                    .RevealTargetDetailFromGetter(
+                        key => args.Token(key));
+            }
+            catch { return ""; }
+        }
+        internal static string RevealTargetDetail(
+            string sheet, string address)
+        {
+            return RuntimeDiagnosticJournal.RevealTargetDetail(
+                sheet, address);
+        }
         private static string Hash16(string value)
         {
             using (var sha = System.Security.Cryptography.SHA256.Create())
@@ -3472,7 +3627,7 @@ namespace OMNIX.Core.Tools
             {
                 visible.RevealOperation(call.Name, ToolArguments.Parse(call.ArgumentsJson), stage);
                 RuntimeDiagnosticJournal.Event("office_reveal", call.Name, stage.ToString().ToLowerInvariant(), null, null,
-                    "ribbon=" + RibbonForTool(call.Name) + ";targetHash=" + TargetHash(call));
+                    "ribbon=" + RibbonForTool(call.Name) + ";targetHash=" + TargetHash(call) + RevealTargetDetail(call));
             }
             catch (Exception ex)
             {

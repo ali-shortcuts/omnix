@@ -33,7 +33,7 @@ using OMNIX.Core.Agent;
 //  5. UI exact-rule pins (Ali): top row Chat|Templates|
 //     Settings|menu only, no OMNIX label, black chat
 //     background, Waiting for model only, no Still
-//     waiting, fa/en 410 keys with no duplicates and
+//     waiting, fa/en 412 keys with no duplicates and
 //     identical {n} placeholder sets per key.
 internal static class BughuntUi0307d26Tests
 {
@@ -123,7 +123,7 @@ internal static class BughuntUi0307d26Tests
         int heldOut = 0;
         foreach (var e in examples)
             if (TrainingModes.IsHeldOutText(e.Text)) heldOut++;
-        check(examples.Count == 19557 && heldOut == 3951,
+        check(examples.Count == 21022 && heldOut == 4261,
             "ui0307d26: corpus/split unchanged (got " +
             examples.Count + "/" + heldOut + ")");
 
@@ -181,7 +181,7 @@ internal static class BughuntUi0307d26Tests
             "ui0307d26 pin: Waiting for model only");
         var en = Strings(enXml);
         var fa = Strings(faXml);
-        bool parity = en.Count == 410 && fa.Count == 410;
+        bool parity = en.Count == 412 && fa.Count == 412;
         foreach (var kv in en)
         {
             string faValue;
@@ -191,6 +191,6 @@ internal static class BughuntUi0307d26Tests
                 parity = false;
         }
         check(parity,
-            "ui0307d26 pin: fa/en 410 keys, placeholder parity");
+            "ui0307d26 pin: fa/en 412 keys, placeholder parity");
     }
 }

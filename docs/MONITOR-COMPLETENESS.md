@@ -69,10 +69,10 @@ the session ends.
 - **Verification expected vs actual** (`verification_check`):
   every plan check (expected = exact check JSON, actual = failure
   text or readback-matched) plus Excel readback particles with the
-  real cell value/formula/heading text. VerifyAll re-runs all
-  checks after every stage, so identical repeats dedupe and any
-  changed actual always emits — that repeat flood is what dropped
-  events before.
+  real cell value/formula/heading text. The final VerifyAll pass
+  re-checks only deferred/waived/never-passed steps
+  (`onlyUnpassed`); identical ledger repeats dedupe and any
+  changed actual always emits.
 
 ## No dropping during a database build
 
@@ -82,18 +82,121 @@ gateway for a predicted database-build request and nested by
 
 - Every accepted event is appended **live** to
   `omnix-monitor-spool.jsonl` before deferral/dedupe/trim, with no
-  rotation and no cap. The spool is included whole in the sendable
-  report (`monitorSpool`).
+  rotation during the session. The spool is included in the
+  sendable report (`monitorSpool`, newest 64 MB / 50,000 events).
+  Between sessions the file is bounded: an outermost session
+  start trims an oversize spool to its newest 32 MB behind a
+  `spoolTrimmed` marker line, trimmed lines counted as dropped —
+  unbounded growth (every write now spools) would fill the disk
+  with evidence past the export tail that could never be sent.
+  A bare `write_tool` session end does not synchronously flush
+  the shadow/pending documents (that rewrote both whole
+  documents after every write); its evidence is live in the
+  spool and the timers/export/shutdown flush land the
+  documents. Request-scoped sessions still flush at end.
 - Caps raised for the session: events/breadcrumbs/deferred
   5,000/3,000/1,024 → 50,000; pending batches 1,000 → 10,000;
   document 16 MB → 24 MB (under the 32 MB read cap); shadow queue
   and doc 5,000 → 50,000; dual/shadow journal rotation off.
 - Spool failures are counted (`spoolFailuresSession` in the
-  export), never silent.
+  export), journaled to the drop-counter sidecar immediately,
+  merged into `droppedByReason` as `spool_append_failed`, and
+  named in `exportIncompleteReasons` — never silent, and a
+  crash cannot erase the loss.
+- Rich text over its cap (prompt/response/expected/actual)
+  truncates head+tail with an explicit middle marker, not
+  head-only: the current user turn at a prompt's tail and a
+  tool result's final error line survive. Each segment is
+  redacted with secret headroom past its cut.
 
 Outside a build session the historical caps still apply to the
 document/breadcrumbs (disk and Office memory are finite); the
 spool guarantee is scoped to builds, as ordered.
+
+Lane B widened the session scope after Ali's v0.3 file (272
+dropped, reveal = ribbon + hash only): any likely-mutation
+gateway request and every individual write tool now run inside
+a no-drop session, so an unpredicted mutation spools its
+prompt/response/actions/reveals too. Reveal particles carry the
+exact target — nested capability args, qualified `Sheet!A1`,
+destination-style keys, Word paragraph/story, PowerPoint
+slide/shape — and Excel `live_follow` journals the exact
+sheet/cell shown plus the intended target when throttled,
+skipped or failed; Word/PowerPoint journal `live_follow`
+attempts (they journaled nothing). A mid-stream provider
+error/cancel records the partial response (`partial=true`),
+finish-error replies are recorded before the throw, the prompt
+record names the native tools offered, and a non-whitelisted
+tool rejection records expected (tool + exact arguments) vs
+actual like every other action.
+
+Cycle8 speed/monitor lane: batched model writes
+(`format_range` ranges, `insert_formula`/`write_to_cell` cells,
+`validation.batch` items) now reveal/journal their exact first
+target instead of ribbon + hash; the spool serializes each event
+in place instead of deep-cloning it (a prompt-sized event was
+walked three times per append on the caller's thread); deferred
+and pending cap trims are one-pass instead of `RemoveAt(0)`
+victim loops that stalled the recorder gate quadratically at
+the 50,000 build cap; Dari/Pashto secret labels that leaked
+verbatim — `کد تایید من …` OTP, `عبارت بازیابی:` recovery
+phrase, Pashto `پټنوم:` — are redacted.
+
+Cycle9 speed/monitor lane: the per-sheet cosmetic finishers
+(tab colour, freeze, print setup, banding) batch across sheets
+in one `items=[{sheet,...}]` stage each instead of one stage
+per sheet; the stage journal line carries `items=N` beside the
+exact first target, the full item list rides the stage
+action-result args, and a failed sheet is named in the
+aggregate stage warning while the other sheets still apply.
+Compiled-stage reveal no longer parses and re-serializes the
+full stage payload (every sample row) just to show sheet/cell.
+
+Cycle11 speed/monitor/CI lane: compiled stage counts are pinned
+per template (26-76 stages, deferred verify-once share >50%,
+full-calc stages at most one in three) so per-column stage
+explosion fails in tests, not on real Excel; the write-tool
+no-drop session check normalizes dialect tool names
+(`functions.build_database`) so spooling never depends on caller
+order; the harness-preflight CI gate's quadratic regex/scan
+hot spots were cut (154.7 s -> 26.4 s locally, identical 97
+checks and identical signature set), and the windows-smoke PR
+path filter now covers `src/**` + `install.ps1` instead of only
+csproj files.
+
+Cycle12 speed/monitor/CI lane: typed validation batches across
+sheets in 12-item `validation.batch` chunks instead of one stage
+per entity (items already named their sheet; every item and its
+no-errors check is kept, landing after the last create so lookup
+sources exist); apply is per-item best effort with an aggregate
+failure naming every failed `sheet!address`, and the safety
+preview names each item's sheet instead of bare ranges. Chat
+activity/provider posts from background threads queue at
+Background dispatcher priority, below Input, so per-stage updates
+cannot preempt pane clicks. CI-predict: windows-smoke PR paths
+cover the embedded payload (`knowledge/**`, `skills/**`,
+`OMNIX.sln`), and the acceptance-scripts reference gate plus the
+test-harness inclusion ratchet — previously run by no workflow —
+join the database-tests gates job.
+
+Cycle13 speed/monitor/CI lane: header design (title,
+header, totals style, summary styling) batches across
+sheets in `ds-hdr-batch` format_range stages instead of
+one stage per sheet (shop 42 -> 38 stages, fuel_station
+73 -> 66; ranges items name their sheet, preview/apply
+honour the per-item sheet and validate every item on
+its own sheet before the first write, single-sheet
+specs keep the original stage). The stage journal
+detail now names exact `sheet!address` targets for
+`ranges` and `cells` batches too, not only capability
+`items`. Chat bubble streaming/result/citation/journal
+posts, transcript theme re-render, model-probe
+callbacks and update-download progress queue at
+Background dispatcher priority, below Input (cycle12
+covered activity/provider only). CI-predict: a test
+now fails if any `build/check-*.py` gate is not wired
+into database-tests, so an orphan gate cannot recur
+silently; this cycle adds no workflow changes.
 
 ## Known limits (honest)
 

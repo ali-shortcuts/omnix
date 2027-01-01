@@ -282,6 +282,23 @@ namespace OMNIX.Core.Agent
             return string.Equals(NormalizeFormula(expected),
                 NormalizeFormula(translated), StringComparison.Ordinal);
         }
+
+        /// <summary>True only when a read-back formula can carry a
+        /// this-row structured reference the translator rewrites
+        /// ([@label] / [[#This Row],[label]]). The checker used to
+        /// enumerate the sheet's ListObjects, Intersect each table
+        /// range and read every ListColumn name for EVERY formula
+        /// check — plain A1 totals/aggregate formulas paid ~10 COM
+        /// calls whose result was never used. Headers are fetched
+        /// only when translation can actually happen.</summary>
+        public static bool NeedsTableHeaders(string actualFormula)
+        {
+            if (string.IsNullOrEmpty(actualFormula)) return false;
+            return actualFormula.IndexOf("[@",
+                       StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   actualFormula.IndexOf("[#This Row]",
+                       StringComparison.OrdinalIgnoreCase) >= 0;
+        }
 #if !OMNIX_PURE_TEST
         private static object PageSetupExpected(JToken value,
             string property, string valueKind)
@@ -360,10 +377,21 @@ namespace OMNIX.Core.Agent
             // Missing sheet is a failed postcondition, not a COM
             // exception: Worksheets[name] throws DISP_E_BADINDEX
             // (Ali bug file: heading/table postcondition_error).
+            // Direct name lookup first (one COM call; Excel sheet
+            // names match case-insensitively): enumerating every
+            // worksheet and reading each Name per check cost
+            // ~sheet-count COM calls × hundreds of final-pass
+            // checks. Only the missing-sheet throw is caught, and
+            // it lands in the same failed postcondition below.
             Excel.Worksheet sheet=null;
-            foreach(object item in app.ActiveWorkbook.Worksheets)
-            { var ws=item as Excel.Worksheet;
-              if(ws!=null && string.Equals(ws.Name,(string)c["sheet"],StringComparison.OrdinalIgnoreCase)) { sheet=ws; break; } }
+            var workbook=app.ActiveWorkbook;
+            if(workbook!=null)
+            {
+                try { sheet=workbook.Worksheets[(string)c["sheet"]]
+                    as Excel.Worksheet; }
+                catch(System.Runtime.InteropServices.COMException)
+                { sheet=null; }
+            }
             if(sheet==null) {
                 RecordReadback(c,false,
                     "sheet does not exist: "+(string)c["sheet"]);
@@ -428,21 +456,23 @@ namespace OMNIX.Core.Agent
                     PageSetupValue.Format(observed,valueKind)+".";
             }
             var range=sheet.Range[(string)c["address"]];
-            if(range.Areas.Count!=1 || Convert.ToInt64(range.Cells.CountLarge)>512) return "Check range must be contiguous and at most 512 cells.";
+            long cellCount=Convert.ToInt64(range.Cells.CountLarge);
+            if(range.Areas.Count!=1 || cellCount>512) return "Check range must be contiguous and at most 512 cells.";
             string kind=(string)c["kind"];
             if(kind=="cell_value" || kind=="formula")
             {
-                if(Convert.ToInt64(range.Cells.CountLarge)!=1) return "Value/formula checks require one cell.";
+                if(cellCount!=1) return "Value/formula checks require one cell.";
                 string actualFormula=null;
                 if(kind=="formula")
                 {
                     if(!Convert.ToBoolean(range.HasFormula)) {
+                        object noFormulaValue=range.Value2;
                         RecordReadback(c,false,
                             "no formula; value="+
-                            FormatActual(range.Value2));
+                            FormatActual(noFormulaValue));
                         return "Expected a real formula at "+(string)c["address"]+
                             " expected="+Describe((string)c["formula"])+
-                            " actual="+Describe(range.Value2);
+                            " actual="+Describe(noFormulaValue);
                     }
                     range.Calculate();
                     if(c["formula"]!=null)
@@ -452,18 +482,28 @@ namespace OMNIX.Core.Agent
                         // structured references and normalises
                         // quoting/anchors: compare semantics, using
                         // the containing table's headers if any.
+                        // Headers only when a structured reference
+                        // is actually present (NeedsTableHeaders):
+                        // plain A1 formulas skip the ListObjects /
+                        // Intersect / ListColumn COM walk entirely.
                         var headers=new List<string>();
-                        int firstColumn=range.Column;
-                        foreach(Excel.ListObject table in sheet.ListObjects)
-                            if(app.Intersect(range,table.Range)!=null)
-                            {
-                                firstColumn=table.Range.Column;
-                                foreach(Excel.ListColumn column in table.ListColumns)
-                                    headers.Add(column.Name);
-                                break;
-                            }
+                        int firstColumn=1;
+                        int formulaRow=1;
+                        if(NeedsTableHeaders(actualFormula))
+                        {
+                            firstColumn=range.Column;
+                            formulaRow=range.Row;
+                            foreach(Excel.ListObject table in sheet.ListObjects)
+                                if(app.Intersect(range,table.Range)!=null)
+                                {
+                                    firstColumn=table.Range.Column;
+                                    foreach(Excel.ListColumn column in table.ListColumns)
+                                        headers.Add(column.Name);
+                                    break;
+                                }
+                        }
                         if(!FormulasEqual((string)c["formula"],actualFormula,
-                               headers,firstColumn,range.Row)) {
+                               headers,firstColumn,formulaRow)) {
                             RecordReadback(c,false,
                                 "formula="+actualFormula+
                                 ";value="+FormatActual(range.Value2));
@@ -486,23 +526,32 @@ namespace OMNIX.Core.Agent
             }
             if(kind=="format")
             {
+                // One Font object, each property read once: the
+                // final pass runs a format check per column, and
+                // range.Font / repeated property reads are COM
+                // round trips (failure messages re-read them too).
                 string at=" at "+(string)c["address"];
-                if(c["bold"]!=null && !ValuesEqual(range.Font.Bold,c["bold"])) return "Bold differs from the plan"+at+" expected="+Describe(c["bold"])+" actual="+Describe(range.Font.Bold)+".";
-                if(c["italic"]!=null && !ValuesEqual(range.Font.Italic,c["italic"])) return "Italic differs from the plan"+at+" expected="+Describe(c["italic"])+" actual="+Describe(range.Font.Italic)+".";
-                if(c["wrapText"]!=null && !ValuesEqual(range.WrapText,c["wrapText"])) return "Text wrapping differs from the plan"+at+" expected="+Describe(c["wrapText"])+" actual="+Describe(range.WrapText)+".";
-                if(c["fontSize"]!=null && !ValuesEqual(range.Font.Size,c["fontSize"])) return "Font size differs from the plan"+at+" expected="+Describe(c["fontSize"])+" actual="+Describe(range.Font.Size)+".";
-                if(c["numberFormat"]!=null && !ValuesEqual(range.NumberFormat,c["numberFormat"])) return "Number format differs from the plan"+at+" expected="+Describe(c["numberFormat"])+" actual="+Describe(range.NumberFormat)+".";
+                Excel.Font font=null;
+                if(c["bold"]!=null || c["italic"]!=null ||
+                   c["fontSize"]!=null) font=range.Font;
+                if(c["bold"]!=null) { object v=font.Bold; if(!ValuesEqual(v,c["bold"])) return "Bold differs from the plan"+at+" expected="+Describe(c["bold"])+" actual="+Describe(v)+"."; }
+                if(c["italic"]!=null) { object v=font.Italic; if(!ValuesEqual(v,c["italic"])) return "Italic differs from the plan"+at+" expected="+Describe(c["italic"])+" actual="+Describe(v)+"."; }
+                if(c["wrapText"]!=null) { object v=range.WrapText; if(!ValuesEqual(v,c["wrapText"])) return "Text wrapping differs from the plan"+at+" expected="+Describe(c["wrapText"])+" actual="+Describe(v)+"."; }
+                if(c["fontSize"]!=null) { object v=font.Size; if(!ValuesEqual(v,c["fontSize"])) return "Font size differs from the plan"+at+" expected="+Describe(c["fontSize"])+" actual="+Describe(v)+"."; }
+                if(c["numberFormat"]!=null) { object v=range.NumberFormat; if(!ValuesEqual(v,c["numberFormat"])) return "Number format differs from the plan"+at+" expected="+Describe(c["numberFormat"])+" actual="+Describe(v)+"."; }
                 if(c["horizontalAlignment"]!=null)
                 {
                     string alignment=(string)c["horizontalAlignment"];
                     int expected=alignment=="center"?(int)Excel.XlHAlign.xlHAlignCenter:alignment=="right"?(int)Excel.XlHAlign.xlHAlignRight:alignment=="left"?(int)Excel.XlHAlign.xlHAlignLeft:(int)Excel.XlHAlign.xlHAlignGeneral;
-                    if(!ValuesEqual(range.HorizontalAlignment,new JValue(expected))) return "Horizontal alignment differs from the plan"+at+" expected="+Describe(alignment)+" actual="+Describe(range.HorizontalAlignment)+".";
+                    object v=range.HorizontalAlignment;
+                    if(!ValuesEqual(v,new JValue(expected))) return "Horizontal alignment differs from the plan"+at+" expected="+Describe(alignment)+" actual="+Describe(v)+".";
                 }
                 if(c["verticalAlignment"]!=null)
                 {
                     string alignment=(string)c["verticalAlignment"];
                     int expected=alignment=="center"?(int)Excel.XlVAlign.xlVAlignCenter:alignment=="bottom"?(int)Excel.XlVAlign.xlVAlignBottom:(int)Excel.XlVAlign.xlVAlignTop;
-                    if(!ValuesEqual(range.VerticalAlignment,new JValue(expected))) return "Vertical alignment differs from the plan"+at+" expected="+Describe(alignment)+" actual="+Describe(range.VerticalAlignment)+".";
+                    object v=range.VerticalAlignment;
+                    if(!ValuesEqual(v,new JValue(expected))) return "Vertical alignment differs from the plan"+at+" expected="+Describe(alignment)+" actual="+Describe(v)+".";
                 }
                 return null;
             }
@@ -515,50 +564,57 @@ namespace OMNIX.Core.Agent
                 bool merged=Convert.ToBoolean(first.MergeCells);
                 string mergeArea=merged
                     ? first.MergeArea.Address[false,false] : "<unmerged>";
+                object headingText=first.Value2;
                 if(!HeadingFrameMatches((string)c["address"],merged,
                        merged?mergeArea:null)) {
                     RecordReadback(c,false,
                         "mergeArea="+mergeArea+
-                        ";text="+FormatActual(first.Value2));
+                        ";text="+FormatActual(headingText));
                     return "Heading frame does not match the planned range"+
                         " expected="+Describe((string)c["address"])+
                         " actual="+Describe(mergeArea)+".";
                 }
-                if(!ValuesEqual(first.Value2,c["text"])) {
+                if(!ValuesEqual(headingText,c["text"])) {
                     RecordReadback(c,false,
-                        "text="+FormatActual(first.Value2));
+                        "text="+FormatActual(headingText));
                     return "Heading text differs from the plan at "+
                         (string)c["address"]+
                         " expected="+Describe(c["text"])+
-                        " actual="+Describe(first.Value2)+".";
+                        " actual="+Describe(headingText)+".";
                 }
                 RecordReadback(c,true,
-                    "text="+FormatActual(first.Value2));
+                    "text="+FormatActual(headingText));
+                // One ListObjects walk for overlap + aboveTable +
+                // actual ranges (was up to three enumerations,
+                // each re-reading table.Range.Address per table).
+                var tableRanges=new List<Excel.Range>();
+                var tableAddresses=new List<string>();
                 foreach(Excel.ListObject table in sheet.ListObjects)
-                    if(app.Intersect(range,table.Range)!=null)
+                {
+                    var tableRange=table.Range;
+                    tableRanges.Add(tableRange);
+                    tableAddresses.Add(
+                        tableRange.Address[false,false]);
+                }
+                for(int t=0;t<tableRanges.Count;t++)
+                    if(app.Intersect(range,tableRanges[t])!=null)
                         return "Heading overlaps a data table expected="+
                             Describe((string)c["address"])+
-                            " actual="+Describe(table.Range.Address[false,false])+".";
+                            " actual="+Describe(tableAddresses[t])+".";
                 if(c["aboveTable"]!=null)
                 {
                     var target=sheet.Range[(string)c["aboveTable"]];
                     string foundRange=null;
-                    foreach(Excel.ListObject table in sheet.ListObjects)
+                    foreach(string tableAddress in tableAddresses)
                         if(TableRangeMatches((string)c["aboveTable"],
-                               table.Range.Address[false,false],
-                               allowExpansion))
-                        { foundRange=table.Range.Address[false,false]; break; }
+                               tableAddress,allowExpansion))
+                        { foundRange=tableAddress; break; }
                     if(foundRange==null)
-                    {
-                        var actualRanges=new List<string>();
-                        foreach(Excel.ListObject table in sheet.ListObjects)
-                            actualRanges.Add(table.Range.Address[false,false]);
                         return "The table below the heading is absent"+
                             " expected="+Describe((string)c["aboveTable"])+
-                            " actual="+Describe(actualRanges.Count==0
+                            " actual="+Describe(tableAddresses.Count==0
                                 ? "<no table>"
-                                : string.Join("+",actualRanges.ToArray()))+".";
-                    }
+                                : string.Join("+",tableAddresses.ToArray()))+".";
                     if(range.Row+range.Rows.Count>target.Row)
                         return "Heading is not above the requested table"+
                             " expected=above "+Describe((string)c["aboveTable"])+
@@ -571,9 +627,11 @@ namespace OMNIX.Core.Agent
                 var actualRanges=new List<string>();
                 foreach(Excel.ListObject table in sheet.ListObjects)
                 {
-                    actualRanges.Add(table.Range.Address[false,false]);
+                    string tableAddress=
+                        table.Range.Address[false,false];
+                    actualRanges.Add(tableAddress);
                     if(TableRangeMatches((string)c["address"],
-                           table.Range.Address[false,false],allowExpansion))
+                           tableAddress,allowExpansion))
                     {
                         if(c["rows"]!=null &&
                            (allowExpansion

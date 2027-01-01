@@ -148,10 +148,10 @@ internal static class BughuntUi1337Dec25Tests
         Func<string, int> countKeys = s =>
             s.Split(new[] { "x:Key=\"" }, StringSplitOptions.None)
              .Length - 1;
-        check(countKeys(en) == 410 && countKeys(fa) == 410 &&
+        check(countKeys(en) == 412 && countKeys(fa) == 412 &&
               en.Contains("S.Update.Available") &&
               fa.Contains("S.Update.Available"),
-            "ui1337dec25: fa/en key parity 410=410");
+            "ui1337dec25: fa/en key parity 412=412");
 
         // 5. Trainer stale state / caches / balanced clone.
         var centroid = new TrainingModesMax.Centroid();

@@ -193,7 +193,7 @@ namespace OMNIX.PowerPoint
                 int key = ActiveWindowKey();
                 WorkspaceController controller;
                 if (key != 0 && _controllers.TryGetValue(key, out controller))
-                    controller.RefreshContextBar();
+                    controller.RefreshContextBarCoalesced();
             }
             catch { }
         }

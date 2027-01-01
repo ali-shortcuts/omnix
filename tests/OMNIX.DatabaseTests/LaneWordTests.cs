@@ -59,10 +59,10 @@ internal static class LaneWordTests
         _check = check;
         _eq = eq;
 
-        // --- whitelist: exactly the 12 lane ids (review.accept_one/
+        // --- whitelist: exactly the 27 lane ids (review.accept_one/
         // reject_one live once in the engine, competitor lane) ---
-        Eq(12, WordLane.Ids.Length, "wordlane: 12 lane capabilities");
-        Eq(12, WordLane.Ids.Distinct().Count(),
+        Eq(27, WordLane.Ids.Length, "wordlane: 27 lane capabilities");
+        Eq(27, WordLane.Ids.Distinct().Count(),
             "wordlane: ids unique");
         foreach (string id in WordLane.Ids)
             Check(WordLane.IsLaneCapability(id) &&
@@ -79,6 +79,20 @@ internal static class LaneWordTests
         // --- journal honesty per capability ---
         foreach (string id in new[]
             { "document.template_letter", "document.template_minutes",
+              "document.template_cv", "document.template_inquiry",
+              "document.template_proposal",
+              "document.template_certificate",
+              "document.template_contract",
+              "document.template_petition",
+              "document.template_introduction",
+              "document.template_leave",
+              "document.template_invitation",
+              "document.template_notice",
+              "document.template_resignation",
+              "document.template_job_application",
+              "document.template_commitment",
+              "document.template_receipt",
+              "document.template_guarantee",
               "header.even_page", "footer.even_page" })
             Check(WordLane.JournalReversible(id),
                 "wordlane: journal-reversible " + id);
@@ -342,6 +356,125 @@ internal static class LaneWordTests
                 "{\"capability\":\"review.accept_one\",\"args\":{}}").Label,
             "wordlane: accept_one targeting label");
 
+
+        // --- خلص سوانح / CV template (fa RTL + en LTR) ---
+        var cv = WordLane.PlanCv(JObject.Parse(
+            "{\"language\":\"fa\",\"name\":\"علی احمدی\"," +
+            "\"profession\":\"معلم ریاضی\",\"city\":\"کابل\"," +
+            "\"experience\":[{\"role\":\"معلم\",\"organization\":\"مکتب استقلال\",\"dates\":\"1400-1403\"}], " +
+            "\"education\":[\"لیسانس ریاضی، پوهنتون کابل\"]," +
+            "\"skills\":[\"اکسل\",\"ورد\"],\"languages\":[\"دری\",\"انگلیسی\"]}"));
+        Check(cv.Persian && cv.Paragraphs[0].Text == "خلص سوانح" &&
+              cv.Paragraphs[0].Role == "title",
+            "wordppt: CV fa title خلص سوانح");
+        Check(cv.JoinedText.Contains("علی احمدی") &&
+              cv.JoinedText.Contains("تجربه کاری:") &&
+              cv.JoinedText.Contains("معلم — مکتب استقلال (1400-1403)") &&
+              cv.JoinedText.Contains("تحصیلات:") &&
+              cv.JoinedText.Contains("مهارت‌ها:"),
+            "wordppt: CV sections from supplied details only");
+        Check(cv.Placeholders.Contains("[نمبر تلفون]") &&
+              cv.Placeholders.Contains("[ایمیل]") &&
+              !cv.JoinedText.Contains("خلاصه:"),
+            "wordppt: CV missing contact placeholders, empty section omitted");
+        Check(Throws(() => WordLane.PlanCv(JObject.Parse(
+                "{\"name\":\"علی\"}"))),
+            "wordppt: CV with no real section refuses (never invented)");
+        Check(Throws(() => WordLane.PlanCv(JObject.Parse(
+                "{\"skills\":[\"اکسل\"],\"email\":\"not-an-email\"}"))) &&
+              Throws(() => WordLane.PlanCv(JObject.Parse(
+                "{\"skills\":[\"اکسل\"],\"phone\":\"123\"}"))) &&
+              Throws(() => WordLane.PlanCv(JObject.Parse(
+                "{\"skills\":[\"اکسل\"],\"salary\":\"500\"}"))),
+            "wordppt: CV bad email/phone/unknown key refused");
+        var cvEn = WordLane.PlanTemplate("document.template_cv",
+            JObject.Parse("{\"language\":\"en\",\"name\":\"Ali Ahmadi\"," +
+                "\"phone\":\"+93 700 000 000\",\"email\":\"ali@example.com\"," +
+                "\"experience\":[\"Teacher, Kabul, 2021-2024\"]}"));
+        Check(!cvEn.Persian &&
+              cvEn.Paragraphs[0].Text == "Curriculum Vitae" &&
+              cvEn.JoinedText.Contains("Work experience:") &&
+              cvEn.Placeholders.Count == 0,
+            "wordppt: CV en LTR complete, no placeholders");
+        Check(WordLane.PreviewText("document.template_cv",
+                JObject.Parse("{\"skills\":[\"اکسل\"]}"))
+                .Contains("CV (خلص سوانح)"),
+            "wordppt: CV preview names خلص سوانح");
+
+        // --- insert_slide schema: body-only/title-only valid,
+        // blank slide refused, positional mapping kept ---
+        string schemaError;
+        Check(ToolSchemas.ValidateArguments(ToolNames.InsertSlide,
+                "{\"index\":2,\"title\":\"\",\"body\":\"متن اسلاید\"}",
+                out schemaError),
+            "wordppt: body-only slide passes schema (compiler shape)");
+        Check(ToolSchemas.ValidateArguments(ToolNames.InsertSlide,
+                "{\"title\":\"عنوان\"}", out schemaError),
+            "wordppt: title-only slide passes schema");
+        Check(!ToolSchemas.ValidateArguments(ToolNames.InsertSlide,
+                "{\"title\":\"  \",\"body\":\"\"}", out schemaError) &&
+              schemaError == "schema:missing_required:title_or_body",
+            "wordppt: blank slide refused by schema");
+        JObject positional;
+        Check(ToolSchemas.TryMapPositional(ToolNames.InsertSlide,
+                JArray.Parse("[\"عنوان\",\"بدنه\"]"), out positional) &&
+              (string)positional["title"] == "عنوان" &&
+              (string)positional["body"] == "بدنه",
+            "wordppt: positional insert_slide [title,body] kept");
+        Check(ToolSchemas.RepairHint(ToolNames.InsertSlide)
+                .Contains("\"title\":<string>"),
+            "wordppt: insert_slide repair hint names title/body");
+        Check(ToolSchemas.DescriptionOf(ToolNames.AddSpeakerNotes)
+                .Contains("replace") &&
+              ToolSchemas.DescriptionOf(ToolNames.AddSpeakerNotes)
+                .Contains("notes.append"),
+            "wordppt: add_speaker_notes discloses replace + append route");
+
+        // --- routing: خلص سوانح reaches cv-resume; chip offered ---
+        var cvPacks = new System.Collections.Generic.List<
+            OMNIX.Core.Agent.SkillPack>
+        {
+            new OMNIX.Core.Agent.SkillPack { Id = "word-document",
+                Host = OMNIX.Core.Agent.SkillHost.Word, Version = "0.1" },
+            new OMNIX.Core.Agent.SkillPack { Id = "cv-resume",
+                Host = OMNIX.Core.Agent.SkillHost.Word, Version = "0.1" }
+        };
+        var routed = OMNIX.Core.Agent.SkillSelector.Select(cvPacks,
+            OMNIX.Core.Agent.SkillHost.Word, "یک خلص سوانح برایم بساز");
+        Check(routed.Count > 0 && routed[0].Id == "cv-resume",
+            "wordppt: خلص سوانح routes to cv-resume skill");
+        Check(OMNIX.Core.Agent.QuickActions.For(
+                OMNIX.Core.Agent.QuickActionHost.Word, false, true)
+                .Any(a => a.Id == "make-cv" &&
+                     a.Label.Contains("خلص سوانح")),
+            "wordppt: Word quick action offers خلص سوانح");
+
+        // --- cycle5: case-variant keys, natural CV phrasings ---
+        var cvCase = OMNIX.Core.Tools.WordLane.PlanCv(
+            Newtonsoft.Json.Linq.JObject.Parse(
+                "{\"Name\":\"علی\",\"Summary\":\"خلاصه\"," +
+                "\"Experience\":[{\"Role\":\"مدیر\"}]}"));
+        Check(cvCase.Paragraphs.Any(p2 =>
+                  p2.Text.Contains("علی")),
+            "wordppt cycle5: CV Name/Summary case keys kept");
+        bool dupThrew = false;
+        try
+        {
+            OMNIX.Core.Tools.WordLane.PlanCv(
+                Newtonsoft.Json.Linq.JObject.Parse(
+                    "{\"name\":\"A\",\"Name\":\"B\"}"));
+        }
+        catch (System.ArgumentException) { dupThrew = true; }
+        Check(dupThrew,
+            "wordppt cycle5: CV duplicate case key refused");
+        foreach (string phrase in new[]
+                 { "سی‌وی بساز", "رزومه بساز", "make my CV" })
+        {
+            var r2 = OMNIX.Core.Agent.SkillSelector.Select(cvPacks,
+                OMNIX.Core.Agent.SkillHost.Word, phrase);
+            Check(r2.Count > 0 && r2[0].Id == "cv-resume",
+                "wordppt cycle5: routes cv-resume: " + phrase);
+        }
         // --- source contracts: registry/dispatch/preview/journal wiring ---
         string root = RepoRoot();
         Check(root != null, "wordlane: repo root located");

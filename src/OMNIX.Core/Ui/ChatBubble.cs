@@ -84,10 +84,20 @@ namespace OMNIX.Core.Ui
 
         // Marshal to the UI thread without ever throwing into the caller
         // (streaming/tool threads) when the dispatcher is shutting down.
+        // Background priority (cycle13): streaming chunks, result
+        // summaries, citations and journal rows post per token /
+        // per stage, and Normal priority preempts Input — the
+        // pane clicks Ali reported hanging during a build queued
+        // behind bubble paints. Same-priority FIFO keeps chunk
+        // order and the final ReplaceText after its appends.
         private void PostToUi(Action action)
         {
             if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
-            try { Dispatcher.BeginInvoke(action); }
+            try
+            {
+                Dispatcher.BeginInvoke(
+                    DispatcherPriority.Background, action);
+            }
             catch (InvalidOperationException) { /* shutdown race */ }
         }
 
