@@ -40,6 +40,7 @@
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\DatabaseTemplates.cs" Link="Database\DatabaseTemplates.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\RecipeMemory.cs" Link="Database\RecipeMemory.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\KnowledgePack.cs" Link="Database\KnowledgePack.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\Database\CatalogueRecipes.cs" Link="Database\CatalogueRecipes.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\LearningService.cs" Link="Database\LearningService.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\RecipeAdvisor.cs" Link="Database\RecipeAdvisor.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Logging\LogRedactor.cs" Link="Logging\LogRedactor.cs" />
@@ -70,6 +71,7 @@
     <Compile Include="..\..\src\OMNIX.Core\AiGateway\Http\ProviderProtocol.cs" Link="Http\ProviderProtocol.cs" />
     <Compile Include="..\..\src\OMNIX.Core\AiGateway\Models\Models.cs" Link="AiGateway\Models.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Storage\ChatStorage.cs" Link="Storage\ChatStorage.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Storage\LongPromptAttachment.cs" Link="Storage\LongPromptAttachment.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Errors\OmnixErrors.cs" Link="Errors\OmnixErrors.cs" />
     <Compile Include="..\..\src\OMNIX.Core\AiGateway\Http\OpenAiCompatibleClient.cs" Link="Http\OpenAiCompatibleClient.cs" />
     <Compile Include="..\..\src\OMNIX.Core\AiGateway\Adapters\CerebrasAdapter.cs" Link="AiGateway\Adapters\CerebrasAdapter.cs" />
@@ -113,10 +115,14 @@
     <Compile Include="..\..\src\OMNIX.Core\Context\CrossAppHandoff.cs" Link="Context\CrossAppHandoff.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\ReadOnlyCitations.cs" Link="Tools\ReadOnlyCitations.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\VisualLoop.cs" Link="Tools\VisualLoop.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Ui\ContextRefreshGate.cs" Link="Ui\ContextRefreshGate.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Ui\ExecutionSpeed.cs" Link="Ui\ExecutionSpeed.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Ui\NeonBirdLayout.cs" Link="Ui\NeonBirdLayout.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Security\OfficeWriteSafety.cs" Link="Security\OfficeWriteSafety.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Security\SecurityPolicy.cs" Link="Security\SecurityPolicy.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Util\TextImport.cs" Link="Util\TextImport.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Util\RegexGuard.cs" Link="Util\RegexGuard.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Util\UiPump.cs" Link="Util\UiPump.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Util\AppDataPaths.cs" Link="Util\AppDataPaths.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\Tools.cs" Link="Tools\Tools.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\DuplicateCallBreaker.cs" Link="Tools\DuplicateCallBreaker.cs" />

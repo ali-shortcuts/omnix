@@ -483,7 +483,7 @@ internal static class NightDatabaseTests
         Eq("gov_employee", employee.LookupEntity,
             "gov-night: attendance lookup targets gov_employee");
         var plan = DatabaseCompiler.Compile(spec);
-        Check(plan.Stages.Any(s => s.Id == "db-validate-attendance-employee"),
+        Check(StageLookup.ValidationItem(plan, spec, "attendance", "employee") != null,
             "gov-night: attendance drop-down validation stage compiled");
         // Plain attendance still targets employee.
         spec = Parse("{\"title\":\"حاضری\",\"language\":\"fa\"," +
@@ -580,13 +580,16 @@ internal static class NightDatabaseTests
             "{\"item\":\"ب\",\"total\":500,\"status\":\"لغو\"}," +
             "{\"item\":\"ج\",\"total\":300,\"status\":\"برگشتی\"}]}]}");
         var plan = DatabaseCompiler.Compile(spec);
-        var totals = plan.Stages.FirstOrDefault(s => s.Id == "ds-totals-0-total");
+        var totals = plan.Stages.FirstOrDefault(s =>
+            s.Id.StartsWith("ds-totals-0-"));
         Check(totals != null, "acct-night: totals stage present");
-        string formula = (string)totals.Args["formula"];
+        string formula = StageLookup.CellFormula(plan, "total") ?? "";
         Check(formula.Contains("SUMIFS(") && formula.Contains("<>لغو") &&
               formula.Contains("<>برگشتی"),
             "acct-night: totals exclude cancelled/returned", formula);
-        double expected = Convert.ToDouble(totals.Checks[0]["value"]);
+        double expected = Convert.ToDouble(totals.Checks
+            .OfType<JObject>()
+            .First(c => (string)c["kind"] == "formula")["value"]);
         Eq(1000.0, expected, "acct-night: expected total excludes cancelled rows");
         var summary = plan.Stages.First(s => s.Id == "db-summary");
         Check(summary.Args.ToString().Contains("SUMIFS("),
@@ -608,14 +611,21 @@ internal static class NightDatabaseTests
             "acct-night: no combined-currency summary sum");
         plan = DatabaseCompiler.Compile(spec);
         var labels = plan.Stages
-            .Where(s => s.Id.StartsWith("ds-totals-label-"))
-            .Select(s => (string)s.Args["value"]).ToList();
+            .Where(s => s.Id.StartsWith("ds-totals-") &&
+                        s.Args["cells"] is JArray)
+            .SelectMany(s => ((JArray)s.Args["cells"])
+                .OfType<JObject>())
+            .Where(c => c["value"] != null)
+            .Select(c => (string)c["value"]).ToList();
         Check(labels.Any(l => l.Contains("افغانی")) &&
               labels.Any(l => l.Contains("دالر")),
             "acct-night: totals rows per currency", string.Join(",", labels));
-        Check(plan.Stages.Where(s => s.Id.StartsWith("ds-totals-"))
-                .All(s => s.Args["formula"] == null ||
-                          ((string)s.Args["formula"]).Contains("SUMIFS(")),
+        Check(plan.Stages.Where(s => s.Id.StartsWith("ds-totals-") &&
+                        s.Args["cells"] is JArray)
+                .SelectMany(s => ((JArray)s.Args["cells"])
+                    .OfType<JObject>())
+                .Where(c => c["formula"] != null)
+                .All(c => ((string)c["formula"]).Contains("SUMIFS(")),
             "acct-night: currency totals are SUMIFS, never plain SUM");
 
         // Explicit mixed-currency sum metric is rejected with the fix.
@@ -643,7 +653,7 @@ internal static class NightDatabaseTests
             "design-night: large template gets totals tier");
         // db0137: guard CF (required/negative-stock) outranks tab
         // colour at the 160 cap; tab colour still travels in design args.
-        Check(plan.Stages.Any(s => s.Id.StartsWith("ds-required-") ||
+        Check(plan.Stages.Any(s => s.Id.StartsWith("db-req-") ||
                                    s.Id.StartsWith("ds-negative-")),
             "design-night: large template gets guard tier");
         foreach (string name in DatabaseTemplates.Names)

@@ -64,7 +64,7 @@ internal static class TrainingModesTests
         var report = TrainingModes.TrainAll();
         Console.WriteLine("training-modes: " + report.Summary());
 
-        eq(19557, report.Examples, "training: all corpus examples");
+        eq(21022, report.Examples, "training: all corpus examples");
         check(report.TestCount > 250, "training: held-out split size" + " " + (report.TestCount.ToString()));
         eq(165, report.Labels, "training: 165 skill labels");
 

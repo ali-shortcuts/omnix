@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Generate OMNIX bundled skill packs (165) and the base training/knowledge
-corpus (1851 records) from curated, distinct domain specs plus the program's
+corpus (1852 records) from curated, distinct domain specs plus the program's
 own catalogs (capability registry, composition primitives, Dari lexicon,
 knowledge-pack templates). Collector records (rows carrying a "cycle" field,
-ingested by tools/ingest_collector_corpus.py) are preserved verbatim after
-the base rows, never regenerated or dropped. Deterministic; rerun after
-editing specs:
+ingested by tools/ingest_collector_corpus.py) and template-structure
+catalogue records (knowledge/template-catalogue.jsonl) are preserved
+verbatim after the base rows, never regenerated or dropped. Deterministic; rerun after
+editing specs. NOTE (2026-12-31): a rerun currently stops at the
+template-entity assert (knowledge-pack.json now carries 346 entities
+vs the 65 template-entity corpus rows) -- that drift predates the
+page.setup corpus record and must be reconciled before rerunning;
+the assert fails before anything is written, so the corpus is safe:
 
     python3 tools/generate_skills_knowledge.py
 
@@ -1429,18 +1434,28 @@ def rec(rid,kind,host,prompt_en,prompt_fa,answer,guidance,skill,tool,source,**kw
 def build_corpus(skill_ids):
     rows = []
     collector = []
+    catalogue = []
     total_in = 0
+    input_ids = set()
     old_path = os.path.join(ROOT,"knowledge/excel-training-corpus.jsonl")
     for line in open(old_path,encoding="utf-8"):
         if not line.strip(): continue
         total_in += 1
         r = json.loads(line)
+        input_ids.add(r["id"])
         if "cycle" in r:
             # Collector record: owned by the ingest tool, preserved
             # verbatim. Must divert before the kind check below, or
             # collector rows inflate the kept count and a naive assert
             # fix would overwrite the corpus without them.
             collector.append(r)
+            continue
+        if r.get("kind") == "template-structure":
+            # Template catalogue rows: owned by the catalogue ingest,
+            # preserved verbatim between base and collector rows.
+            # Diverting here keeps a rerun from silently dropping
+            # all 1,464 of them (they carry no "cycle" field).
+            catalogue.append(r)
             continue
         if r.get("kind") in ("capability","primitive","lexicon","skill-routing",
                 "template-entity","formula-recipe","word-technique",
@@ -1467,7 +1482,7 @@ def build_corpus(skill_ids):
     assert len(rows) == 617, len(rows)
 
     caps = parse_capabilities()
-    assert len(caps) == 323, len(caps)
+    assert len(caps) == 324, len(caps)
     host_skill = {"Excel":"excel-database","Word":"word-document",
                   "PowerPoint":"powerpoint-deck"}
     for (host,cid),(cat,desc,args,src) in sorted(caps.items()):
@@ -1601,20 +1616,22 @@ def build_corpus(skill_ids):
             "excel-database",name,
             "src/OMNIX.Core/Tools/Tools.cs#"+name))
 
-    assert len(rows) == 1851, len(rows)
-    # Every input line is accounted for: 1851 base lines (617 kept +
-    # regenerated kinds) plus the preserved collector rows. Anything
-    # else means a record would be silently dropped on rewrite.
-    assert total_in == 1851 + len(collector), (total_in, len(collector))
-    ids = [r["id"] for r in rows + collector]
+    assert len(rows) == 1852, len(rows)
+    # No silent drops: every input record id must survive the
+    # rewrite (kept, regenerated, catalogue or collector). New
+    # registry entries (page.setup, the 324th capability) may add
+    # ids; losing one fails here instead of shrinking the corpus.
+    ids = [r["id"] for r in rows + catalogue + collector]
+    assert input_ids <= set(ids), sorted(input_ids - set(ids))[:5]
     assert len(set(ids)) == len(ids), "duplicate corpus ids"
     for r in rows:
         assert r.get("source") and r.get("prompt_en") and r.get("prompt_fa"), r["id"]
         assert r.get("answer"), r["id"]
         assert r["expected_skill"] in skill_ids, r["id"]
         assert r["expected_tool"] in TOOL_WHITELIST, r["id"]
-    # Base rows first (1-1851), collector rows after, order preserved.
-    return rows + collector
+    # Base rows first (1-1852), then catalogue, then collector rows,
+    # order preserved.
+    return rows + catalogue + collector
 
 def main():
     assert len(SKILLS) == 160 and len({s[0] for s in SKILLS}) == 160
