@@ -208,7 +208,7 @@ internal static class Cycle11ToolTests
         {
             var call = ToolCallParser.Parse(
                 "{\"tool\":\"insert_formula\",\"args\":{" +
-                "\"sheet\":\"S\",\"address\":\"A1\"," +
+                "\"sheet\":\"S\",\"address\":\"Z9\"," +
                 "\"formula\":\"" +
                 formula[0].Replace("\"", "\\\"") + "\"}}");
             check(Valid(call) &&

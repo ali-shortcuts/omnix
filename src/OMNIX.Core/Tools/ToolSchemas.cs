@@ -496,9 +496,11 @@ namespace OMNIX.Core.Tools
             bool changed = false;
             foreach (var prop in args.Properties().ToList())
             {
-                string trimmed = prop.Name.Trim()
-                    .Replace("\u200b", "").Replace("\ufeff", "")
-                    .Replace("\u200c", "").Replace("\u200d", "");
+                // Fullwidth/homoglyph key (sh\u0435et) folds
+                // to the same key the executor looks up;
+                // trimming alone left it missing_required.
+                string trimmed =
+                    ToolCallParser.FoldKey(prop.Name);
                 if (trimmed.Length == 0 ||
                     trimmed == prop.Name) continue;
                 var value = prop.Value;
@@ -556,6 +558,28 @@ namespace OMNIX.Core.Tools
                     changed = true;
                     break;
                 }
+            }
+            // One-edit typo key instead of the exact prop
+            // (adress/shet/valu): land on the unique prop it
+            // respells when that prop is absent; beside the
+            // exact prop it stays for validation to repair
+            // (two different targets, never silently pick).
+            foreach (var prop in args.Properties().ToList())
+            {
+                if (IsKnownArgKey(tool, name, prop.Name))
+                    continue;
+                string folded =
+                    ToolCallParser.FoldKey(prop.Name);
+                var candidates = tool.Props
+                    .Where(pr => IsOneEditTypo(folded,
+                        pr.Name) &&
+                        FindValue(args, pr.Name) == null)
+                    .Select(pr => pr.Name).ToList();
+                if (candidates.Count != 1) continue;
+                var typoValue = prop.Value;
+                prop.Remove();
+                args[candidates[0]] = typoValue;
+                changed = true;
             }
             // Padded / zero-width sheet name (" S ") is the
             // same sheet respelled; Excel sheet names never
@@ -1556,6 +1580,78 @@ namespace OMNIX.Core.Tools
                     }
                 }
             }
+            // Safety-intent keys the executor does not
+            // implement (dryRun/overwrite:false/confirm:
+            // false/previewOnly): silently ignoring them
+            // performed the exact write the model said to
+            // preview or not overwrite. Repair teaches that
+            // no such switch exists. A one-edit typo key
+            // beside its exact prop with a different value
+            // (adress:B2 beside address:A1) is the same
+            // silent-wrong-target shape. Benign extra keys
+            // (note etc.) stay permissive as before.
+            foreach (var prop in args.Properties())
+            {
+                if (prop.Value.Type == JTokenType.Null)
+                    continue;
+                string folded =
+                    ToolCallParser.FoldKey(prop.Name);
+                if (new[]
+                    {
+                        "dryRun", "dry_run", "overwrite",
+                        "confirm", "confirmation",
+                        "skipConfirmation",
+                        "skip_confirmation", "previewOnly",
+                        "preview_only", "noWrite",
+                        "no_write"
+                    }.Any(k => string.Equals(k, folded,
+                        StringComparison.OrdinalIgnoreCase)))
+                {
+                    error = "schema:unknown_key:" + folded;
+                    return false;
+                }
+                if (IsKnownArgKey(tool, name, prop.Name))
+                    continue;
+                foreach (Prop schemaProp in tool.Props)
+                {
+                    if (!IsOneEditTypo(folded,
+                            schemaProp.Name))
+                        continue;
+                    JToken exactValue = FindValue(args,
+                        schemaProp.Name);
+                    if (exactValue != null &&
+                        exactValue.Type != JTokenType.Null &&
+                        !string.Equals(
+                            exactValue.ToString(
+                                Newtonsoft.Json.Formatting
+                                    .None),
+                            prop.Value.ToString(
+                                Newtonsoft.Json.Formatting
+                                    .None),
+                            StringComparison.Ordinal))
+                    {
+                        error = "schema:unknown_key:" +
+                            folded;
+                        return false;
+                    }
+                }
+            }
+            // Explicitly empty highlight color is a silent
+            // no-op/default the model did not ask for;
+            // omitted color keeps its documented yellow.
+            if (name == ToolNames.HighlightRange)
+            {
+                JToken colorValue = FindValue(args,
+                    "color");
+                if (colorValue != null &&
+                    colorValue.Type == JTokenType.String &&
+                    string.IsNullOrWhiteSpace(
+                        (string)colorValue))
+                {
+                    error = "schema:bad_color:color";
+                    return false;
+                }
+            }
             // Excel write/range tools: the executor requires
             // an unqualified A1 address (single cell for
             // write/formula) and throws in PrepareWrite
@@ -1675,6 +1771,31 @@ namespace OMNIX.Core.Tools
                     {
                         error = "schema:bad_formula:formula:" +
                             "unbalanced";
+                        return false;
+                    }
+                    // Self-reference (=A1+1 in A1,
+                    // =SUM(A1:A10) in A1): Excel shows a
+                    // circular-reference error and the cell
+                    // never calculates -- a silent wrong
+                    // write reported as success. Repair
+                    // teaches a non-circular range.
+                    JToken targetToken = FindValue(args,
+                        "address");
+                    JToken targetSheet = FindValue(args,
+                        "sheet");
+                    if (targetToken != null &&
+                        targetToken.Type ==
+                            JTokenType.String &&
+                        FormulaReferencesCell(formula,
+                            (string)targetToken,
+                            targetSheet != null &&
+                            targetSheet.Type ==
+                                JTokenType.String
+                                ? (string)targetSheet
+                                : null))
+                    {
+                        error = "schema:bad_formula:" +
+                            "formula:circular";
                         return false;
                     }
                 }
@@ -2849,7 +2970,8 @@ namespace OMNIX.Core.Tools
             var exact = args[name];
             if (exact != null) return exact;
             foreach (var prop in args.Properties())
-                if (string.Equals(prop.Name, name,
+                if (string.Equals(
+                        ToolCallParser.FoldKey(prop.Name), name,
                         StringComparison.OrdinalIgnoreCase))
                     return prop.Value;
             string[] aliases;
@@ -2858,8 +2980,94 @@ namespace OMNIX.Core.Tools
                 {
                     var token = args[alias];
                     if (token != null) return token;
+                    foreach (var prop in args.Properties())
+                        if (string.Equals(
+                                ToolCallParser.FoldKey(
+                                    prop.Name), alias,
+                                StringComparison
+                                    .OrdinalIgnoreCase))
+                            return prop.Value;
                 }
             return null;
+        }
+
+        // One-edit typo of a schema prop (adress/shet/valu,
+        // including transposition): weak models emit these
+        // beside or instead of the exact key. Instead-of
+        // lands in canonicalization; beside-with-a-
+        // different-value repairs in validation -- either
+        // way the typo is never silently ignored while the
+        // write lands on the other target.
+        private static bool IsOneEditTypo(string key,
+            string prop)
+        {
+            string a = key.ToLowerInvariant();
+            string b = prop.ToLowerInvariant();
+            if (a == b || a.Length < 4) return false;
+            if (Math.Abs(a.Length - b.Length) > 1)
+                return false;
+            if (a.Length == b.Length)
+            {
+                int diffs = 0, first = -1, second = -1;
+                for (int i = 0; i < a.Length; i++)
+                    if (a[i] != b[i])
+                    {
+                        if (first < 0) first = i;
+                        else second = i;
+                        diffs++;
+                    }
+                if (diffs == 1) return true;
+                return diffs == 2 && second == first + 1 &&
+                    a[first] == b[second] &&
+                    a[second] == b[first];
+            }
+            string longer = a.Length > b.Length ? a : b;
+            string shorter = a.Length > b.Length ? b : a;
+            int x = 0, y = 0, skipped = 0;
+            while (x < longer.Length && y < shorter.Length)
+            {
+                if (longer[x] == shorter[y]) { x++; y++; }
+                else { x++; skipped++; }
+            }
+            return skipped <= 1;
+        }
+
+        private static bool IsKnownArgKey(Tool tool,
+            string name, string key)
+        {
+            string folded = ToolCallParser.FoldKey(key);
+            if (tool.Props.Any(pr => string.Equals(pr.Name,
+                    folded, StringComparison
+                        .OrdinalIgnoreCase)))
+                return true;
+            foreach (var pair in ArgumentKeyAliases)
+            {
+                if (!tool.Props.Any(pr => pr.Name ==
+                        pair.Key) &&
+                    !(pair.Key == "address" &&
+                      name == ToolNames.ReadDocumentSection))
+                    continue;
+                if (pair.Value.Any(alias => string.Equals(
+                        alias, folded, StringComparison
+                            .OrdinalIgnoreCase)))
+                    return true;
+            }
+            foreach (var pair in PropertyAliases)
+                if (tool.Props.Any(pr => pr.Name ==
+                        pair.Key) &&
+                    pair.Value.Any(alias => string.Equals(
+                        alias, folded, StringComparison
+                            .OrdinalIgnoreCase)))
+                    return true;
+            // Virtual/host keys other layers judge exactly.
+            return new[]
+            {
+                "address", "range", "cell", "startCell",
+                "start_cell", "anchor", "body", "data",
+                "request", "tool", "name", "function",
+                "jsonrpc", "type", "id", "index", "role"
+            }.Any(k => string.Equals(k, folded,
+                StringComparison.OrdinalIgnoreCase));
         }
 
         // Integer value of a token the integer type check would
@@ -2923,6 +3131,95 @@ namespace OMNIX.Core.Tools
         // operator: Excel refuses each at Apply, after
         // confirmation. Omitted arguments (=IF(A1>0,1,))
         // are legal Excel and stay valid.
+        // True when a formula references its own target
+        // cell (directly, through a range, or a whole
+        // column/row) on the same sheet. Quoted strings
+        // and other-sheet references never count; function
+        // names (LOG10() are not cell references.
+        private static bool FormulaReferencesCell(
+            string formula, string address, string sheet)
+        {
+            int tRow, tCol, tRows, tCols;
+            string targetSheet;
+            if (!ToolCallParser.TryParseA1Range(address,
+                    out tRow, out tCol, out tRows,
+                    out tCols, out targetSheet) ||
+                tRows != 1 || tCols != 1)
+                return false;
+            string ownSheet = (sheet ?? targetSheet ?? "")
+                .Trim();
+            // Blank out string literals ("" escaped).
+            var chars = formula.ToCharArray();
+            bool inString = false;
+            for (int i = 0; i < chars.Length; i++)
+            {
+                if (chars[i] == '"')
+                {
+                    if (inString && i + 1 < chars.Length &&
+                        chars[i + 1] == '"')
+                    { chars[i] = ' '; chars[i + 1] = ' '; i++; continue; }
+                    inString = !inString;
+                    chars[i] = ' ';
+                }
+                else if (inString) chars[i] = ' ';
+            }
+            string text = new string(chars);
+            var refs = OMNIX.Core.Util.RegexGuard.MatchList(
+                text,
+                @"(?:('(?:[^']|'')+'|[A-Za-z0-9_\u0600-\u06FF]+)!)?(\$?[A-Za-z]{1,3}\$?[0-9]{1,7}|\$?[A-Za-z]{1,3}|\$?[0-9]{1,7})(?::(\$?[A-Za-z]{1,3}\$?[0-9]{1,7}|\$?[A-Za-z]{1,3}|\$?[0-9]{1,7}))?");
+            foreach (System.Text.RegularExpressions.Match
+                         match in refs)
+            {
+                // Function name / identifier tail: a ref
+                // glued to a letter, digit, underscore, dot
+                // or opening paren after it is not a cell.
+                int after = match.Index + match.Length;
+                if (after < text.Length &&
+                    (text[after] == '(' ||
+                     char.IsLetterOrDigit(text[after]) ||
+                     text[after] == '_' ||
+                     text[after] == '.'))
+                    continue;
+                if (match.Index > 0 &&
+                    (char.IsLetterOrDigit(
+                         text[match.Index - 1]) ||
+                     text[match.Index - 1] == '_' ||
+                     text[match.Index - 1] == '.'))
+                    continue;
+                string refSheet = match.Groups[1].Value
+                    .Trim().Trim('\'')
+                    .Replace("''", "'");
+                if (refSheet.Length > 0 &&
+                    ownSheet.Length > 0 &&
+                    !string.Equals(refSheet, ownSheet,
+                        StringComparison
+                            .OrdinalIgnoreCase))
+                    continue;
+                string left = match.Groups[2].Value;
+                string right = match.Groups[3].Value;
+                // A bare number/word alone (5, TRUE) is not
+                // a reference; column/row forms need ':'.
+                if (right.Length == 0 &&
+                    !System.Text.RegularExpressions.Regex
+                        .IsMatch(left,
+                            @"^\$?[A-Za-z]{1,3}\$?[0-9]+$"))
+                    continue;
+                int r1, c1, rs1, cs1;
+                string ignoredSheet;
+                string rangeText = right.Length > 0
+                    ? left + ":" + right : left;
+                if (!ToolCallParser.TryParseA1Range(
+                        rangeText, out r1, out c1,
+                        out rs1, out cs1,
+                        out ignoredSheet))
+                    continue;
+                if (tRow >= r1 && tRow < r1 + rs1 &&
+                    tCol >= c1 && tCol < c1 + cs1)
+                    return true;
+            }
+            return false;
+        }
+
         private static bool FormulaBalanced(string formula)
         {
             int parens = 0, brackets = 0;

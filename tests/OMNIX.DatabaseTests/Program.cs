@@ -146,9 +146,9 @@ internal static class Program
         // Targeted runs: OMNIX_TEST_FILTER=db0007 runs only that lane's
         // regressions (full suite is long; bug-hunt cycles run targeted).
         string filter = Environment.GetEnvironmentVariable("OMNIX_TEST_FILTER");
-        if (filter == "probe13")
+        if (filter == "cycle13")
         {
-            Probe13Tests.Run((ok, name) => Check(ok, name));
+            Cycle13ToolTests.Run((ok, name) => Check(ok, name));
             Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
             return _failed == 0 ? 0 : 1;
         }
@@ -4817,6 +4817,7 @@ internal static class Program
         if (InShard(408)) { Cycle11WordPptTests.Run((ok, name) => Check(ok, name)); }
         if (InShard(409)) { Cycle12ToolTests.Run((ok, name) => Check(ok, name)); }
         if (InShard(410)) { Cycle12WordPptTests.Run((ok, name) => Check(ok, name)); }
+        if (InShard(411)) { Cycle13ToolTests.Run((ok, name) => Check(ok, name)); }
         if (InShard(412)) { Cycle13WordPptTests.Run((ok, name) => Check(ok, name)); }
         Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
         return _failed == 0 ? 0 : 1;

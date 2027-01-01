@@ -200,11 +200,17 @@ internal static class Capability10xTests
         // Training/knowledge corpus: 1852 base structured
         // records, embedded in the program, each with source +
         // expected skill/tool. No padding: ids/prompts distinct.
-        string path = FindRepoFile("knowledge/excel-training-corpus.jsonl");
+        string path = FindRepoFile(
+            "knowledge/corpus/excel-training-corpus.part01.jsonl");
         hcheck(path != null, "cap10x: knowledge corpus exists");
         if (path != null)
         {
-            var lines = File.ReadAllLines(path).Where(l => l.Trim().Length > 0).ToArray();
+            string corpusDir = Path.GetDirectoryName(path);
+            var lines = Enumerable.Range(1, 8)
+                .SelectMany(i => File.ReadAllLines(Path.Combine(corpusDir,
+                    "excel-training-corpus.part" + i.ToString("00") +
+                    ".jsonl")))
+                .Where(l => l.Trim().Length > 0).ToArray();
             heq(21022, lines.Length, "cap10x: corpus 21022 records (1852 + catalogue 1464 + collector 17706)");
             var kinds = new System.Collections.Generic.Dictionary<string,int>();
             var ids = new System.Collections.Generic.HashSet<string>();

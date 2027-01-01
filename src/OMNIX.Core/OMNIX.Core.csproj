@@ -540,7 +540,14 @@
     <EmbeddedResource Include="..\..\skills\welding-workshop\SKILL.md"><LogicalName>OMNIX.Skills.welding-workshop.md</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="..\..\skills\what-if-analysis\SKILL.md"><LogicalName>OMNIX.Skills.what-if-analysis.md</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="..\..\skills\workbook-protection\SKILL.md"><LogicalName>OMNIX.Skills.workbook-protection.md</LogicalName></EmbeddedResource>
-    <EmbeddedResource Include="..\..\knowledge\excel-training-corpus.jsonl"><LogicalName>OMNIX.KnowledgeCorpus.jsonl</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\knowledge\corpus\excel-training-corpus.part01.jsonl"><LogicalName>OMNIX.KnowledgeCorpus.part01.jsonl</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\knowledge\corpus\excel-training-corpus.part02.jsonl"><LogicalName>OMNIX.KnowledgeCorpus.part02.jsonl</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\knowledge\corpus\excel-training-corpus.part03.jsonl"><LogicalName>OMNIX.KnowledgeCorpus.part03.jsonl</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\knowledge\corpus\excel-training-corpus.part04.jsonl"><LogicalName>OMNIX.KnowledgeCorpus.part04.jsonl</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\knowledge\corpus\excel-training-corpus.part05.jsonl"><LogicalName>OMNIX.KnowledgeCorpus.part05.jsonl</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\knowledge\corpus\excel-training-corpus.part06.jsonl"><LogicalName>OMNIX.KnowledgeCorpus.part06.jsonl</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\knowledge\corpus\excel-training-corpus.part07.jsonl"><LogicalName>OMNIX.KnowledgeCorpus.part07.jsonl</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\knowledge\corpus\excel-training-corpus.part08.jsonl"><LogicalName>OMNIX.KnowledgeCorpus.part08.jsonl</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="Reference\ExcelFunctions.json">
       <LogicalName>OMNIX.ExcelFunctions.json</LogicalName>
     </EmbeddedResource>

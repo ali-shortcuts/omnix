@@ -108,22 +108,32 @@ namespace OMNIX.Core.Agent
             try
             {
                 Assembly asm = typeof(KnowledgeCorpus).Assembly;
-                using (Stream stream = asm.GetManifestResourceStream(ResourceName))
+                // Corpus ships as ordered part resources (each small
+                // enough to upload); concatenation is byte-identical
+                // to the single corpus file, record order preserved.
+                for (int part = 1; part <= 8; part++)
                 {
-                    if (stream == null) return list;
-                    using (var reader = new StreamReader(stream, Encoding.UTF8))
+                    string name = "OMNIX.KnowledgeCorpus.part" +
+                        part.ToString("00") + ".jsonl";
+                    using (Stream stream =
+                        asm.GetManifestResourceStream(name))
                     {
-                        string line;
-                        while ((line = reader.ReadLine()) != null)
+                        if (stream == null) continue;
+                        using (var reader =
+                            new StreamReader(stream, Encoding.UTF8))
                         {
-                            if (line.Trim().Length == 0) continue;
-                            if (line.Length > 65536) continue; // oversized
-                            try
+                            string line;
+                            while ((line = reader.ReadLine()) != null)
                             {
-                                var r = JObject.Parse(line);
-                                if (IsValidRecord(r, ids)) list.Add(r);
+                                if (line.Trim().Length == 0) continue;
+                                if (line.Length > 65536) continue;
+                                try
+                                {
+                                    var r = JObject.Parse(line);
+                                    if (IsValidRecord(r, ids)) list.Add(r);
+                                }
+                                catch { /* one bad line never breaks it */ }
                             }
-                            catch { /* one bad line never breaks the corpus */ }
                         }
                     }
                 }

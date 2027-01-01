@@ -2345,7 +2345,11 @@ namespace OMNIX.Core.Ui
                         if (Dispatcher.HasShutdownStarted) return;
                         try
                         {
-                            Dispatcher.BeginInvoke(new Action(() =>
+                            // Background: per-result probe posts
+                            // must not preempt Input (cycle13).
+                            Dispatcher.BeginInvoke(
+                                System.Windows.Threading.DispatcherPriority.Background,
+                                new Action(() =>
                             {
                                 if (!ReferenceEquals(_providerOperation, operation)) return;
                                 // Models the connection step just listed join
@@ -2377,7 +2381,11 @@ namespace OMNIX.Core.Ui
                         if (Dispatcher.HasShutdownStarted) return;
                         try
                         {
-                            Dispatcher.BeginInvoke(new Action(() =>
+                            // Background: per-result probe posts
+                            // must not preempt Input (cycle13).
+                            Dispatcher.BeginInvoke(
+                                System.Windows.Threading.DispatcherPriority.Background,
+                                new Action(() =>
                             {
                                 if (!ReferenceEquals(_providerOperation, operation)) return;
                                 _modelVerification[result.ModelId] = result;
